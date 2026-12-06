@@ -1,0 +1,506 @@
+use super::*;
+use crate::docks::Panel;
+use crate::tab_menu::{CloseScope, CloseTabs};
+use drawing_ui::CanvasCommand;
+use editor::{Block, Command as TextCommand, Paragraph};
+
+/// Build metadata belongs to the Note binary, not the workspace crate.
+pub struct BuildInfo {
+    pub version: &'static str,
+    pub commit: Option<&'static str>,
+}
+
+impl Global for BuildInfo {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Category {
+    File,
+    Edit,
+    Selection,
+    Format,
+    View,
+    Go,
+    Window,
+    Help,
+}
+
+impl Category {
+    pub const ALL: [Self; 8] = [
+        Self::File,
+        Self::Edit,
+        Self::Selection,
+        Self::Format,
+        Self::View,
+        Self::Go,
+        Self::Window,
+        Self::Help,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::File => "app_menu.file",
+            Self::Edit => "app_menu.edit",
+            Self::Selection => "app_menu.selection",
+            Self::Format => "app_menu.format",
+            Self::View => "app_menu.view",
+            Self::Go => "app_menu.go",
+            Self::Window => "app_menu.window",
+            Self::Help => "app_menu.help",
+        }
+    }
+
+    pub fn adjacent(self, previous: bool) -> Self {
+        let step = if previous { Self::ALL.len() - 1 } else { 1 };
+        Self::ALL[(self as usize + step) % Self::ALL.len()]
+    }
+
+    pub fn items(self, workspace: &Workspace) -> Vec<Item> {
+        use Command::*;
+        use Item as I;
+        match self {
+            Self::File => {
+                let drawing = workspace
+                    .active_menu_document()
+                    .and_then(DocumentView::drawing)
+                    .is_some();
+                let mut items = vec![
+                    I::new("welcome.new_file", NewFile).key(if drawing { "" } else { "mod+N" }),
+                    I::new("files.new_whiteboard", NewWhiteboard).key(if drawing {
+                        "mod+N"
+                    } else {
+                        "mod+Alt+N"
+                    }),
+                    I::new("welcome.open_file", OpenFile).key("mod+O").group(),
+                    I::new("workspace.open_folder", OpenFolder).binding(),
+                ];
+                items.extend(
+                    workspace
+                        .recent_folders
+                        .iter()
+                        .take(onboarding::RECENT_FOLDER_LIMIT)
+                        .enumerate()
+                        .map(|(index, path)| Item {
+                            id: format!("recent-{index}"),
+                            label: i18n::Message::new("app_menu.reopen_folder")
+                                .arg("path", path.display().to_string()),
+                            command: OpenRecent(path.clone()),
+                            shortcut: ShortcutHint::None,
+                            separator: index == 0,
+                        }),
+                );
+                items.push(I::new("app_menu.save", Save).key("mod+S").group());
+                items.push(I::new("app_menu.export_pdf", ExportPdf));
+                items.extend(crate::tab_menu::ITEMS.into_iter().map(|(scope, label, _)| {
+                    match scope {
+                        CloseScope::Current => I::new("app_menu.close_tab", Close(scope))
+                            .key("mod+W")
+                            .group(),
+                        // Close All's binding only works within the tab context menu.
+                        CloseScope::All => I::new(label, Close(scope)),
+                        _ => I::new(label, Close(scope)).binding(),
+                    }
+                }));
+                items.extend([
+                    I::new("settings.title", Settings).binding().group(),
+                    I::new("app_menu.quit", CloseWindow),
+                ]);
+                items
+            }
+            Self::Edit => vec![
+                I::edit("app_menu.undo", TextCommand::Undo, CanvasCommand::Undo).key("mod+Z"),
+                I::edit("app_menu.redo", TextCommand::Redo, CanvasCommand::Redo).key("mod+Shift+Z"),
+                I::edit("editor.cut", TextCommand::Cut, CanvasCommand::Cut)
+                    .key("mod+X")
+                    .group(),
+                I::edit("editor.copy", TextCommand::Copy, CanvasCommand::Copy).key("mod+C"),
+                I::edit("editor.paste", TextCommand::Paste, CanvasCommand::Paste).key("mod+V"),
+                I::new("app_menu.find", Search(false)).binding().group(),
+                I::new("app_menu.replace", Search(true)).binding(),
+                I::new("project_search.title", ProjectSearch).key("mod+Shift+F"),
+                I::text("comments.new", TextCommand::AddComment).binding(),
+            ],
+            Self::Selection => vec![
+                I::edit(
+                    "editor.select_all",
+                    TextCommand::SelectAll,
+                    CanvasCommand::SelectAll,
+                )
+                .key("mod+A"),
+                I::edit(
+                    "app_menu.deselect",
+                    TextCommand::Deselect,
+                    CanvasCommand::Deselect,
+                ),
+            ],
+            Self::Format => vec![
+                I::text("editor.bold", TextCommand::Bold).binding(),
+                I::text("editor.italic", TextCommand::Italic).binding(),
+                I::text("editor.strike", TextCommand::Strikethrough),
+                I::text("editor.code", TextCommand::Code),
+                I::text("editor.highlight", TextCommand::Highlight),
+                I::text("editor.clear_format", TextCommand::ClearFormat),
+                I::text("editor.heading1", TextCommand::Heading(1)).group(),
+                I::text("editor.heading2", TextCommand::Heading(2)),
+                I::text("editor.heading3", TextCommand::Heading(3)),
+                I::text("editor.heading4", TextCommand::Heading(4)),
+                I::text("editor.heading5", TextCommand::Heading(5)),
+                I::text("editor.heading6", TextCommand::Heading(6)),
+                I::text("editor.body", TextCommand::Paragraph(Paragraph::Body)),
+                I::text(
+                    "editor.bullet_list",
+                    TextCommand::Paragraph(Paragraph::Unordered),
+                )
+                .group(),
+                I::text(
+                    "editor.numbered_list",
+                    TextCommand::Paragraph(Paragraph::Ordered),
+                ),
+                I::text("editor.task_list", TextCommand::Paragraph(Paragraph::Task)),
+                I::text("editor.quote", TextCommand::Paragraph(Paragraph::Quote)),
+                I::text("editor.table", TextCommand::InsertTable)
+                    .binding()
+                    .group(),
+                I::text("editor.callout", TextCommand::InsertBlock(Block::Callout)),
+                I::text("editor.code_block", TextCommand::InsertBlock(Block::Code)),
+                I::text("editor.rule", TextCommand::InsertBlock(Block::Rule)),
+            ],
+            Self::View => vec![
+                I::new("command_palette.title", ShowPalette).key("mod+Shift+P"),
+                I::new("workspace.files", TogglePanel(Panel::Project)).group(),
+                I::new("editor.outline", TogglePanel(Panel::Outline)),
+                I::new("comments.title", TogglePanel(Panel::Comments)),
+                I::new("app_menu.drawing_tools", TogglePanel(Panel::DrawingTools)),
+                I::text("app_menu.source", TextCommand::Source)
+                    .binding()
+                    .group(),
+                I::new("app_menu.cards", ToggleCards),
+                I::text("onboarding.vim", TextCommand::ToggleVim).key("F6"),
+            ],
+            Self::Go => vec![
+                I::new("app_menu.previous_tab", Cycle(-1)).key("Ctrl+Shift+Tab"),
+                I::new("app_menu.next_tab", Cycle(1)).key("Ctrl+Tab"),
+                I::text("app_menu.document_start", TextCommand::DocumentEdge(false))
+                    .key(if cfg!(target_os = "macos") {
+                        "Cmd+↑"
+                    } else {
+                        "Ctrl+Home"
+                    })
+                    .group(),
+                I::text("app_menu.document_end", TextCommand::DocumentEdge(true)).key(
+                    if cfg!(target_os = "macos") {
+                        "Cmd+↓"
+                    } else {
+                        "Ctrl+End"
+                    },
+                ),
+                I::new("app_menu.previous_match", SearchMatch(true))
+                    .binding()
+                    .group(),
+                I::new("app_menu.next_match", SearchMatch(false)).binding(),
+            ],
+            Self::Window => vec![
+                I::new("app_menu.minimize", Minimize),
+                I::new("app_menu.zoom_window", Zoom),
+                I::new("app_menu.close_window", CloseWindow).group(),
+            ],
+            Self::Help => vec![
+                I::new("app_menu.about", About),
+                I::new("welcome.onboarding", Onboarding).group(),
+                I::new(
+                    "app_menu.docs",
+                    Url("https://github.com/feeiyu/note#readme"),
+                ),
+                I::new(
+                    "app_menu.feedback",
+                    Url("https://github.com/feeiyu/note/issues"),
+                ),
+            ],
+        }
+    }
+}
+
+enum ShortcutHint {
+    None,
+    Fixed(&'static str),
+    Configurable,
+}
+
+pub(super) struct Item {
+    pub id: String,
+    pub label: i18n::Message,
+    pub command: Command,
+    shortcut: ShortcutHint,
+    pub separator: bool,
+}
+
+impl Item {
+    fn new(key: &'static str, command: Command) -> Self {
+        Self {
+            id: key.to_owned(),
+            label: i18n::Message::new(key),
+            command,
+            shortcut: ShortcutHint::None,
+            separator: false,
+        }
+    }
+
+    fn text(key: &'static str, command: TextCommand) -> Self {
+        Self::new(key, Command::Edit(command, None))
+    }
+
+    fn edit(key: &'static str, text: TextCommand, canvas: CanvasCommand) -> Self {
+        Self::new(key, Command::Edit(text, Some(canvas)))
+    }
+
+    fn key(mut self, key: &'static str) -> Self {
+        self.shortcut = if key.is_empty() {
+            ShortcutHint::None
+        } else {
+            ShortcutHint::Fixed(key)
+        };
+        self
+    }
+
+    fn binding(mut self) -> Self {
+        self.shortcut = ShortcutHint::Configurable;
+        self
+    }
+
+    fn group(mut self) -> Self {
+        self.separator = true;
+        self
+    }
+
+    pub fn shortcut(&self, cx: &App) -> Option<String> {
+        match self.shortcut {
+            ShortcutHint::None => None,
+            ShortcutHint::Configurable => settings::shortcuts::hint(&self.id, cx),
+            ShortcutHint::Fixed(keys) => Some(keys.replace(
+                "mod",
+                if cfg!(target_os = "macos") {
+                    "Cmd"
+                } else {
+                    "Ctrl"
+                },
+            )),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum Command {
+    Settings,
+    NewFile,
+    NewWhiteboard,
+    OpenFile,
+    OpenFolder,
+    OpenRecent(PathBuf),
+    Save,
+    ExportPdf,
+    Close(CloseScope),
+    Edit(TextCommand, Option<CanvasCommand>),
+    Search(bool),
+    SearchMatch(bool),
+    ProjectSearch,
+    TogglePanel(Panel),
+    ShowPalette,
+    ToggleCards,
+    Cycle(isize),
+    Minimize,
+    Zoom,
+    CloseWindow,
+    About,
+    Onboarding,
+    Url(&'static str),
+}
+
+impl Command {
+    pub fn menu_icon(&self) -> Option<ui::Icon> {
+        match self {
+            Self::Edit(TextCommand::AddComment, _) | Self::TogglePanel(Panel::Comments) => {
+                Some(ui::Icon::MessageCircle)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn enabled(&self, workspace: &Workspace, cx: &App) -> bool {
+        use Command::*;
+        let document = workspace.active_menu_document();
+        let text = || {
+            document
+                .and_then(DocumentView::text)
+                .map(|editor| editor.read(cx))
+        };
+        match self {
+            NewFile | NewWhiteboard | OpenFile | OpenFolder | OpenRecent(_) => {
+                workspace.entry_page() != Some(onboarding::Page::FirstRun)
+            }
+            Save => document.is_some_and(|document| !matches!(document, DocumentView::Image(_))),
+            ExportPdf => {
+                !workspace.exporting_pdf && text().and_then(Editor::markdown_snapshot).is_some()
+            }
+            Close(scope) => {
+                document.is_some()
+                    && !workspace
+                        .tab_targets(workspace.active, *scope, cx)
+                        .is_empty()
+            }
+            Cycle(_) => document.is_some() && workspace.tabs.len() > 1,
+            Edit(command, canvas) => {
+                text().is_some_and(|editor| editor.supports_command(*command))
+                    || (canvas.is_some()
+                        && document
+                            .and_then(DocumentView::drawing)
+                            .is_some_and(|drawing| drawing.read(cx).can_run_canvas_command()))
+            }
+            Search(_) => text().is_some(),
+            SearchMatch(_) => text().is_some_and(Editor::can_navigate_search),
+            ProjectSearch => workspace.entry_page().is_none(),
+            TogglePanel(panel) => {
+                let (is_markdown, is_drawing) = workspace.menu_panels(cx);
+                workspace.entry_page().is_none() && panel.available(is_markdown, is_drawing)
+            }
+            _ => true,
+        }
+    }
+
+    pub fn checked(&self, workspace: &Workspace, cx: &App) -> bool {
+        match self {
+            Self::TogglePanel(panel) => {
+                let (is_markdown, is_drawing) = workspace.menu_panels(cx);
+                workspace
+                    .docks
+                    .is_panel_visible(*panel, is_markdown, is_drawing)
+            }
+            Self::ToggleCards => ui::card_layout(cx),
+            Self::Edit(command @ (TextCommand::Source | TextCommand::ToggleVim), _) => workspace
+                .active_menu_document()
+                .and_then(DocumentView::text)
+                .is_some_and(|editor| match command {
+                    TextCommand::Source => {
+                        editor.read(cx).is_markdown() && editor.read(cx).is_source_mode()
+                    }
+                    _ => editor.read(cx).vim_enabled(),
+                }),
+            _ => false,
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn active_menu_document(&self) -> Option<&DocumentView> {
+        if self.entry_page().is_some() {
+            return None;
+        }
+        self.tabs
+            .iter()
+            .find(|tab| tab.id == self.active)
+            .map(|tab| &tab.editor)
+    }
+
+    fn menu_panels(&self, cx: &App) -> (bool, bool) {
+        match self.active_menu_document() {
+            Some(DocumentView::Text(editor)) => (editor.read(cx).is_markdown(), false),
+            Some(DocumentView::Drawing(_)) => (false, true),
+            Some(DocumentView::Image(_)) | None => (false, false),
+        }
+    }
+
+    pub(super) fn run_app_menu_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use Command::*;
+        match command {
+            Settings => self.open_settings(&settings_ui::OpenSettings, window, cx),
+            NewFile => self.add_tab(None, window, cx),
+            NewWhiteboard => self.add_drawing(None, window, cx),
+            OpenFile => self.open_file_dialog(window, cx),
+            OpenFolder => self.open_folder(&crate::project_panel::OpenFolder, window, cx),
+            OpenRecent(path) => self.entry_intent(onboarding::Intent::OpenRecent(path), window, cx),
+            Save => {
+                if let Some(document) = self.active_menu_document() {
+                    document.save(window, cx);
+                }
+            }
+            ExportPdf => self.export_pdf(window, cx),
+            Close(scope) => self.close_tabs_action(&CloseTabs { scope }, window, cx),
+            Edit(text, canvas) => match self.active_menu_document() {
+                Some(DocumentView::Text(editor)) => {
+                    editor.update(cx, |editor, cx| editor.execute(text, cx));
+                }
+                Some(DocumentView::Drawing(editor)) => {
+                    if let Some(command) = canvas {
+                        editor.update(cx, |editor, cx| {
+                            editor.run_canvas_command(command, window, cx)
+                        });
+                    }
+                }
+                Some(DocumentView::Image(_)) | None => {}
+            },
+            Search(replace) | SearchMatch(replace) => {
+                if let Some(editor) = self.active_menu_document().and_then(DocumentView::text) {
+                    editor.update(cx, |editor, cx| match command {
+                        Search(_) => editor.open_search(replace, window, cx),
+                        _ => editor.navigate_search(replace, cx),
+                    });
+                }
+            }
+            ProjectSearch => self.show_project_search(
+                &crate::project_search_panel::ShowProjectSearch,
+                window,
+                cx,
+            ),
+            TogglePanel(panel) => {
+                let (is_markdown, is_drawing) = self.menu_panels(cx);
+                self.docks.toggle(panel, is_markdown, is_drawing);
+                cx.notify();
+            }
+            ShowPalette => self.toggle_command_palette(&crate::command_palette::Toggle, window, cx),
+            ToggleCards => settings::update(cx, |settings| {
+                settings.interface.card_layout = !settings.interface.card_layout;
+            }),
+            Cycle(direction) => self.cycle_tab(direction, window, cx),
+            Minimize => window.minimize_window(),
+            Zoom => {
+                window.zoom_window();
+                cx.refresh_windows();
+            }
+            CloseWindow => self.request_close(window, cx),
+            About => show_about(window, cx),
+            Onboarding => self.entry_intent(onboarding::Intent::ReturnToOnboarding, window, cx),
+            Url(url) => cx.open_url(url),
+        }
+    }
+}
+
+fn about_details(cx: &App) -> String {
+    let info = cx.try_global::<BuildInfo>();
+    let unavailable = i18n::t!("app_menu.unavailable");
+    let version = info.map_or(unavailable, |info| info.version);
+    let commit = info.and_then(|info| info.commit).unwrap_or(unavailable);
+    let channel = if ui::IS_PREVIEW { "preview" } else { "stable" };
+    let platform = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
+    i18n::t!(
+        "app_menu.about_details",
+        version = version,
+        commit = commit,
+        channel = channel,
+        platform = platform
+    )
+}
+
+fn show_about(window: &mut Window, cx: &mut App) {
+    let title = i18n::t!("app_menu.about_title", app = ui::APP_NAME);
+    let details = about_details(cx);
+    drop(window.prompt(
+        PromptLevel::Info,
+        &title,
+        Some(&details),
+        &[i18n::t!("common.ok")],
+        cx,
+    ));
+}

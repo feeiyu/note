@@ -1,0 +1,1528 @@
+//! Transient editor chrome: context menus and contextual table-edge controls.
+use super::*;
+use crate::formatting::Paragraph;
+use crate::insertion::Block;
+use gpui::prelude::*;
+use i18n::t;
+use language::{Alignment, TableAction, TableInfo};
+
+pub(crate) const TABLE_HANDLE_HEIGHT: f32 = 16.;
+
+pub(crate) struct ContextMenu {
+    position: Point<Pixels>,
+    selected: usize,
+    scroll: ScrollHandle,
+    submenu: Option<usize>,
+    submenu_scroll: ScrollHandle,
+}
+
+#[derive(Clone, Copy)]
+enum MenuGroup {
+    Format,
+    Paragraph,
+    Insert,
+    Table,
+}
+
+#[derive(Clone, Copy)]
+enum MenuAction {
+    Command(Command),
+    Group(MenuGroup),
+}
+
+type MenuItem = (&'static str, ui::Icon, MenuAction);
+
+fn menu_separator(index: usize, action: MenuAction, child: bool) -> bool {
+    if !child {
+        index == 3 || index == 7
+    } else {
+        matches!(
+            action,
+            MenuAction::Command(
+                Command::Heading(1)
+                    | Command::Paragraph(Paragraph::Quote)
+                    | Command::ClearFormat
+                    | Command::InsertBlock(Block::Code)
+            )
+        )
+    }
+}
+
+/// Offset to a command row, including the separator preceding that row.
+fn menu_row_offset(items: &[MenuItem], index: usize, child: bool, cx: &App) -> Pixels {
+    let separators = items
+        .iter()
+        .enumerate()
+        .take(index + 1)
+        .filter(|(index, (_, _, action))| menu_separator(*index, *action, child))
+        .count();
+    ui::scaled(index as f32 * 28. + separators as f32 * 8., cx) + px(separators as f32)
+}
+
+fn command(label: &'static str, icon: ui::Icon, command: Command) -> MenuItem {
+    (label, icon, MenuAction::Command(command))
+}
+
+fn group_items(group: MenuGroup) -> Vec<MenuItem> {
+    use ui::Icon;
+    match group {
+        MenuGroup::Format => vec![
+            command(t!("editor.bold"), Icon::Bold, Command::Bold),
+            command(t!("editor.italic"), Icon::Italic, Command::Italic),
+            command(
+                t!("editor.strike"),
+                Icon::Strikethrough,
+                Command::Strikethrough,
+            ),
+            command(t!("editor.code"), Icon::Code, Command::Code),
+            command(
+                t!("editor.highlight"),
+                Icon::Highlighter,
+                Command::Highlight,
+            ),
+            command(
+                t!("editor.clear_format"),
+                Icon::RemoveFormatting,
+                Command::ClearFormat,
+            ),
+        ],
+        MenuGroup::Paragraph => vec![
+            command(
+                t!("editor.bullet_list"),
+                Icon::List,
+                Command::Paragraph(Paragraph::Unordered),
+            ),
+            command(
+                t!("editor.numbered_list"),
+                Icon::ListOrdered,
+                Command::Paragraph(Paragraph::Ordered),
+            ),
+            command(
+                t!("editor.task_list"),
+                Icon::ListTodo,
+                Command::Paragraph(Paragraph::Task),
+            ),
+            command(t!("editor.heading1"), Icon::Heading1, Command::Heading(1)),
+            command(t!("editor.heading2"), Icon::Heading2, Command::Heading(2)),
+            command(t!("editor.heading3"), Icon::Heading3, Command::Heading(3)),
+            command(t!("editor.heading4"), Icon::Heading4, Command::Heading(4)),
+            command(t!("editor.heading5"), Icon::Heading5, Command::Heading(5)),
+            command(t!("editor.heading6"), Icon::Pilcrow, Command::Heading(6)),
+            command(
+                t!("editor.body"),
+                Icon::AlignLeft,
+                Command::Paragraph(Paragraph::Body),
+            ),
+            command(
+                t!("editor.quote"),
+                Icon::Quote,
+                Command::Paragraph(Paragraph::Quote),
+            ),
+        ],
+        MenuGroup::Insert => vec![
+            command(t!("editor.table"), Icon::Table, Command::InsertTable),
+            command(
+                t!("editor.callout"),
+                Icon::Quote,
+                Command::InsertBlock(Block::Callout),
+            ),
+            command(
+                t!("editor.rule"),
+                Icon::Dash,
+                Command::InsertBlock(Block::Rule),
+            ),
+            command(
+                t!("editor.code_block"),
+                Icon::Code,
+                Command::InsertBlock(Block::Code),
+            ),
+        ],
+        MenuGroup::Table => [
+            (
+                t!("editor.row_above"),
+                Icon::InsertAbove,
+                TableAction::InsertRowBefore,
+            ),
+            (
+                t!("editor.row_below"),
+                Icon::InsertBelow,
+                TableAction::InsertRow,
+            ),
+            (t!("editor.delete_row"), Icon::Trash, TableAction::DeleteRow),
+            (
+                t!("editor.column_left"),
+                Icon::InsertLeft,
+                TableAction::InsertColumnBefore,
+            ),
+            (
+                t!("editor.column_right"),
+                Icon::InsertRight,
+                TableAction::InsertColumn,
+            ),
+            (
+                t!("editor.delete_column"),
+                Icon::Trash,
+                TableAction::DeleteColumn,
+            ),
+            (
+                t!("editor.align_left"),
+                Icon::AlignLeft,
+                TableAction::Align(Alignment::Left),
+            ),
+            (
+                t!("editor.align_center"),
+                Icon::AlignCenter,
+                TableAction::Align(Alignment::Center),
+            ),
+            (
+                t!("editor.align_right"),
+                Icon::AlignRight,
+                TableAction::Align(Alignment::Right),
+            ),
+        ]
+        .into_iter()
+        .map(|(label, icon, action)| command(label, icon, Command::Table(action)))
+        .collect(),
+    }
+}
+
+/// Window coordinates. Never clamp vertically through the active visual line:
+/// use the larger free side and scroll the panel if neither side fits it.
+fn toolbar_placement(
+    pane: Bounds<Pixels>,
+    caret: Point<Pixels>,
+    line_height: Pixels,
+    scale: f32,
+    content_size: Size<Pixels>,
+) -> Option<Bounds<Pixels>> {
+    let margin = px(8. * scale);
+    let padding = px(12. * scale + 2.);
+    let button = px(28. * scale);
+    if !pane.contains(&caret) {
+        return None;
+    }
+    let width = (content_size.width + padding).min(pane.size.width - margin * 2.);
+    if width < button + padding {
+        return None;
+    }
+    let height = padding + content_size.height;
+    let below = (pane.bottom() - margin - (caret.y + line_height + margin)).max(px(0.));
+    let above = (caret.y - margin - (pane.top() + margin)).max(px(0.));
+    let use_below = above < height && below > above;
+    let available = if use_below { below } else { above };
+    if available < button + padding {
+        return None;
+    }
+    let height = height.min(available);
+    let x = caret
+        .x
+        .max(pane.left() + margin)
+        .min(pane.right() - margin - width);
+    let y = if use_below {
+        caret.y + line_height + margin
+    } else {
+        caret.y - margin - height
+    };
+    Some(Bounds::new(point(x, y), size(width, height)))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Axis {
+    Row,
+    Column,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct TableHover {
+    table: TableInfo,
+    row: usize,
+    column: usize,
+    axis: Axis,
+    buttons: Bounds<Pixels>,
+    grip: Bounds<Pixels>,
+    revision: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Command {
+    New,
+    Open,
+    Save,
+    AddComment,
+    Close,
+    Source,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Deselect,
+    DocumentEdge(bool),
+    ToggleVim,
+    Bold,
+    Italic,
+    Strikethrough,
+    Highlight,
+    ClearFormat,
+    Paragraph(Paragraph),
+    Code,
+    Heading(usize),
+    InsertTable,
+    InsertBlock(Block),
+    Table(TableAction),
+}
+
+impl Editor {
+    pub(crate) fn format_toolbar_bounds(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        if !self.toolbar_visible {
+            return None;
+        }
+        let byte = self.buffer.rope().char_to_byte(self.cursor);
+        let row = self.painted.iter().rev().find(|row| row.contains(byte))?;
+        let position = row.position(byte);
+        if !self.bounds?.contains(&position) {
+            return None;
+        }
+        toolbar_placement(
+            self.popup_bounds()?,
+            position,
+            px(row.layout.line_height()),
+            ui::scale(cx),
+            self.format_toolbar_content_size(window, cx),
+        )
+    }
+
+    // Rows are laid out during surface painting. Reposition after scrolling or
+    // reflow as well as on input; never keep a stale popup over the editing line.
+    pub(crate) fn refresh_format_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = self.format_toolbar_bounds(window, cx);
+        if self.toolbar_bounds != bounds {
+            self.toolbar_bounds = bounds;
+            let dismiss = self.toolbar_visible && bounds.is_none();
+            if dismiss {
+                self.toolbar_visible = false;
+                if self.toolbar.focus.is_focused(window) {
+                    window.focus(&self.focus, cx);
+                }
+            }
+            let editor = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = editor.update(cx, |_, cx| cx.notify());
+            });
+        }
+    }
+
+    fn menu_items(&self) -> Vec<MenuItem> {
+        use ui::Icon;
+        let mut items = Vec::new();
+        if self.is_markdown() {
+            items.extend([
+                (
+                    t!("editor.format"),
+                    Icon::Paintbrush,
+                    MenuAction::Group(MenuGroup::Format),
+                ),
+                (
+                    t!("editor.paragraph"),
+                    Icon::Pilcrow,
+                    MenuAction::Group(MenuGroup::Paragraph),
+                ),
+                (
+                    t!("editor.insert"),
+                    Icon::Plus,
+                    MenuAction::Group(MenuGroup::Insert),
+                ),
+            ]);
+        }
+        items.extend([
+            command(t!("editor.cut"), Icon::Scissors, Command::Cut),
+            command(t!("editor.copy"), Icon::Copy, Command::Copy),
+            command(t!("editor.paste"), Icon::Clipboard, Command::Paste),
+            command(t!("editor.select_all"), Icon::SelectAll, Command::SelectAll),
+        ]);
+        if self.comment_selection_chars().is_some() {
+            items.push(command(
+                t!("comments.new"),
+                Icon::MessageCircle,
+                Command::AddComment,
+            ));
+        }
+        if self.cell_at(self.cursor).is_some() {
+            items.push((
+                t!("editor.table_actions"),
+                Icon::Table,
+                MenuAction::Group(MenuGroup::Table),
+            ));
+        }
+        items
+    }
+
+    pub fn supports_command(&self, command: Command) -> bool {
+        if matches!(command, Command::AddComment) {
+            return self.is_markdown()
+                && self.embedded.is_none()
+                && self.path().is_none_or(comments::supports_path);
+        }
+        self.is_markdown()
+            || !matches!(
+                command,
+                Command::Source
+                    | Command::Bold
+                    | Command::Italic
+                    | Command::Strikethrough
+                    | Command::Highlight
+                    | Command::ClearFormat
+                    | Command::Paragraph(_)
+                    | Command::Code
+                    | Command::Heading(_)
+                    | Command::InsertTable
+                    | Command::InsertBlock(_)
+                    | Command::Table(_)
+            )
+    }
+
+    pub fn execute(&mut self, command: Command, cx: &mut Context<Self>) {
+        if !self.supports_command(command) {
+            return;
+        }
+        self.context_menu = None;
+        self.table_hover = None;
+        match command {
+            Command::New => cx.emit(EditorEvent::NewFile),
+            Command::Open => self.open_dialog(cx),
+            Command::Save => self.save(cx),
+            Command::AddComment => {
+                self.begin_comment(comments::Compose::New, cx);
+                cx.emit(EditorEvent::ShowComments { focus_draft: true });
+            }
+            Command::Close => cx.emit(EditorEvent::CloseFile),
+            Command::Source => self.toggle_mode(cx),
+            Command::Undo | Command::Redo => {
+                self.finish_vim_change();
+                self.history_step(matches!(command, Command::Redo), false, cx);
+            }
+            Command::Copy | Command::Cut => {
+                if self.has_multi_cursor() {
+                    self.copy_cursors(cx);
+                    if matches!(command, Command::Cut) {
+                        self.replace_cursors("", cx);
+                    }
+                    return;
+                }
+                let selection = self.selection();
+                if !selection.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        self.buffer.rope().slice(selection.clone()).to_string(),
+                    ));
+                    if matches!(command, Command::Cut) {
+                        self.replace_user(selection, "", cx);
+                    }
+                }
+            }
+            Command::Paste => {
+                if let Some(item) = cx.read_from_clipboard() {
+                    self.paste_clipboard(item, cx);
+                }
+            }
+            Command::SelectAll => {
+                self.clear_multi_cursor();
+                if let Some(range) = self.code_language_range() {
+                    self.anchor = range.start;
+                    self.cursor = range.end;
+                    self.adopt_host_selection();
+                } else {
+                    self.select_all();
+                }
+            }
+            Command::Deselect => self.deselect(cx),
+            Command::DocumentEdge(end) => {
+                let position = if end {
+                    self.buffer.rope().len_chars()
+                } else {
+                    0
+                };
+                self.move_host_cursor(position, false, cx);
+            }
+            Command::ToggleVim => self.toggle_vim(cx),
+            Command::Bold => self.format_inline("**", cx),
+            Command::Italic => self.format_inline("*", cx),
+            Command::Strikethrough => self.format_inline("~~", cx),
+            Command::Highlight => self.format_highlight(cx),
+            Command::ClearFormat => self.clear_format(cx),
+            Command::Paragraph(style) => self.format_paragraph(style, cx),
+            Command::Code => self.format_inline("`", cx),
+            Command::Heading(level) => self.set_heading(level, cx),
+            Command::InsertTable => self.insert_table(cx),
+            Command::InsertBlock(block) => self.insert_block(block, cx),
+            Command::Table(action) => self.table_action(action, cx),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.dragging = false;
+        self.table_hover = None;
+        if let Some(hit) = self.mouse_hit(position) {
+            let selection = self.selection();
+            if selection.is_empty()
+                || hit.insertion < selection.start
+                || hit.insertion > selection.end
+            {
+                self.move_cursor(hit.caret, false, cx);
+            }
+        }
+        self.context_menu = Some(ContextMenu {
+            position,
+            selected: 0,
+            scroll: ScrollHandle::new(),
+            submenu: None,
+            submenu_scroll: ScrollHandle::new(),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if self.context_menu.is_none() {
+            return false;
+        }
+        let items = self.menu_items();
+        let menu = self.context_menu.as_mut().unwrap();
+        let children = match items[menu.selected].2 {
+            MenuAction::Group(group) => group_items(group),
+            _ => Vec::new(),
+        };
+        match key {
+            "escape" if menu.submenu.is_some() => menu.submenu = None,
+            "escape" => self.context_menu = None,
+            "left" => menu.submenu = None,
+            "right" if !children.is_empty() => menu.submenu = Some(0),
+            "up" | "down" => {
+                let delta = if key == "up" { -1 } else { 1 };
+                let (selected, count, scroll) = if let Some(selected) = menu.submenu.as_mut() {
+                    (selected, children.len(), &menu.submenu_scroll)
+                } else {
+                    (&mut menu.selected, items.len(), &menu.scroll)
+                };
+                *selected = (*selected as isize + delta).rem_euclid(count as isize) as usize;
+                scroll.scroll_to_item(*selected);
+            }
+            "enter" => {
+                let action = menu
+                    .submenu
+                    .map_or(items[menu.selected].2, |i| children[i].2);
+                match action {
+                    MenuAction::Group(_) => menu.submenu = Some(0),
+                    MenuAction::Command(command) => self.execute(command, cx),
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn context_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = theme::theme(cx);
+        let menu = self.context_menu.as_ref()?;
+        let bounds = self.popup_bounds()?;
+        let items = self.menu_items();
+        // Reserve room for both panels, including in narrow editor panes.
+        let width = ui::scaled(184., cx)
+            .min((bounds.size.width - px(8.)) / 2.)
+            .max(px(1.));
+        let height =
+            (menu_row_offset(&items, items.len(), false, cx) + ui::scaled(8., cx) + px(2.))
+                .min(bounds.size.height - px(8.))
+                .max(px(1.));
+        let x = (menu.position.x - bounds.left())
+            .max(px(4.))
+            .min(bounds.size.width - width - px(4.));
+        let x = if menu.submenu.is_some() && x + width * 2. > bounds.size.width - px(4.) {
+            x.max(width + px(4.))
+        } else {
+            x
+        };
+        let y = (menu.position.y - bounds.top())
+            .max(px(4.))
+            .min(bounds.size.height - height - px(4.));
+        let panel =
+            |items: Vec<MenuItem>, child: bool, cx: &mut Context<Self>| {
+                let selected = if child {
+                    menu.submenu.unwrap_or(0)
+                } else {
+                    menu.selected
+                };
+                let panel_height =
+                    (menu_row_offset(&items, items.len(), child, cx) + ui::scaled(8., cx) + px(2.))
+                        .min(bounds.size.height - px(8.))
+                        .max(px(1.));
+                let panel_x = if !child {
+                    x
+                } else if x + width * 2. <= bounds.size.width - px(4.) {
+                    x + width
+                } else {
+                    x - width
+                };
+                let panel_y = if child {
+                    (y + menu_row_offset(&self.menu_items(), menu.selected, false, cx)
+                        + menu.scroll.offset().y)
+                        .max(px(4.))
+                        .min(bounds.size.height - panel_height - px(4.))
+                } else {
+                    y
+                };
+                div()
+                    .id(if child {
+                        "editor-context-submenu"
+                    } else {
+                        "editor-context-menu"
+                    })
+                    .debug_selector(move || {
+                        if child {
+                            "editor-context-submenu"
+                        } else {
+                            "editor-context-menu"
+                        }
+                        .into()
+                    })
+                    .absolute()
+                    .left(panel_x)
+                    .top(panel_y)
+                    .w(width)
+                    .h(panel_height)
+                    .flex()
+                    .flex_col()
+                    .p(ui::u(4.))
+                    .rounded(ui::u(8.))
+                    .shadow_lg()
+                    .bg(rgb(theme.menu))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .overflow_y_scroll()
+                    .track_scroll(if child {
+                        &menu.submenu_scroll
+                    } else {
+                        &menu.scroll
+                    })
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .children(items.into_iter().enumerate().map(
+                        |(index, (label, icon, action))| {
+                            let checked = match action {
+                                MenuAction::Command(Command::Heading(level)) => {
+                                    self.paragraph_is_active(Paragraph::Heading(level))
+                                }
+                                MenuAction::Command(Command::Paragraph(style)) => {
+                                    self.paragraph_is_active(style)
+                                }
+                                _ => false,
+                            };
+                            let row = div()
+                                .id((
+                                    if child {
+                                        "submenu-command"
+                                    } else {
+                                        "menu-command"
+                                    },
+                                    index,
+                                ))
+                                .debug_selector(move || {
+                                    format!(
+                                        "{}-{index}",
+                                        if child {
+                                            "submenu-command"
+                                        } else {
+                                            "menu-command"
+                                        }
+                                    )
+                                })
+                                .h(ui::u(28.))
+                                .flex_none()
+                                .px(ui::u(8.))
+                                .rounded(ui::u(4.))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(ui::u(12.))
+                                .overflow_hidden()
+                                .cursor_pointer()
+                                .bg(rgb(if selected == index {
+                                    theme.menu_selected
+                                } else {
+                                    theme.menu
+                                }))
+                                .hover(move |style| style.bg(rgb(theme.menu_selected)))
+                                .child(match action {
+                                    MenuAction::Command(Command::Heading(level)) => div()
+                                        .w(ui::u(16.))
+                                        .flex_none()
+                                        .child(format!("H{level}"))
+                                        .into_any_element(),
+                                    _ => icon.element(rgb(theme.text).into()).into_any_element(),
+                                })
+                                .child(div().flex_1().child(label))
+                                .when(matches!(action, MenuAction::Group(_)), |row| {
+                                    row.child(
+                                        ui::Icon::ChevronRight.element(rgb(theme.text).into()),
+                                    )
+                                })
+                                .when(checked, |row| {
+                                    row.child(ui::Icon::Check.element(rgb(theme.text).into()))
+                                })
+                                .on_mouse_move(cx.listener(move |editor, _, _, cx| {
+                                    if let Some(menu) = editor.context_menu.as_mut() {
+                                        if child {
+                                            menu.submenu = Some(index);
+                                        } else if menu.selected != index || menu.submenu.is_none() {
+                                            menu.selected = index;
+                                            menu.submenu =
+                                                matches!(action, MenuAction::Group(_)).then_some(0);
+                                            menu.submenu_scroll.set_offset(point(px(0.), px(0.)));
+                                        }
+                                        cx.notify();
+                                    }
+                                }))
+                                .on_click(cx.listener(move |editor, _, window, cx| {
+                                    cx.stop_propagation();
+                                    match action {
+                                        MenuAction::Command(command) => editor.execute(command, cx),
+                                        MenuAction::Group(_) => {
+                                            if let Some(menu) = editor.context_menu.as_mut() {
+                                                menu.selected = index;
+                                                menu.submenu = Some(0);
+                                            }
+                                            cx.notify();
+                                        }
+                                    }
+                                    window.focus(&editor.focus, cx);
+                                }));
+                            div()
+                                .flex_none()
+                                .when(menu_separator(index, action, child), |group| {
+                                    group.child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!(
+                                                    "{}-separator-{index}",
+                                                    if child { "submenu" } else { "menu" }
+                                                )
+                                            })
+                                            .h(px(1.))
+                                            .mx(ui::u(4.))
+                                            .my(ui::u(4.))
+                                            .bg(rgb(theme.border_variant)),
+                                    )
+                                })
+                                .child(row)
+                        },
+                    ))
+                    .into_any_element()
+            };
+        let children = if menu.submenu.is_some() {
+            match items[menu.selected].2 {
+                MenuAction::Group(group) => Some(group_items(group)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Some(
+            div()
+                .id("editor-context-menu-layer")
+                .absolute()
+                .left_0()
+                .top_0()
+                .size_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|editor, _, _, cx| {
+                        editor.context_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                    editor.context_menu = None;
+                    cx.notify();
+                }))
+                .child(panel(items, false, cx))
+                .children(children.map(|items| panel(items, true, cx)))
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn hover_table(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let p = |value| ui::scaled(value, cx);
+        if self.dragging || self.context_menu.is_some() {
+            return;
+        }
+        if self.table_hover.as_ref().is_some_and(|h| {
+            self.table_toolbar_ready && h.buttons.dilate(p(4.)).contains(&position)
+        }) {
+            return;
+        }
+        let on_canvas = self.embedded_canvas_bounds().is_some();
+        let hover = self.popup_bounds().and_then(|pane| {
+            self.painted.iter().find_map(|item| {
+                let (table, column) = item.table.as_ref()?;
+                let row_zone = *column == 0
+                    && position.x >= item.bounds.left() - p(28.)
+                    && position.x < item.bounds.left()
+                    && position.y >= item.bounds.top()
+                    && position.y < item.bounds.bottom();
+                let column_zone = item.row == table.lines.start
+                    && position.x >= item.bounds.left()
+                    && position.x < item.bounds.right()
+                    && position.y >= item.bounds.top() - p(TABLE_HANDLE_HEIGHT)
+                    && position.y < item.bounds.top();
+                if !row_zone && !column_zone {
+                    return None;
+                }
+                let axis = if row_zone { Axis::Row } else { Axis::Column };
+                let grip_offset = p(TABLE_HANDLE_HEIGHT / 2. + 3.);
+                let grip = match axis {
+                    Axis::Column => Bounds::new(
+                        point(
+                            item.bounds.center().x - p(6.),
+                            item.bounds.top() - grip_offset,
+                        ),
+                        size(p(12.), p(6.)),
+                    ),
+                    Axis::Row => Bounds::new(
+                        point(
+                            item.bounds.left() - grip_offset,
+                            item.bounds.center().y - p(6.),
+                        ),
+                        size(p(6.), p(12.)),
+                    ),
+                };
+                let column_height = p(26.);
+                let column_y = grip.top() - p(4.) - column_height;
+                let (x, y) = match axis {
+                    Axis::Column => (
+                        grip.center().x - p(126.),
+                        // Document toolbars can use space above their text
+                        // surface. The canvas clips to its own edges.
+                        if on_canvas && column_y < pane.top() {
+                            grip.bottom() + p(4.)
+                        } else {
+                            column_y
+                        },
+                    ),
+                    Axis::Row if grip.left() - p(32.) >= pane.left() => {
+                        (grip.left() - p(32.), grip.center().y - p(52.))
+                    }
+                    Axis::Row => (item.bounds.left() - p(28.), grip.bottom() + p(4.)),
+                };
+                let width = p(if axis == Axis::Column { 252. } else { 28. }).min(pane.size.width);
+                let x = x.clamp(pane.left(), (pane.right() - width).max(pane.left()));
+                let height = if axis == Axis::Column {
+                    column_height
+                } else {
+                    p(104.)
+                };
+                let y = if on_canvas {
+                    y.clamp(pane.top(), pane.bottom() - height.min(pane.size.height))
+                } else if axis == Axis::Row {
+                    y.max(pane.top())
+                } else {
+                    y
+                };
+                let height = height.min((pane.bottom() - y).max(px(0.)));
+                Some(TableHover {
+                    table: table.clone(),
+                    row: item.row,
+                    column: *column,
+                    axis,
+                    buttons: Bounds::new(point(x, y), size(width, height)),
+                    grip,
+                    revision: self.buffer.snapshot().revision,
+                })
+            })
+        });
+        if self.table_hover != hover {
+            self.table_hover = hover;
+            self.table_toolbar_ready = false;
+            self.table_hover_task = None;
+            if let Some(expected) = self.table_hover.clone() {
+                self.table_hover_task = Some(cx.spawn(async move |editor, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    editor
+                        .update(cx, |editor, cx| {
+                            if editor.table_hover.as_ref() == Some(&expected)
+                                && editor.table_drag.is_none()
+                            {
+                                editor.table_toolbar_ready = true;
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                }));
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn begin_table_drag(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.table_selection = None;
+        self.table_drag = None;
+        self.table_drop = None;
+        self.hover_table(position, cx);
+        let Some(hover) = self.table_hover.clone() else {
+            return false;
+        };
+        if self.table_toolbar_ready && hover.buttons.contains(&position) {
+            return false;
+        }
+        self.select_cell(&hover.table, hover.row, hover.column, false, cx);
+        self.table_selection = Some(hover);
+        self.table_drag = Some(position);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn finish_table_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.update_table_drag(position, cx);
+        let Some(start) = self.table_drag.take() else {
+            return;
+        };
+        cx.notify();
+        if (position.x - start.x).abs() + (position.y - start.y).abs() < ui::scaled(5., cx) {
+            return;
+        }
+        let Some(selected) = self.table_selection.clone() else {
+            return;
+        };
+        if selected.revision != self.buffer.snapshot().revision {
+            return;
+        }
+        let target = self.table_drop.take().map(|(action, _)| action);
+        if let Some(action) = target {
+            self.select_cell(&selected.table, selected.row, selected.column, false, cx);
+            self.table_action(action, cx);
+            self.table_selection = None;
+            self.table_hover = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn update_table_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.table_drop = None;
+        cx.notify();
+        let Some(start) = self.table_drag else { return };
+        if (position.x - start.x).abs() + (position.y - start.y).abs() < ui::scaled(5., cx) {
+            return;
+        }
+        let Some(selected) = &self.table_selection else {
+            return;
+        };
+        if selected.revision != self.buffer.snapshot().revision {
+            return;
+        }
+        self.table_drop = self.painted.iter().find_map(|item| {
+            let (table, column) = item.table.as_ref()?;
+            if table != &selected.table {
+                return None;
+            }
+            match selected.axis {
+                Axis::Column
+                    if position.x >= item.bounds.left()
+                        && position.x < item.bounds.right()
+                        && position.y
+                            >= item.bounds.top() - ui::scaled(TABLE_HANDLE_HEIGHT, cx)
+                        && position.y < item.bounds.bottom() =>
+                {
+                    let after = position.x >= item.bounds.center().x;
+                    let boundary = *column + usize::from(after);
+                    let target = boundary - usize::from(boundary > selected.column);
+                    if target == selected.column {
+                        return None;
+                    }
+                    let x = if after {
+                        item.bounds.right()
+                    } else {
+                        item.bounds.left()
+                    };
+                    let top = self
+                        .painted
+                        .iter()
+                        .filter(|p| p.table.as_ref().is_some_and(|(t, _)| t == table))
+                        .map(|p| p.bounds.top())
+                        .min()?;
+                    let bottom = self
+                        .painted
+                        .iter()
+                        .filter(|p| p.table.as_ref().is_some_and(|(t, _)| t == table))
+                        .map(|p| p.bounds.bottom())
+                        .max()?;
+                    Some((
+                        TableAction::MoveColumn(target),
+                        Bounds::new(point(x - px(1.), top), size(px(2.), bottom - top)),
+                    ))
+                }
+                Axis::Row
+                    if position.y >= item.bounds.top()
+                        && position.y < item.bounds.bottom()
+                        && position.x >= item.bounds.left() - ui::scaled(28., cx)
+                        && position.x < item.bounds.right() =>
+                {
+                    if selected.row <= table.lines.start + 1 || item.row <= table.lines.start + 1 {
+                        return None;
+                    }
+                    let after = position.y >= item.bounds.center().y;
+                    let boundary = item.row + usize::from(after);
+                    let target = boundary - usize::from(boundary > selected.row);
+                    if target == selected.row {
+                        return None;
+                    }
+                    let y = if after {
+                        item.bounds.bottom()
+                    } else {
+                        item.bounds.top()
+                    };
+                    let left = self
+                        .painted
+                        .iter()
+                        .filter(|p| {
+                            p.row == item.row && p.table.as_ref().is_some_and(|(t, _)| t == table)
+                        })
+                        .map(|p| p.bounds.left())
+                        .min()?;
+                    let right = self
+                        .painted
+                        .iter()
+                        .filter(|p| {
+                            p.row == item.row && p.table.as_ref().is_some_and(|(t, _)| t == table)
+                        })
+                        .map(|p| p.bounds.right())
+                        .max()?;
+                    Some((
+                        TableAction::MoveRow(target),
+                        Bounds::new(point(left, y - px(1.)), size(right - left, px(2.))),
+                    ))
+                }
+                _ => None,
+            }
+        });
+    }
+
+    pub(crate) fn table_cell_selected(&self, table: &TableInfo, row: usize, column: usize) -> bool {
+        self.table_selection.as_ref().is_some_and(|selected| {
+            selected.revision == self.buffer.snapshot().revision
+                && &selected.table == table
+                && match selected.axis {
+                    Axis::Row => row == selected.row,
+                    Axis::Column => column == selected.column,
+                }
+        })
+    }
+
+    pub(crate) fn table_grip_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.table_drag.is_some() {
+            return None;
+        }
+        let hover = self.table_hover.as_ref()?;
+        let pane = self.bounds?;
+        let color = rgb(theme::theme(cx).text);
+        Some(
+            div()
+                .id("table-drag-grip")
+                .debug_selector(|| "table-drag-grip".into())
+                .absolute()
+                .left(hover.grip.left() - pane.left())
+                .top(hover.grip.top() - pane.top())
+                .w(hover.grip.size.width)
+                .h(hover.grip.size.height)
+                .flex()
+                .flex_col()
+                .justify_between()
+                .children((0..if hover.axis == Axis::Row { 3 } else { 2 }).map(|_| {
+                    div().flex().justify_between().children(
+                        (0..if hover.axis == Axis::Row { 2 } else { 3 })
+                            .map(|_| div().size(ui::u(2.)).rounded_full().bg(color)),
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn over_table_toolbar(&self, position: Point<Pixels>) -> bool {
+        self.table_toolbar_ready
+            && self
+                .table_hover
+                .as_ref()
+                .is_some_and(|hover| hover.buttons.contains(&position))
+    }
+
+    pub(crate) fn table_controls_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.table_drag.is_some() || !self.table_toolbar_ready {
+            return None;
+        }
+        let theme = theme::theme(cx);
+        let hover = self.table_hover.as_ref()?;
+        let pane = self.popup_bounds()?;
+        use ui::Icon;
+        let actions: Vec<_> = match hover.axis {
+            Axis::Row => vec![
+                (
+                    t!("editor.row_above"),
+                    Icon::InsertAbove,
+                    TableAction::InsertRowBefore,
+                ),
+                (
+                    t!("editor.row_below"),
+                    Icon::InsertBelow,
+                    TableAction::InsertRow,
+                ),
+                (t!("editor.copy_row"), Icon::Copy, TableAction::DuplicateRow),
+                (t!("editor.delete_row"), Icon::Trash, TableAction::DeleteRow),
+            ],
+            Axis::Column => vec![
+                (
+                    t!("editor.sort_ascending"),
+                    Icon::SortAscending,
+                    TableAction::SortColumn { descending: false },
+                ),
+                (
+                    t!("editor.sort_descending"),
+                    Icon::SortDescending,
+                    TableAction::SortColumn { descending: true },
+                ),
+                (
+                    t!("editor.column_left"),
+                    Icon::InsertLeft,
+                    TableAction::InsertColumnBefore,
+                ),
+                (
+                    t!("editor.column_right"),
+                    Icon::InsertRight,
+                    TableAction::InsertColumn,
+                ),
+                (
+                    t!("editor.align_left"),
+                    Icon::AlignLeft,
+                    TableAction::Align(Alignment::Left),
+                ),
+                (
+                    t!("editor.align_right"),
+                    Icon::AlignRight,
+                    TableAction::Align(Alignment::Right),
+                ),
+                (
+                    t!("editor.align_center"),
+                    Icon::AlignCenter,
+                    TableAction::Align(Alignment::Center),
+                ),
+                (
+                    t!("editor.copy_column"),
+                    Icon::Copy,
+                    TableAction::DuplicateColumn,
+                ),
+                (
+                    t!("editor.delete_column"),
+                    Icon::Trash,
+                    TableAction::DeleteColumn,
+                ),
+            ],
+        };
+        let row = hover.row;
+        let column = hover.column;
+        let last = actions.len() - 1;
+        Some(
+            self.floating_popup(
+                div()
+                    .id("table-edge-controls")
+                    .debug_selector(|| "table-edge-controls".into())
+                    .absolute()
+                    .left(hover.buttons.left() - pane.left())
+                    .top(hover.buttons.top() - pane.top())
+                    .w(hover.buttons.size.width)
+                    .h(hover.buttons.size.height)
+                    .when(hover.axis == Axis::Column, |el| el.overflow_x_scroll())
+                    .when(hover.axis == Axis::Row, |el| el.overflow_y_scroll())
+                    .flex()
+                    .when(hover.axis == Axis::Row, |el| el.flex_col())
+                    .rounded_md()
+                    .shadow_md()
+                    .bg(rgb(theme.button))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .children(actions.into_iter().enumerate().map(
+                        |(index, (label, icon, action))| {
+                            let disabled = matches!(
+                                action,
+                                TableAction::DeleteRow | TableAction::InsertRowBefore
+                            ) && row == hover.table.lines.start
+                                || matches!(action, TableAction::DeleteColumn)
+                                    && hover.table.alignments.len() == 1;
+                            ui::icon_button(label, icon, label, false, disabled, &theme)
+                                .debug_selector(move || format!("table-edge-action-{index}"))
+                                .w(ui::u(28.))
+                                .h(if hover.axis == Axis::Column {
+                                    hover.buttons.size.height
+                                } else {
+                                    ui::scaled(26., cx)
+                                })
+                                .rounded_none()
+                                .when(index == 0 && hover.axis == Axis::Column, |el| {
+                                    el.rounded_l_md()
+                                })
+                                .when(index == last && hover.axis == Axis::Column, |el| {
+                                    el.rounded_r_md()
+                                })
+                                .when(index == 0 && hover.axis == Axis::Row, |el| {
+                                    el.rounded_t_md()
+                                })
+                                .when(index == last && hover.axis == Axis::Row, |el| {
+                                    el.rounded_b_md()
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(ui::u(11.))
+                                .on_click(cx.listener(move |editor, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if disabled {
+                                        return;
+                                    }
+                                    if let Some(table) = editor.table_at(row) {
+                                        editor.select_cell(&table, row, column, false, cx);
+                                        editor.table_action(action, cx);
+                                    }
+                                    editor.table_hover = None;
+                                    window.focus(&editor.focus, cx);
+                                    cx.notify();
+                                }))
+                        },
+                    )),
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Editor;
+    use gpui::{TestAppContext, point, px, size};
+
+    #[gpui::test]
+    fn context_menu_has_selection_actions_but_no_theme_picker(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, "hello", cx));
+        visual.simulate_resize(size(px(800.), px(600.)));
+        let position = editor.read_with(visual, |editor, _| editor.painted[0].position(2));
+        visual.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_menu(position, window, cx);
+                let labels: Vec<_> = editor
+                    .menu_items()
+                    .into_iter()
+                    .map(|(label, ..)| label)
+                    .collect();
+                assert!(!labels.contains(&i18n::t!("common.theme")));
+                assert!(!labels.contains(&i18n::t!("comments.new")));
+            });
+        });
+        let row = visual.debug_bounds("menu-command-6").unwrap(); // Select all
+        visual.simulate_click(row.center(), Default::default());
+        editor.read_with(visual, |editor, _| {
+            assert!(editor.context_menu.is_none());
+            assert_eq!(editor.selection(), 0..5);
+            assert!(
+                editor
+                    .menu_items()
+                    .iter()
+                    .any(|(label, ..)| *label == i18n::t!("comments.new"))
+            );
+        });
+    }
+
+    #[test]
+    fn floating_toolbar_stays_inside_pane_and_clear_of_active_line() {
+        use gpui::Bounds;
+        let content = |scale: f32| size(px(168. * scale), px(208. * scale));
+        for scale in [0.75, 1., 1.5, 2.] {
+            for width in [160., 300., 800.] {
+                for height in [180., 400., 800.] {
+                    let pane = Bounds::new(point(px(40.), px(60.)), size(px(width), px(height)));
+                    for y in [60., 60. + height / 2., 60. + height - 24.] {
+                        let caret = point(pane.right() - px(12.), px(y));
+                        if let Some(toolbar) =
+                            super::toolbar_placement(pane, caret, px(24.), scale, content(scale))
+                        {
+                            assert!(toolbar.left() >= pane.left());
+                            assert!(toolbar.right() <= pane.right());
+                            assert!(toolbar.top() >= pane.top());
+                            assert!(toolbar.bottom() <= pane.bottom());
+                            assert!(
+                                toolbar.bottom() <= caret.y - px(8. * scale)
+                                    || toolbar.top() >= caret.y + px(24. + 8. * scale)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let pane = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(400.)));
+        let below =
+            super::toolbar_placement(pane, point(px(40.), px(20.)), px(24.), 1., content(1.))
+                .unwrap();
+        assert_eq!(below.top(), px(52.));
+        assert!(below.size.height > px(100.));
+        let above =
+            super::toolbar_placement(pane, point(px(40.), px(360.)), px(24.), 1., content(1.))
+                .unwrap();
+        assert_eq!(above.bottom(), px(352.));
+        // When both sides fit, prefer above rather than the larger free side.
+        let tall = Bounds::new(pane.origin, size(px(600.), px(900.)));
+        let preferred =
+            super::toolbar_placement(tall, point(px(40.), px(350.)), px(24.), 1., content(1.))
+                .unwrap();
+        assert_eq!(preferred.bottom(), px(342.));
+        let short = Bounds::new(pane.origin, size(px(600.), px(180.)));
+        let clipped =
+            super::toolbar_placement(short, point(px(40.), px(20.)), px(24.), 1., content(1.))
+                .unwrap();
+        assert!(clipped.size.height < below.size.height);
+        assert!(
+            super::toolbar_placement(pane, point(px(20.), px(-1.)), px(24.), 1., content(1.))
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn table_edges_select_and_drag_with_undo(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let original = "| H | V |\n| --- | ---: |\n| a | b |\n| c | d |\n";
+        for column in [false, true] {
+            let (editor, visual) = cx.add_window_view(|window, cx| {
+                let editor = Editor::with_contents(None, original, cx);
+                window.focus(&editor.focus, cx);
+                editor
+            });
+            visual.simulate_resize(size(px(1200.), px(800.)));
+            let (start, end) = editor.read_with(visual, |editor, _| {
+                let cell = |row, col| {
+                    editor
+                        .painted
+                        .iter()
+                        .find(|item| {
+                            item.row == row && item.table.as_ref().is_some_and(|(_, c)| *c == col)
+                        })
+                        .unwrap()
+                        .bounds
+                };
+                if column {
+                    let (a, b) = (cell(0, 0), cell(0, 1));
+                    (
+                        point(a.center().x, a.top() - px(8.)),
+                        point(b.center().x, b.top() - px(8.)),
+                    )
+                } else {
+                    let (a, b) = (cell(2, 0), cell(3, 0));
+                    (
+                        point(a.left() - px(8.), a.center().y),
+                        point(b.left() - px(8.), b.center().y),
+                    )
+                }
+            });
+            visual.simulate_mouse_move(start, None, Default::default());
+            editor.read_with(visual, |editor, _| {
+                assert_eq!(editor.surface_cursor(start), gpui::CursorStyle::OpenHand);
+                let header = editor.painted.iter().find(|p| p.row == 0).unwrap();
+                assert_eq!(
+                    header.bounds.top() - editor.bounds.unwrap().top(),
+                    px(super::TABLE_HANDLE_HEIGHT)
+                );
+            });
+            visual.simulate_click(start, Default::default());
+            editor.read_with(visual, |editor, _| {
+                let table = editor.table_at(0).unwrap();
+                assert!(editor.table_cell_selected(&table, 2, 0));
+                assert_eq!(editor.table_cell_selected(&table, 3, 0), column);
+                assert_eq!(editor.buffer.rope().to_string(), original);
+            });
+            visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+            editor.read_with(visual, |editor, _| {
+                assert_eq!(editor.surface_cursor(start), gpui::CursorStyle::ClosedHand);
+                assert!(editor.table_drop.is_none());
+            });
+            visual.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Default::default());
+            editor.read_with(visual, |editor, _| {
+                let (action, indicator) = editor.table_drop.expect("visible insertion target");
+                assert_eq!(editor.surface_cursor(end), gpui::CursorStyle::ClosedHand);
+                if column {
+                    assert!(matches!(action, language::TableAction::MoveColumn(1)));
+                    assert_eq!(indicator.size.width, px(2.));
+                } else {
+                    assert!(matches!(action, language::TableAction::MoveRow(3)));
+                    assert_eq!(indicator.size.height, px(2.));
+                }
+            });
+            visual.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+            editor.read_with(visual, |editor, _| {
+                assert!(editor.table_drop.is_none());
+                assert!(editor.table_drag.is_none());
+                assert_eq!(
+                    editor.buffer.rope().to_string(),
+                    if column {
+                        "| V | H |\n| ---: | --- |\n| b | a |\n| d | c |\n"
+                    } else {
+                        "| H | V |\n| --- | ---: |\n| c | d |\n| a | b |\n"
+                    }
+                );
+            });
+            visual.simulate_keystrokes("ctrl-z");
+            editor.read_with(visual, |editor, _| {
+                assert_eq!(editor.buffer.rope().to_string(), original)
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn table_hover_actions_edit_the_target_and_undo(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let original = "| H | V |\n| --- | --- |\n| a | b |\n| c | d |\n";
+        for (column, width) in [(false, 600.), (false, 1200.), (true, 600.), (true, 1200.)] {
+            for action in 0..if column { 9 } else { 4 } {
+                let (editor, visual) = cx.add_window_view(|window, cx| {
+                    let editor = Editor::with_contents(None, original, cx);
+                    window.focus(&editor.focus, cx);
+                    editor
+                });
+                visual.simulate_resize(size(px(width), px(800.)));
+                let target = editor.read_with(visual, |editor, _| {
+                    let row = editor
+                        .painted
+                        .iter()
+                        .find(|row| {
+                            row.row == if column { 0 } else { 2 }
+                                && row.table.as_ref().is_some_and(|(_, column)| *column == 0)
+                        })
+                        .unwrap();
+                    if column {
+                        point(row.bounds.center().x, row.bounds.top() - px(8.))
+                    } else {
+                        point(row.bounds.left() - px(5.), row.bounds.center().y)
+                    }
+                });
+                visual.simulate_mouse_move(target, None, Default::default());
+                assert!(visual.debug_bounds("table-drag-grip").is_some());
+                editor.read_with(visual, |editor, _| {
+                    assert!(editor.table_hover.is_some());
+                    assert!(!editor.table_toolbar_ready);
+                    let hover = editor.table_hover.as_ref().unwrap();
+                    if column {
+                        assert_eq!(hover.grip.size, size(px(12.), px(6.)));
+                        assert_eq!(hover.buttons.bottom(), hover.grip.top() - px(4.));
+                        let pane = editor.bounds.unwrap();
+                        assert_eq!(
+                            hover.buttons.left(),
+                            (hover.grip.center().x - hover.buttons.size.width / 2.)
+                                .clamp(pane.left(), pane.right() - hover.buttons.size.width)
+                        );
+                        let header = editor.painted.iter().find(|p| p.row == 0).unwrap();
+                        assert!(hover.buttons.bottom() <= header.bounds.top());
+                        assert_eq!(header.bounds.top() - hover.grip.bottom(), px(5.));
+                    } else {
+                        assert_eq!(hover.grip.size, size(px(6.), px(12.)));
+                        if hover.grip.left() - px(32.) < editor.bounds.unwrap().left() {
+                            assert_eq!(hover.buttons.top(), hover.grip.bottom() + px(4.));
+                        } else {
+                            assert_eq!(hover.buttons.right(), hover.grip.left() - px(4.));
+                        }
+                    }
+                    if !column {
+                        let hover = editor.table_hover.as_ref().unwrap();
+                        let first = editor
+                            .painted
+                            .iter()
+                            .find(|p| p.row == 2 && p.table.as_ref().is_some_and(|(_, c)| *c == 0))
+                            .unwrap();
+                        assert!(hover.buttons.right() <= first.bounds.left());
+                        assert_eq!(first.bounds.left() - hover.grip.right(), px(5.));
+                        assert_eq!(hover.buttons.size.width, px(28.));
+                    }
+                });
+                visual.executor().run_until_parked();
+                visual
+                    .executor()
+                    .advance_clock(std::time::Duration::from_millis(399));
+                editor.read_with(visual, |editor, _| assert!(!editor.table_toolbar_ready));
+                visual
+                    .executor()
+                    .advance_clock(std::time::Duration::from_millis(1));
+                let button = visual
+                    .debug_bounds(
+                        [
+                            "table-edge-action-0",
+                            "table-edge-action-1",
+                            "table-edge-action-2",
+                            "table-edge-action-3",
+                            "table-edge-action-4",
+                            "table-edge-action-5",
+                            "table-edge-action-6",
+                            "table-edge-action-7",
+                            "table-edge-action-8",
+                        ][action],
+                    )
+                    .unwrap();
+                visual.simulate_click(button.center(), Default::default());
+                let changed =
+                    editor.read_with(visual, |editor, _| editor.buffer.rope().to_string());
+                if column {
+                    let expected = match action {
+                        0 => original.to_owned(),
+                        1 => original.replace("| a | b |\n| c | d |", "| c | d |\n| a | b |"),
+                        2 => {
+                            "|  | H | V |\n| --- | --- | --- |\n|  | a | b |\n|  | c | d |\n".into()
+                        }
+                        3 => {
+                            "| H |  | V |\n| --- | --- | --- |\n| a |  | b |\n| c |  | d |\n".into()
+                        }
+                        4 => original.replace("| --- | --- |", "| :--- | :--- |"),
+                        5 => original.replace("| --- | --- |", "| ---: | :--- |"),
+                        6 => original.replace("| --- | --- |", "| :---: | :--- |"),
+                        7 => "| H | H | V |\n| --- | --- | --- |\n| a | a | b |\n| c | c | d |\n"
+                            .into(),
+                        _ => "| V |\n| --- |\n| b |\n| d |\n".into(),
+                    };
+                    assert_eq!(changed, expected);
+                } else {
+                    let expected = match action {
+                        0 => original.replace("| a | b |", "|  |  |\n| a | b |"),
+                        1 => original.replace("| a | b |", "| a | b |\n|  |  |"),
+                        2 => original.replace("| a | b |", "| a | b |\n| a | b |"),
+                        _ => original.replace("| a | b |\n", ""),
+                    };
+                    assert_eq!(changed, expected);
+                }
+                visual.simulate_keystrokes("ctrl-z");
+                editor.read_with(visual, |editor, _| {
+                    assert_eq!(editor.buffer.rope().to_string(), original);
+                });
+                visual.update(|window, _| window.remove_window());
+            }
+        }
+    }
+}

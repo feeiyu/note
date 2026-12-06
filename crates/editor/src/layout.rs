@@ -1,0 +1,1848 @@
+//! One layout is the source of truth for painting, soft-wrap navigation,
+//! selection rectangles, mouse hit testing and IME candidate geometry.
+mod wrap;
+
+#[cfg(test)]
+use super::LINE_HEIGHT;
+use gpui::*;
+use language::{Alignment, RichLine, Style as MarkdownStyle};
+use std::ops::Range;
+use std::sync::Arc;
+
+/// Some installations ship DejaVu Sans without its oblique faces. Selecting
+/// Italic then silently resolves to the upright face; use a real italic face
+/// from a proportional fallback instead. GPUI caches these font resolutions.
+fn italic_font(mut requested: Font, resolves_distinct: impl Fn(&Font) -> bool) -> Font {
+    requested.style = FontStyle::Italic;
+    if resolves_distinct(&requested) {
+        return requested;
+    }
+    for family in ["Liberation Sans", "Noto Sans", "Arial", ".SystemUIFont"] {
+        let mut candidate = requested.clone();
+        candidate.family = family.into();
+        if resolves_distinct(&candidate) {
+            return candidate;
+        }
+    }
+    requested
+}
+
+pub(crate) struct TextLayout {
+    shaping_runs: Vec<TextRun>,
+    line_height: f32,
+    base_font_spec: Font,
+    code_font: Font,
+    code_font_size: f32,
+    lines: Vec<WrappedLine>,
+    base_font: FontId,
+    visuals: Vec<VisualLine>,
+    width: Pixels,
+    align: TextAlign,
+    inline_code: Vec<Range<usize>>,
+    inline_code_background: Hsla,
+    inline_code_border: Hsla,
+    inline: Option<InlineLayout>,
+}
+
+enum InlineLayout {
+    Prediction(Box<PredictionLayout>),
+    Pending(PendingInput),
+}
+
+/// Only a coordinate mapping: the glyphs live in the ordinary layout fields.
+#[derive(Clone, Copy)]
+struct PendingInput {
+    byte: usize,
+    len: usize,
+}
+
+impl PendingInput {
+    fn display_byte(&self, byte: usize) -> usize {
+        byte + if byte > self.byte { self.len } else { 0 }
+    }
+
+    fn source_byte(&self, byte: usize) -> usize {
+        byte - byte.saturating_sub(self.byte).min(self.len)
+    }
+
+    fn display_range(&self, range: Range<usize>) -> Range<usize> {
+        self.display_byte(range.start)..self.display_byte(range.end)
+    }
+}
+
+struct PredictionLayout {
+    parts: Vec<PredictionPart>,
+    height: Pixels,
+}
+
+impl PredictionLayout {
+    fn part_at(&self, byte: usize) -> &PredictionPart {
+        self.parts
+            .iter()
+            .find(|part| {
+                byte < part.source.end || (part.source.start == 0 && byte == part.source.end)
+            })
+            .unwrap_or_else(|| self.parts.last().unwrap())
+    }
+}
+
+struct PredictionPart {
+    source: Range<usize>,
+    origin: Point<Pixels>,
+    layout: TextLayout,
+}
+
+impl PredictionPart {
+    fn local_range(&self, range: Range<usize>) -> Range<usize> {
+        let local = |byte: usize| {
+            byte.saturating_sub(self.source.start)
+                .min(self.source.len())
+        };
+        local(range.start)..local(range.end)
+    }
+}
+
+struct VisualLine {
+    line: usize,
+    start: usize,
+    bytes: Range<usize>,
+    x: Pixels,
+    shift: Pixels,
+}
+
+/// Inverse cursor text keeps the baseline of its source line, even when
+/// shaping the grapheme alone excludes fonts used elsewhere on that line.
+#[derive(Clone)]
+pub(crate) struct BlockCursorText {
+    pub line: ShapedLine,
+    baseline_offset: Pixels,
+}
+
+impl BlockCursorText {
+    fn new(line: ShapedLine, source: &LineLayout) -> Self {
+        // GPUI centers ascent + descent in the supplied line height. The
+        // heights cancel when subtracting the two baseline positions.
+        let baseline_offset = (source.ascent - source.descent - line.ascent + line.descent) / 2.;
+        Self {
+            line,
+            baseline_offset,
+        }
+    }
+
+    pub(crate) fn offset_baseline(mut self, offset: Pixels) -> Self {
+        self.baseline_offset += offset;
+        self
+    }
+
+    pub fn paint(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.line
+            .paint(
+                origin + point(px(0.), self.baseline_offset),
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .ok();
+    }
+}
+
+impl TextLayout {
+    fn prediction(&self) -> Option<&PredictionLayout> {
+        match &self.inline {
+            Some(InlineLayout::Prediction(layout)) => Some(layout),
+            _ => None,
+        }
+    }
+
+    fn pending_input(&self) -> Option<PendingInput> {
+        match &self.inline {
+            Some(InlineLayout::Pending(input)) => Some(*input),
+            _ => None,
+        }
+    }
+
+    fn display_byte(&self, byte: usize) -> usize {
+        self.pending_input()
+            .map_or(byte, |input| input.display_byte(byte))
+    }
+
+    fn display_range(&self, range: Range<usize>) -> Range<usize> {
+        self.display_byte(range.start)..self.display_byte(range.end)
+    }
+
+    /// A non-wrapping UI label with the same hit testing, selection and Vim
+    /// glyph geometry as document text.
+    pub(crate) fn label(
+        text: &str,
+        height: Pixels,
+        scale: f32,
+        pending: Option<(usize, &str)>,
+        theme: &theme::Theme,
+        window: &mut Window,
+        cx: &App,
+    ) -> Self {
+        let typography = settings::Typography {
+            buffer_font_family: ui::font(cx).family.to_string(),
+            buffer_font_size: (f32::from(ui::scaled(12., cx)) * scale)
+                .round()
+                .clamp(1., 255.) as u8,
+            ..Default::default()
+        };
+        let theme = theme::Theme {
+            editor_text: theme.muted,
+            ..*theme
+        };
+        let rich = RichLine {
+            text: text.into(),
+            ..Default::default()
+        };
+        let mut layout = Self::with_pending_input(
+            &rich,
+            0,
+            false,
+            false,
+            px(f32::MAX),
+            Alignment::Left,
+            window,
+            &theme,
+            &typography,
+            pending,
+        );
+        layout.line_height = f32::from(height);
+        layout
+    }
+
+    /// Intrinsic width before wrapping, including explicit inline line breaks.
+    pub(crate) fn unwrapped_width(&self) -> Pixels {
+        self.lines
+            .iter()
+            .map(|line| line.unwrapped_layout.width)
+            .fold(px(0.), Pixels::max)
+    }
+
+    /// Distance from the layout origin to the first painted baseline.
+    pub(crate) fn first_baseline(&self) -> Pixels {
+        if let Some(part) = self.prediction().and_then(|p| p.parts.first()) {
+            return part.origin.y + part.layout.first_baseline();
+        }
+        let line = &self.lines[0].unwrapped_layout;
+        // Match GPUI's placement: font metrics may differ from the prefix's
+        // even with the same font setting (e.g. a Chinese heading).
+        (px(self.line_height) + line.ascent - line.descent) / 2.
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        rich: &RichLine,
+        heading: u8,
+        monospace: bool,
+        bold: bool,
+        width: Pixels,
+        align: Alignment,
+        window: &mut Window,
+        theme: &theme::Theme,
+    ) -> Self {
+        Self::with_typography(
+            rich,
+            heading,
+            monospace,
+            bold,
+            width,
+            align,
+            window,
+            theme,
+            &settings::Typography {
+                document: theme.markdown,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_typography(
+        rich: &RichLine,
+        heading: u8,
+        monospace: bool,
+        bold: bool,
+        width: Pixels,
+        align: Alignment,
+        window: &mut Window,
+        theme: &theme::Theme,
+        typography: &settings::Typography,
+    ) -> Self {
+        Self::with_pending_input(
+            rich, heading, monospace, bold, width, align, window, theme, typography, None,
+        )
+    }
+
+    /// Shape ordinary or pending text once. Pending characters affect display
+    /// only; the public positions and selections remain in source coordinates.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_pending_input(
+        rich: &RichLine,
+        heading: u8,
+        monospace: bool,
+        bold: bool,
+        width: Pixels,
+        align: Alignment,
+        window: &mut Window,
+        theme: &theme::Theme,
+        typography: &settings::Typography,
+        pending: Option<(usize, &str)>,
+    ) -> Self {
+        let code = monospace || rich.code;
+        let base = TextRun {
+            len: rich.text.len(),
+            font: font(if code {
+                typography.code_font_family.clone()
+            } else {
+                typography.buffer_font_family.clone()
+            }),
+            color: rgb(theme.editor_text).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let mut boundaries = vec![0, rich.text.len()];
+        for span in &rich.spans {
+            if span.bytes.end <= rich.text.len() {
+                boundaries.extend([span.bytes.start, span.bytes.end]);
+            }
+        }
+        // Keep visible backticks literal. Programming fonts such as JetBrains
+        // Mono use glyph composition (ccmp) to raise paired backticks, making an
+        // existing glyph jump as the next delimiter is typed. Isolate only the
+        // backtick runs so other text retains its normal font features.
+        let mut backticks = false;
+        for (byte, ch) in rich.text.char_indices() {
+            if (ch == '`') != backticks {
+                boundaries.push(byte);
+                backticks = ch == '`';
+            }
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        let mut inline_code: Vec<Range<usize>> = Vec::new();
+        let mut runs: Vec<_> = boundaries
+            .windows(2)
+            .map(|range| {
+                let mut style = MarkdownStyle::Text;
+                let (mut code, mut strong, mut italic, mut link, mut underline, mut strike) =
+                    (false, false, false, false, false, false);
+                for span in rich
+                    .spans
+                    .iter()
+                    .filter(|span| span.bytes.start <= range[0] && span.bytes.end >= range[1])
+                {
+                    if !matches!(
+                        span.style,
+                        MarkdownStyle::Highlight | MarkdownStyle::Strikethrough
+                    ) {
+                        style = span.style;
+                    }
+                    match span.style {
+                        MarkdownStyle::Code => code = true,
+                        MarkdownStyle::Bold | MarkdownStyle::Heading => strong = true,
+                        MarkdownStyle::Italic => italic = true,
+                        MarkdownStyle::Link => link = true,
+                        MarkdownStyle::Underline => underline = true,
+                        MarkdownStyle::Strikethrough => strike = true,
+                        _ => {}
+                    }
+                }
+                if code {
+                    style = MarkdownStyle::Code;
+                }
+                let mut run = base.clone();
+                run.len = range[1] - range[0];
+                if strike {
+                    run.strikethrough = Some(StrikethroughStyle {
+                        color: Some(run.color),
+                        thickness: px(1.),
+                    });
+                }
+                run.color = rgb(match style {
+                    MarkdownStyle::Heading => theme.syntax.heading,
+                    MarkdownStyle::Bold => theme.syntax.bold,
+                    MarkdownStyle::Italic => theme.syntax.italic,
+                    MarkdownStyle::Code | MarkdownStyle::String => theme.syntax.string,
+                    MarkdownStyle::Link => theme.accent,
+                    MarkdownStyle::Keyword => theme.syntax.keyword,
+                    MarkdownStyle::Function => theme.syntax.function,
+                    MarkdownStyle::Type => theme.syntax.type_name,
+                    MarkdownStyle::Operator => theme.syntax.operator,
+                    MarkdownStyle::Property => theme.syntax.property,
+                    MarkdownStyle::Constant => theme.syntax.constant,
+                    MarkdownStyle::Punctuation => theme.syntax.punctuation,
+                    MarkdownStyle::CommentDoc => theme.syntax.comment_doc,
+                    MarkdownStyle::Number => theme.syntax.number,
+                    MarkdownStyle::Comment => theme.syntax.comment,
+                    _ => theme.editor_text,
+                })
+                .into();
+                if style == MarkdownStyle::Code {
+                    run.font = font(typography.code_font_family.clone());
+                    if let Some(previous) = inline_code.last_mut()
+                        && previous.end == range[0]
+                    {
+                        previous.end = range[1];
+                    } else {
+                        inline_code.push(range[0]..range[1]);
+                    }
+                }
+                if link {
+                    run.color = rgb(theme.accent).into();
+                } else if heading == 6 {
+                    run.color = rgb(theme.muted).into();
+                }
+                if bold || heading > 0 || strong {
+                    run.font.weight = FontWeight::BOLD;
+                }
+                if italic {
+                    run.font = italic_font(run.font, |candidate| {
+                        let mut upright = candidate.clone();
+                        upright.style = FontStyle::Normal;
+                        window.text_system().resolve_font(candidate)
+                            != window.text_system().resolve_font(&upright)
+                    });
+                }
+                if link || underline {
+                    run.underline = Some(UnderlineStyle {
+                        color: Some(run.color),
+                        thickness: px(1.),
+                        wavy: false,
+                    });
+                }
+                if rich.text.as_bytes()[range[0]] == b'`' {
+                    run.font.features = FontFeatures(vec![("ccmp".into(), 0)].into());
+                }
+                run
+            })
+            .collect();
+        let mut displayed = rich.text.clone();
+        let pending = pending
+            .filter(|(byte, text)| !text.is_empty() && displayed.is_char_boundary(*byte))
+            .map(|(byte, text)| {
+                displayed.insert_str(byte, text);
+                let mut start = 0;
+                let index = runs
+                    .iter()
+                    .position(|run| {
+                        if start + run.len >= byte {
+                            true
+                        } else {
+                            start += run.len;
+                            false
+                        }
+                    })
+                    .unwrap_or(runs.len());
+                let original = runs.get(index).unwrap_or(&base).clone();
+                let mut insertion = original.clone();
+                insertion.len = text.len();
+                insertion.underline = Some(UnderlineStyle {
+                    color: None,
+                    thickness: px(1.),
+                    wavy: false,
+                });
+                let before = TextRun {
+                    len: byte - start,
+                    ..original.clone()
+                };
+                let after = TextRun {
+                    len: original.len - before.len,
+                    ..original
+                };
+                runs.splice(
+                    index..(index + 1).min(runs.len()),
+                    [before, insertion, after]
+                        .into_iter()
+                        .filter(|run| run.len > 0),
+                );
+                let input = PendingInput {
+                    byte,
+                    len: text.len(),
+                };
+                for range in &mut inline_code {
+                    *range = input.display_range(range.clone());
+                }
+                InlineLayout::Pending(input)
+            });
+        let size = typography.font_size(code, heading);
+        let width = width.max(px(16.));
+        let text_system = window.text_system();
+        let mut lines: Vec<_> = text_system
+            .shape_text(displayed.into(), px(size), &runs, Some(width), None)
+            .expect("shape valid editor text")
+            .into_iter()
+            .collect();
+        if !code {
+            for line in &mut lines {
+                wrap::wrap_prose(line, width);
+            }
+        }
+        let mut empty_lines = lines
+            .iter_mut()
+            .filter(|line| line.text.is_empty())
+            .peekable();
+        if empty_lines.peek().is_some() {
+            // A native shaper can return zero metrics for empty text. Use the
+            // configured font's baseline even before typing, without adding a
+            // glyph or a caret stop to the line.
+            let mut space = base.clone();
+            space.len = 1;
+            if bold || heading > 0 {
+                space.font.weight = FontWeight::BOLD;
+            }
+            let metrics = text_system.layout_line(" ", px(size), &[space], None);
+            let empty = Arc::new(WrappedLineLayout {
+                unwrapped_layout: Arc::new(LineLayout {
+                    font_size: metrics.font_size,
+                    ascent: metrics.ascent,
+                    descent: metrics.descent,
+                    ..Default::default()
+                }),
+                wrap_width: Some(width),
+                ..Default::default()
+            });
+            for line in empty_lines {
+                **line = empty.clone();
+            }
+        }
+        let align = match align {
+            Alignment::Left => TextAlign::Left,
+            Alignment::Center => TextAlign::Center,
+            Alignment::Right => TextAlign::Right,
+        };
+        let visuals = Self::visual_lines(&lines, width, align);
+        Self {
+            line_height: typography.minimum_row_height(code, heading).max(
+                lines
+                    .iter()
+                    .map(|line| {
+                        f32::from(line.unwrapped_layout.ascent + line.unwrapped_layout.descent)
+                    })
+                    .fold(0., f32::max),
+            ),
+            base_font_spec: base.font.clone(),
+            shaping_runs: runs,
+            code_font: font(typography.code_font_family.clone()),
+            code_font_size: f32::from(typography.code_font_size),
+            lines,
+            base_font: window.text_system().resolve_font(&base.font),
+            visuals,
+            width,
+            inline_code,
+            inline_code_background: rgb(theme.syntax.inline_code_background).into(),
+            inline_code_border: rgb(theme.border).into(),
+            inline: pending,
+            align,
+        }
+    }
+
+    fn visual_lines(lines: &[WrappedLine], width: Pixels, align: TextAlign) -> Vec<VisualLine> {
+        let mut visuals = Vec::new();
+        let mut start = 0;
+        for (index, line) in lines.iter().enumerate() {
+            let mut stops = vec![0];
+            stops.extend(
+                line.wrap_boundaries
+                    .iter()
+                    .map(|b| line.runs()[b.run_ix].glyphs[b.glyph_ix].index),
+            );
+            stops.push(line.len());
+            for bytes in stops.windows(2) {
+                let x = line.unwrapped_layout.x_for_index(bytes[0]);
+                let actual = line.unwrapped_layout.x_for_index(bytes[1]) - x;
+                // Match GPUI's paint origin even if a final separator hangs
+                // over the right edge of a centered or right-aligned cell.
+                let shift = match align {
+                    TextAlign::Left => px(0.),
+                    TextAlign::Center => (width - actual) / 2.,
+                    TextAlign::Right => width - actual,
+                };
+                visuals.push(VisualLine {
+                    line: index,
+                    start,
+                    bytes: bytes[0]..bytes[1],
+                    x,
+                    shift,
+                });
+            }
+            start += line.len() + 1;
+        }
+        visuals
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_input_text(&self) -> Option<String> {
+        let pending = self.pending_input()?;
+        let text = self
+            .lines
+            .iter()
+            .map(|line| line.text.as_ref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(text[pending.byte..pending.byte + pending.len].to_owned())
+    }
+
+    /// Compose an atomic ghost run between source fragments. Each fragment is
+    /// shaped at its own font size; source ranges remain in the original text.
+    /// Only the first suffix line has a reduced width, subsequent lines regain
+    /// the full row width. This keeps wrapping and hit testing in one layout.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_prediction(
+        mut self,
+        rich: &RichLine,
+        byte: usize,
+        text: &str,
+        heading: u8,
+        monospace: bool,
+        window: &mut Window,
+        theme: &theme::Theme,
+        typography: &settings::Typography,
+        preferences: &settings::MathPrediction,
+    ) -> Self {
+        let width = self.width;
+        let slice = |range: Range<usize>| {
+            let mut sliced = rich.clone();
+            sliced.text = rich.text[range.clone()].to_owned();
+            sliced.spans = rich
+                .spans
+                .iter()
+                .filter_map(|span| {
+                    let start = span.bytes.start.max(range.start);
+                    let end = span.bytes.end.min(range.end);
+                    (start < end).then(|| language::Span {
+                        bytes: start - range.start..end - range.start,
+                        style: span.style,
+                    })
+                })
+                .collect();
+            sliced
+        };
+        let mut hint_theme = *theme;
+        // Transparent background; muted text is blended toward the page to
+        // keep the default ghost subordinate in both light and dark themes.
+        hint_theme.editor_text = preferences.color_rgb().unwrap_or_else(|| {
+            u32::from(rgb(theme.background).blend(rgb(theme.muted).opacity(0.55))) >> 8
+        });
+        let mut hint_typography = typography.clone();
+        hint_typography.buffer_font_family = preferences
+            .font_family
+            .clone()
+            .unwrap_or_else(|| self.base_font_spec.family.to_string());
+        hint_typography.buffer_font_size = preferences.font_size;
+        let shape = |rich: &RichLine, width, ghost, window: &mut Window| {
+            let (heading, monospace, theme, typography) = if ghost {
+                (0, false, &hint_theme, &hint_typography)
+            } else {
+                (heading, monospace, theme, typography)
+            };
+            Self::with_typography(
+                rich,
+                heading,
+                monospace,
+                false,
+                width,
+                Alignment::Left,
+                window,
+                theme,
+                typography,
+            )
+        };
+        let mut hint = shape(
+            &RichLine {
+                text: text.into(),
+                ..Default::default()
+            },
+            width,
+            true,
+            window,
+        );
+        let mut prefix = shape(&slice(0..byte), width, false, window);
+        self.line_height = self.line_height.max(hint.line_height);
+        prefix.line_height = self.line_height;
+        hint.line_height = self.line_height;
+        let mut origin = prefix.position(byte);
+        let hint_width = hint.unwrapped_width();
+        if origin.x + hint_width > width && origin.x > px(0.) {
+            origin = point(px(0.), origin.y + px(self.line_height));
+        }
+        let suffix_origin = origin + hint.position(text.len());
+        let mut parts = vec![
+            PredictionPart {
+                source: 0..byte,
+                origin: point(px(0.), px(0.)),
+                layout: prefix,
+            },
+            PredictionPart {
+                source: byte..byte,
+                origin,
+                layout: hint,
+            },
+        ];
+        origin = suffix_origin;
+        let mut start = byte;
+        while start < rich.text.len() {
+            if width - origin.x < px(16.) {
+                origin = point(px(0.), origin.y + px(self.line_height));
+            }
+            let mut end = rich.text.len();
+            let mut suffix = shape(&slice(start..end), width - origin.x, false, window);
+            // Only the first suffix line shares space with the hint.
+            if origin.x > px(0.) && suffix.visuals.len() > 1 {
+                end = start + suffix.visuals[0].bytes.end;
+                suffix = shape(&slice(start..end), width - origin.x, false, window);
+            }
+            suffix.line_height = self.line_height;
+            parts.push(PredictionPart {
+                source: start..end,
+                origin,
+                layout: suffix,
+            });
+            origin = point(px(0.), origin.y + px(self.line_height));
+            start = end;
+        }
+        let height = parts
+            .iter()
+            .map(|part| part.origin.y + part.layout.height())
+            .fold(px(0.), Pixels::max);
+        self.inline = Some(InlineLayout::Prediction(Box::new(PredictionLayout {
+            parts,
+            height,
+        })));
+        self
+    }
+
+    pub fn height(&self) -> Pixels {
+        if let Some(prediction) = self.prediction() {
+            return prediction.height;
+        }
+        px(self.visuals.len().max(1) as f32 * self.line_height)
+    }
+
+    pub fn line_height(&self) -> f32 {
+        self.line_height
+    }
+
+    pub fn position(&self, byte: usize) -> Point<Pixels> {
+        if let Some(prediction) = self.prediction() {
+            let part = prediction.part_at(byte);
+            return part.origin + part.layout.position(byte.saturating_sub(part.source.start));
+        }
+        let byte = self.display_byte(byte);
+        let index = self
+            .visuals
+            .iter()
+            .rposition(|v| v.start + v.bytes.start <= byte)
+            .unwrap_or(0);
+        let visual = &self.visuals[index];
+        let local = byte
+            .saturating_sub(visual.start)
+            .clamp(visual.bytes.start, visual.bytes.end);
+        point(
+            self.lines[visual.line].unwrapped_layout.x_for_index(local) - visual.x + visual.shift,
+            px(index as f32 * self.line_height),
+        )
+    }
+
+    pub fn index_at(&self, point: Point<Pixels>) -> usize {
+        self.cursor_index_at(point, false)
+    }
+
+    pub(super) fn cursor_index_at(&self, point: Point<Pixels>, block: bool) -> usize {
+        if let Some(prediction) = self.prediction() {
+            let part = prediction
+                .parts
+                .iter()
+                .rev()
+                .find(|part| {
+                    point.y >= part.origin.y
+                        && (point.y >= part.origin.y + px(self.line_height)
+                            || part.origin.x == px(0.)
+                            || point.x >= part.origin.x)
+                })
+                .unwrap_or(&prediction.parts[0]);
+            return part.source.start
+                + part
+                    .layout
+                    .cursor_index_at(point - part.origin, block)
+                    .min(part.source.len());
+        }
+        let index = ((point.y / px(self.line_height)).floor().max(0.) as usize)
+            .min(self.visuals.len().saturating_sub(1));
+        let visual = &self.visuals[index];
+        let line = &self.lines[visual.line];
+        let mut local = line
+            .unwrapped_layout
+            .closest_index_for_x(point.x + visual.x - visual.shift)
+            .clamp(visual.bytes.start, visual.bytes.end);
+        // An insertion caret can sit after the line. A block cursor must
+        // cover its last grapheme, including on a soft-wrapped screen line.
+        if block && local == visual.bytes.end {
+            use unicode_segmentation::UnicodeSegmentation;
+            if let Some(last) = line.text[visual.bytes.clone()].graphemes(true).next_back() {
+                local -= last.len();
+            }
+        }
+        let byte = visual.start + local;
+        self.pending_input()
+            .map_or(byte, |input| input.source_byte(byte))
+    }
+
+    /// Shape the displayed grapheme, not its Markdown source. Measure on the
+    /// unwrapped line so the last character before a soft wrap keeps its width.
+    /// Use the editor's monospace cell at EOF, independent of proportional
+    /// prose/heading fonts, and paint inverse text over the block.
+    pub fn block_cursor(
+        &self,
+        byte: usize,
+        color: Hsla,
+        window: &mut Window,
+    ) -> (Pixels, BlockCursorText) {
+        if let Some(prediction) = self.prediction() {
+            let part = prediction.part_at(byte);
+            return part
+                .layout
+                .block_cursor(byte.saturating_sub(part.source.start), color, window);
+        }
+        let byte = self.display_byte(byte);
+        let visual = self
+            .visuals
+            .iter()
+            .rev()
+            .find(|v| v.start + v.bytes.start <= byte)
+            .unwrap_or(&self.visuals[0]);
+        let line = &self.lines[visual.line];
+        let local = byte.saturating_sub(visual.start).min(line.len());
+        let text = text::Rope::from_str(&line.text);
+        let end = text::grapheme_boundary(&text, text.byte_to_char(local), true);
+        let end = text.char_to_byte(end);
+        let grapheme = if local < end {
+            &line.text[local..end]
+        } else {
+            " "
+        };
+        let font_id = line
+            .unwrapped_layout
+            .font_id_for_index(local)
+            .unwrap_or(self.base_font);
+        let font = window
+            .text_system()
+            .get_font_for_id(font_id)
+            .unwrap_or_else(|| self.base_font_spec.clone());
+        let shaped = window.text_system().shape_line(
+            grapheme.to_owned().into(),
+            line.unwrapped_layout.font_size,
+            &[TextRun {
+                len: grapheme.len(),
+                font,
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        );
+        let advance =
+            line.unwrapped_layout.x_for_index(end) - line.unwrapped_layout.x_for_index(local);
+        let advance = if advance <= px(0.) {
+            let cell_font = window.text_system().resolve_font(&self.code_font);
+            window
+                .text_system()
+                .em_advance(cell_font, px(self.code_font_size))
+                .unwrap_or(px(self.code_font_size * 0.6))
+        } else {
+            advance
+        };
+        // A synthetic space at EOF must not widen the fixed cell when the
+        // surrounding text uses a large heading font.
+        let width = if grapheme.chars().all(char::is_whitespace) {
+            advance
+        } else {
+            advance.max(shaped.width)
+        };
+        (
+            width.max(px(2.)),
+            BlockCursorText::new(shaped, &line.unwrapped_layout),
+        )
+    }
+
+    pub fn selection(&self, range: Range<usize>, origin: Point<Pixels>) -> Vec<Bounds<Pixels>> {
+        self.selection_rects(range, origin, false, false)
+    }
+
+    /// Unlike inline-code backgrounds and IME underlines, a selection includes
+    /// the selected line ending, even when that line has no displayed glyphs.
+    pub fn selection_background(
+        &self,
+        range: Range<usize>,
+        origin: Point<Pixels>,
+        continues: bool,
+    ) -> Vec<Bounds<Pixels>> {
+        self.selection_rects(range, origin, true, continues)
+    }
+
+    fn selection_rects(
+        &self,
+        range: Range<usize>,
+        origin: Point<Pixels>,
+        background: bool,
+        continues: bool,
+    ) -> Vec<Bounds<Pixels>> {
+        if let Some(prediction) = self.prediction() {
+            return prediction
+                .parts
+                .iter()
+                .filter(|part| !part.source.is_empty())
+                .flat_map(|part| {
+                    let range = part.local_range(range.clone());
+                    if range.is_empty() {
+                        return Vec::new();
+                    }
+                    part.layout.selection_rects(
+                        range,
+                        origin + part.origin,
+                        background,
+                        continues && part.source.end == prediction.parts.last().unwrap().source.end,
+                    )
+                })
+                .collect();
+        }
+        self.display_selection_rects(self.display_range(range), origin, background, continues)
+    }
+
+    /// Internal glyph/decoration ranges are already in display coordinates.
+    /// Map document ranges only at the public selection/painting boundary.
+    fn display_selection_rects(
+        &self,
+        range: Range<usize>,
+        origin: Point<Pixels>,
+        background: bool,
+        continues: bool,
+    ) -> Vec<Bounds<Pixels>> {
+        self.visuals
+            .iter()
+            .enumerate()
+            .filter_map(|(index, visual)| {
+                let start = range.start.max(visual.start + visual.bytes.start);
+                let end = range.end.min(visual.start + visual.bytes.end);
+                let line_end = visual.start + visual.bytes.end;
+                let selected_line_end = background
+                    && range.start <= line_end
+                    && (range.end > line_end || (continues && index + 1 == self.visuals.len()));
+                if start >= end && !selected_line_end {
+                    return None;
+                }
+                let line = &self.lines[visual.line].unwrapped_layout;
+                let left = line.x_for_index(start - visual.start) - visual.x + visual.shift;
+                let mut right = line.x_for_index(end - visual.start) - visual.x + visual.shift;
+                if selected_line_end {
+                    // Zed extends selected non-final rows by twice the corner
+                    // radius, giving newline-only selections a visible width.
+                    right += px(self.line_height * 0.3);
+                }
+                Some(Bounds::new(
+                    origin + point(left, px(index as f32 * self.line_height)),
+                    size((right - left).max(px(2.)), px(self.line_height)),
+                ))
+            })
+            .collect()
+    }
+
+    fn inline_code_bounds(
+        &self,
+        range: Range<usize>,
+        origin: Point<Pixels>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.display_selection_rects(range, origin, false, false)
+            .into_iter()
+            .map(|mut bounds| {
+                let index = ((bounds.top() - origin.y) / px(self.line_height)).round() as usize;
+                let line = &self.lines[self.visuals[index].line].unwrapped_layout;
+                let height = line.ascent + line.descent;
+                bounds.origin.y += (px(self.line_height) - height) / 2.;
+                bounds.size.height = height;
+                bounds
+            })
+            .collect()
+    }
+
+    fn inline_code_regions(
+        &self,
+        origin: Point<Pixels>,
+        selected: Range<usize>,
+    ) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
+        let mut regions = Vec::new();
+        for range in &self.inline_code {
+            let visible = if selected.is_empty()
+                || selected.end <= range.start
+                || selected.start >= range.end
+            {
+                vec![range.clone()]
+            } else {
+                vec![
+                    range.start..selected.start.max(range.start),
+                    selected.end.min(range.end)..range.end,
+                ]
+            };
+            for bounds in self.inline_code_bounds(range.clone(), origin) {
+                for clip in visible.iter().flat_map(|range| {
+                    self.display_selection_rects(range.clone(), origin, false, false)
+                }) {
+                    if clip.top() < bounds.bottom() && clip.bottom() > bounds.top() {
+                        regions.push((bounds, clip));
+                    }
+                }
+            }
+        }
+        regions
+    }
+
+    /// Paint below selection, excluding selected text so translucent selection
+    /// has the same background inside and outside inline code.
+    pub fn paint_inline_background(
+        &self,
+        origin: Point<Pixels>,
+        selected: Range<usize>,
+        window: &mut Window,
+    ) {
+        if let Some(prediction) = self.prediction() {
+            for part in &prediction.parts {
+                part.layout.paint_inline_background(
+                    origin + part.origin,
+                    part.local_range(selected.clone()),
+                    window,
+                );
+            }
+            return;
+        }
+        for (bounds, clip) in self.inline_code_regions(origin, self.display_range(selected)) {
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                window.paint_quad(
+                    fill(bounds, self.inline_code_background)
+                        .corner_radii(px(3.))
+                        .border_widths(Edges::all(px(1.)))
+                        .border_color(self.inline_code_border),
+                );
+            });
+        }
+    }
+
+    pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        self.paint_inline_background(origin, 0..0, window);
+        self.paint_text(origin, window, cx);
+    }
+
+    /// Reuse the original glyphs and wrap positions: a temporary color must not
+    /// reshape ligatures, change font metrics, or invalidate cached table shapes.
+    pub fn paint_highlighted_text(
+        &self,
+        origin: Point<Pixels>,
+        range: Range<usize>,
+        color: Hsla,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if range.is_empty() {
+            self.paint_text(origin, window, cx);
+            return;
+        }
+        if let Some(prediction) = self.prediction() {
+            for part in &prediction.parts {
+                part.layout.paint_highlighted_text(
+                    origin + part.origin,
+                    part.local_range(range.clone()),
+                    color,
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        // Paint the normal text outside the highlighted rectangles, and the
+        // same shaped glyphs with new decorations inside them. Clipping, rather
+        // than shaping fragments, also preserves glyphs spanning the boundary.
+        let rects = self.selection(range, origin);
+        let mut wrapped_origin = origin;
+        for (index, visual) in self.visuals.iter().enumerate() {
+            let wrapped = &self.lines[visual.line];
+            let line = &wrapped.unwrapped_layout;
+            let y = origin.y + px(index as f32 * self.line_height);
+            if index == 0 || self.visuals[index - 1].line != visual.line {
+                wrapped_origin.y = y;
+            }
+            let row = Bounds::new(point(origin.x, y), size(self.width, px(self.line_height)));
+            let highlighted = rects.iter().find(|rect| rect.top() == y);
+            let clips = if let Some(highlighted) = highlighted {
+                vec![
+                    Bounds::from_corners(row.origin, point(highlighted.left(), row.bottom())),
+                    Bounds::from_corners(point(highlighted.right(), row.top()), row.bottom_right()),
+                ]
+            } else {
+                vec![row]
+            };
+            let bounds = Some(Bounds::new(
+                wrapped_origin,
+                size(self.width, wrapped.size(px(self.line_height)).height),
+            ));
+            for clip in clips {
+                if clip.size.width <= px(0.) {
+                    continue;
+                }
+                window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                    wrapped
+                        .paint_background(
+                            wrapped_origin,
+                            px(self.line_height),
+                            self.align,
+                            bounds,
+                            window,
+                            cx,
+                        )
+                        .ok();
+                    wrapped
+                        .paint(
+                            wrapped_origin,
+                            px(self.line_height),
+                            self.align,
+                            bounds,
+                            window,
+                            cx,
+                        )
+                        .ok();
+                });
+            }
+            let Some(highlighted) = highlighted else {
+                continue;
+            };
+            let mut offset = 0;
+            let decorations: Vec<_> = self
+                .shaping_runs
+                .iter()
+                .filter_map(|run| {
+                    let start = offset;
+                    offset += run.len;
+                    let len = offset
+                        .min(visual.start + line.len)
+                        .saturating_sub(start.max(visual.start));
+                    (len > 0).then_some(DecorationRun {
+                        len: len as u32,
+                        color,
+                        background_color: None,
+                        underline: run.underline.map(|style| UnderlineStyle {
+                            color: Some(color),
+                            ..style
+                        }),
+                        strikethrough: run.strikethrough.map(|style| StrikethroughStyle {
+                            color: Some(color),
+                            ..style
+                        }),
+                    })
+                })
+                .collect();
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: *highlighted,
+                }),
+                |window| {
+                    line.paint(
+                        point(origin.x - visual.x + visual.shift, y),
+                        px(self.line_height),
+                        TextAlign::Left,
+                        None,
+                        &decorations,
+                        window,
+                        cx,
+                    )
+                    .ok();
+                },
+            );
+        }
+    }
+
+    pub fn paint_text(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        if let Some(prediction) = self.prediction() {
+            for part in &prediction.parts {
+                part.layout.paint_text(origin + part.origin, window, cx);
+            }
+            return;
+        }
+        let mut origin = origin;
+        for line in &self.lines {
+            let bounds = Some(Bounds::new(
+                origin,
+                size(self.width, line.size(px(self.line_height)).height),
+            ));
+            line.paint_background(origin, px(self.line_height), self.align, bounds, window, cx)
+                .ok();
+            line.paint(origin, px(self.line_height), self.align, bounds, window, cx)
+                .ok();
+            origin.y += line.size(px(self.line_height)).height;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::italic_font;
+    use gpui::{FontStyle, FontWeight, font};
+
+    #[gpui::test]
+    fn shaped_rows_use_font_metrics_but_not_the_scroll_estimate(cx: &mut gpui::TestAppContext) {
+        use super::TextLayout;
+        use gpui::px;
+        use language::{Alignment, RichLine};
+
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, cx| {
+            let mut typography = settings::Typography {
+                buffer_font_size: 48,
+                code_font_size: 48,
+                ..Default::default()
+            };
+            let mut below_estimate = false;
+            for minimum in [16, 96] {
+                typography.document.line_height = minimum;
+                typography.document.code_line_height = minimum;
+                for (text, code, heading) in [
+                    ("中文 🙂", false, 0),
+                    ("", false, 0),
+                    ("title", false, 1),
+                    ("code", true, 0),
+                ] {
+                    let layout = TextLayout::with_typography(
+                        &RichLine {
+                            text: text.into(),
+                            code,
+                            ..Default::default()
+                        },
+                        heading,
+                        false,
+                        false,
+                        px(800.),
+                        Alignment::Left,
+                        window,
+                        &theme::theme(cx),
+                        &typography,
+                    );
+                    let metrics = layout
+                        .lines
+                        .iter()
+                        .map(|line| {
+                            f32::from(line.unwrapped_layout.ascent + line.unwrapped_layout.descent)
+                        })
+                        .fold(0., f32::max);
+                    assert!(metrics > 0., "even an empty line measures its font");
+                    assert_eq!(layout.line_height(), f32::from(minimum).max(metrics));
+                    below_estimate |=
+                        layout.line_height() < typography.font_size(code, heading) * 1.2;
+                }
+            }
+            assert!(
+                below_estimate,
+                "the old multiplier would change a measured row"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn wrapped_prose_keeps_fitting_words_and_graphemes_intact(cx: &mut gpui::TestAppContext) {
+        use super::TextLayout;
+        use gpui::px;
+        use language::{Alignment, RichLine};
+        use unicode_segmentation::UnicodeSegmentation;
+
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, _| {
+            let mut shape = |text: &str, width, align| {
+                TextLayout::new(
+                    &RichLine {
+                        text: text.into(),
+                        ..Default::default()
+                    },
+                    0,
+                    false,
+                    false,
+                    width,
+                    align,
+                    window,
+                    &theme::LIGHT,
+                )
+            };
+            let width = shape("abc def", px(f32::MAX), Alignment::Left).unwrapped_width();
+            for align in [Alignment::Left, Alignment::Center, Alignment::Right] {
+                let layout = shape("abc def next", width, align);
+                assert_eq!(layout.visuals.len(), 2);
+                assert_eq!(layout.visuals[0].bytes, 0.."abc def ".len());
+                for byte in [0, 4, 7, 8] {
+                    assert_eq!(layout.index_at(layout.position(byte)), byte);
+                }
+                let layout = shape("abc defgh", width, align);
+                assert_eq!(layout.visuals[0].bytes, 0.."abc ".len());
+            }
+
+            // Give a long word room for part, but not all, of a grapheme.
+            let word = format!("前 {} 后", "e\u{301}".repeat(20));
+            let layout = shape(&word, width, Alignment::Left);
+            let starts: Vec<_> = word.grapheme_indices(true).map(|(byte, _)| byte).collect();
+            assert!(layout.visuals[0].bytes.end > "前 ".len());
+            for visual in &layout.visuals {
+                assert!(starts.contains(&visual.bytes.start));
+                assert_eq!(
+                    layout.index_at(layout.position(visual.bytes.start)),
+                    visual.bytes.start
+                );
+            }
+        });
+    }
+
+    fn assert_pending_layout(
+        rich: &language::RichLine,
+        byte: usize,
+        expected: &language::RichLine,
+        window: &mut gpui::Window,
+        cx: &gpui::App,
+    ) {
+        use super::TextLayout;
+        use gpui::{point, px};
+        use language::Alignment;
+        let theme = theme::theme(cx);
+        let typography = settings::Typography {
+            document: theme.markdown,
+            ..Default::default()
+        };
+        for width in [32., 400.] {
+            for align in [Alignment::Left, Alignment::Center, Alignment::Right] {
+                let layout = TextLayout::with_pending_input(
+                    rich,
+                    0,
+                    false,
+                    false,
+                    px(width),
+                    align,
+                    window,
+                    &theme,
+                    &typography,
+                    Some((byte, "jk")),
+                );
+                let reference =
+                    TextLayout::new(expected, 0, false, false, px(width), align, window, &theme);
+                let displayed = layout
+                    .lines
+                    .iter()
+                    .map(|line| line.text.as_ref())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert_eq!(displayed, expected.text);
+                assert_eq!(layout.pending_input_text().as_deref(), Some("jk"));
+                assert!(
+                    layout
+                        .shaping_runs
+                        .iter()
+                        .any(|run| run.underline.is_some())
+                );
+                assert_eq!(layout.inline_code, reference.inline_code);
+                let map = |source| source + usize::from(source > byte) * 2;
+                for source in rich
+                    .text
+                    .char_indices()
+                    .map(|(byte, _)| byte)
+                    .chain([rich.text.len()])
+                {
+                    let position = reference.position(map(source));
+                    assert_eq!(layout.position(source), position);
+                    assert_eq!(
+                        layout.pending_input().unwrap().source_byte(map(source)),
+                        source
+                    );
+                    // Preserve nearest-hit rounding, removing only preview bytes.
+                    let hit = reference.index_at(position);
+                    assert_eq!(
+                        layout.index_at(position),
+                        hit - hit.saturating_sub(byte).min(2)
+                    );
+                }
+                let origin = point(px(11.), px(17.));
+                for source in [0..0, 0..byte, byte..rich.text.len(), 0..rich.text.len()] {
+                    let display = map(source.start)..map(source.end);
+                    assert_eq!(
+                        layout.selection(source.clone(), origin),
+                        reference.selection(display.clone(), origin)
+                    );
+                    assert_eq!(
+                        layout.selection_background(source.clone(), origin, true),
+                        reference.selection_background(display.clone(), origin, true)
+                    );
+                    assert_eq!(
+                        layout.inline_code_regions(origin, layout.display_range(source)),
+                        reference.inline_code_regions(origin, display)
+                    );
+                }
+                assert_eq!(layout.index_at(reference.position(byte + 1)), byte);
+                assert_eq!(layout.height(), reference.height());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn pending_input_reshapes_text_and_preserves_source_coordinates(cx: &mut gpui::TestAppContext) {
+        use language::RichLine;
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, cx| {
+            for text in ["", "hello", "中文 abcdefghijklmnopqrstuvwxyz"] {
+                let rich = RichLine {
+                    text: text.into(),
+                    ..Default::default()
+                };
+                for byte in text
+                    .char_indices()
+                    .map(|(byte, _)| byte)
+                    .chain([text.len()])
+                {
+                    let expected = RichLine {
+                        text: format!("{}jk{}", &text[..byte], &text[byte..]),
+                        ..Default::default()
+                    };
+                    assert_pending_layout(&rich, byte, &expected, window, cx);
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn pending_input_maps_selections_and_inline_code_once(cx: &mut gpui::TestAppContext) {
+        use language::{RichLine, Span, Style};
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, cx| {
+            let rich = |text: &str, end| RichLine {
+                text: text.into(),
+                spans: vec![Span {
+                    bytes: 1..end,
+                    style: Style::Code,
+                }],
+                ..Default::default()
+            };
+            assert_pending_layout(&rich("abcdef", 5), 3, &rich("abcjkdef", 7), window, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn visible_backticks_disable_only_their_glyph_composition(cx: &mut gpui::TestAppContext) {
+        use super::TextLayout;
+        use gpui::{FontFeatures, px};
+        use language::{Alignment, RichLine, Span, Style};
+
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, _| {
+            for text in [
+                "`",
+                "``",
+                "```",
+                "```rust",
+                "中文`` => ffi `x`后",
+                "plain => ffi",
+            ] {
+                for (monospace, code, styles) in [
+                    (false, false, vec![]),
+                    (true, false, vec![]),
+                    (false, true, vec![]),
+                    (false, false, vec![Style::Code, Style::Bold, Style::Italic]),
+                ] {
+                    let rich = RichLine {
+                        text: text.into(),
+                        code,
+                        spans: styles
+                            .iter()
+                            .map(|style| Span {
+                                bytes: 0..text.len(),
+                                style: *style,
+                            })
+                            .collect(),
+                        ..Default::default()
+                    };
+                    let layout = TextLayout::new(
+                        &rich,
+                        0,
+                        monospace,
+                        false,
+                        px(600.),
+                        Alignment::Left,
+                        window,
+                        &theme::LIGHT,
+                    );
+                    let mut byte = 0;
+                    for run in &layout.shaping_runs {
+                        let fragment = &text[byte..byte + run.len];
+                        byte += run.len;
+                        if fragment.contains('`') {
+                            assert!(fragment.chars().all(|ch| ch == '`'), "{fragment}");
+                            assert_eq!(run.font.features.tag_value_list(), &[("ccmp".into(), 0)]);
+                        } else {
+                            assert_eq!(run.font.features, FontFeatures::default());
+                        }
+                        if styles.contains(&Style::Bold) {
+                            assert_eq!(run.font.weight, FontWeight::BOLD);
+                            assert_eq!(run.font.style, FontStyle::Italic);
+                        }
+                    }
+                    assert_eq!(byte, text.len());
+                    assert_eq!(layout.lines[0].text.as_ref(), text);
+                    if text.chars().all(|ch| ch == '`') {
+                        assert_eq!(layout.shaping_runs.len(), 1);
+                    }
+                }
+            }
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn block_cursor_preserves_source_baseline_with_mixed_font_metrics(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::TextLayout;
+        use gpui::{LineLayout, WrappedLineLayout, px, rgb};
+        use language::{Alignment, RichLine};
+        use std::sync::Arc;
+
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, cx| {
+            for (heading, monospace, code) in [
+                (0, false, false),
+                (1, false, false),
+                (0, true, false),
+                (0, false, true),
+            ] {
+                for width in [90., 800.] {
+                    for (extra_ascent, extra_descent) in [(0., 0.), (8., 2.), (2., 8.), (8., 8.)] {
+                        let rich = RichLine {
+                            text: "中文 https://example.test/path".into(),
+                            code,
+                            ..Default::default()
+                        };
+                        let mut layout = TextLayout::new(
+                            &rich,
+                            heading,
+                            monospace,
+                            false,
+                            px(width),
+                            Alignment::Left,
+                            window,
+                            &theme::theme(cx),
+                        );
+                        // The test platform uses uniform font metrics. Model
+                        // fallback fonts explicitly so this regression does not
+                        // depend on which CJK fonts the test machine has.
+                        let wrapped = &mut layout.lines[0];
+                        let line = &wrapped.unwrapped_layout;
+                        **wrapped = Arc::new(WrappedLineLayout {
+                            unwrapped_layout: Arc::new(LineLayout {
+                                ascent: line.ascent + px(extra_ascent),
+                                descent: line.descent + px(extra_descent),
+                                font_size: line.font_size,
+                                width: line.width,
+                                runs: line.runs.clone(),
+                                len: line.len,
+                            }),
+                            wrap_boundaries: wrapped.wrap_boundaries.clone(),
+                            wrap_width: wrapped.wrap_width,
+                        });
+                        assert_eq!(layout.visuals.len() > 1, width == 90.);
+                        let source = &layout.lines[0].unwrapped_layout;
+                        let baseline =
+                            (px(layout.line_height()) - source.ascent - source.descent) / 2.
+                                + source.ascent;
+                        assert!((layout.first_baseline() - baseline).abs() < px(0.001));
+                        for byte in rich
+                            .text
+                            .char_indices()
+                            .map(|(byte, _)| byte)
+                            .chain(std::iter::once(rich.text.len()))
+                        {
+                            let (_, cursor) = layout.block_cursor(byte, rgb(0).into(), window);
+                            for height in [layout.line_height(), 64.] {
+                                let top = layout.position(byte).y;
+                                let source_baseline = top
+                                    + (px(height) - source.ascent - source.descent) / 2.
+                                    + source.ascent;
+                                let cursor_baseline = top
+                                    + cursor.baseline_offset
+                                    + (px(height) - cursor.line.ascent - cursor.line.descent) / 2.
+                                    + cursor.line.ascent;
+                                assert!(
+                                    (cursor_baseline - source_baseline).abs() < px(0.001),
+                                    "heading={heading} monospace={monospace} code={code} \
+                                     width={width} byte={byte} metrics=({extra_ascent}, {extra_descent})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn prediction_font_inherits_current_prose_or_source_font_unless_overridden(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::TextLayout;
+        use gpui::px;
+        use language::{Alignment, RichLine};
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, cx| {
+            let rich = RichLine {
+                text: "1+2".into(),
+                ..Default::default()
+            };
+            for family in ["DejaVu Sans", "Liberation Sans"] {
+                let typography = settings::Typography {
+                    buffer_font_family: family.into(),
+                    code_font_family: "DejaVu Sans Mono".into(),
+                    ..Default::default()
+                };
+                for monospace in [false, true] {
+                    for override_font in [None, Some("DejaVu Serif".to_owned())] {
+                        let preferences = settings::MathPrediction {
+                            font_family: override_font.clone(),
+                            ..Default::default()
+                        };
+                        let theme = theme::theme(cx);
+                        let layout = TextLayout::with_typography(
+                            &rich,
+                            0,
+                            monospace,
+                            false,
+                            px(800.),
+                            Alignment::Left,
+                            window,
+                            &theme,
+                            &typography,
+                        )
+                        .with_prediction(
+                            &rich,
+                            3,
+                            " = 3",
+                            0,
+                            monospace,
+                            window,
+                            &theme,
+                            &typography,
+                            &preferences,
+                        );
+                        let hint = &layout.prediction().unwrap().parts[1].layout;
+                        let expected = override_font.as_deref().unwrap_or(if monospace {
+                            &typography.code_font_family
+                        } else {
+                            &typography.buffer_font_family
+                        });
+                        assert_eq!(hint.base_font_spec.family.as_ref(), expected);
+                        assert_eq!(hint.lines[0].unwrapped_layout.font_size, px(14.));
+                    }
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn prediction_fonts_wrapping_and_source_coordinates(cx: &mut gpui::TestAppContext) {
+        use super::TextLayout;
+        use gpui::{point, px};
+        use language::{Alignment, RichLine};
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, cx| {
+            let rich = RichLine {
+                text: "中文😀 aa 1+10 more words after the calculation".into(),
+                ..Default::default()
+            };
+            let byte = rich.text.find(" more").unwrap();
+            for width in [90., 180., 800.] {
+                for size in [10, 24, 48] {
+                    let typography = settings::Typography::default();
+                    let preferences = settings::MathPrediction {
+                        font_family: Some("DejaVu Sans Mono".into()),
+                        font_size: size,
+                        color: Some("#aabbcc".into()),
+                        ..Default::default()
+                    };
+                    let theme = theme::theme(cx);
+                    let layout = TextLayout::with_typography(
+                        &rich,
+                        0,
+                        false,
+                        false,
+                        px(width),
+                        Alignment::Left,
+                        window,
+                        &theme,
+                        &typography,
+                    )
+                    .with_prediction(
+                        &rich,
+                        byte,
+                        " = 11",
+                        0,
+                        false,
+                        window,
+                        &theme,
+                        &typography,
+                        &preferences,
+                    );
+                    let prediction = layout.prediction().unwrap();
+                    let hint = &prediction.parts[1];
+                    assert_eq!(
+                        hint.layout.base_font_spec.family.as_ref(),
+                        "DejaVu Sans Mono"
+                    );
+                    assert_eq!(
+                        hint.layout.lines[0].unwrapped_layout.font_size,
+                        px(f32::from(size))
+                    );
+                    assert_eq!(layout.index_at(hint.origin + point(px(2.), px(2.))), byte);
+                    for (index, _) in rich.text.char_indices() {
+                        let position = layout.position(index);
+                        assert_eq!(
+                            layout.index_at(position + point(px(-0.1), px(1.))),
+                            index,
+                            "width={width} size={size} index={index} pos={position:?} parts={:?}",
+                            prediction
+                                .parts
+                                .iter()
+                                .map(|p| (&p.source, p.origin, p.layout.height()))
+                                .collect::<Vec<_>>()
+                        );
+                        assert!(position.y < layout.height());
+                    }
+                    for pair in prediction.parts.windows(2) {
+                        let left_end = pair[0].origin
+                            + pair[0].layout.position(if pair[0].source.is_empty() {
+                                " = 11".len()
+                            } else {
+                                pair[0].source.len()
+                            });
+                        assert!(pair[1].origin.y > left_end.y || pair[1].origin.x >= left_end.x);
+                    }
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn inline_code_has_one_compact_background_and_excludes_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{LINE_HEIGHT, TextLayout};
+        use gpui::{point, px};
+        use language::{Alignment, Projection};
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, cx| {
+            let source = "*emphasis* and `inline code`";
+            for cursor in [0, source.find("code").unwrap()] {
+                let p = Projection::markdown(source, false).reveal_inline(source, cursor);
+                for width in [800., 90.] {
+                    let layout = TextLayout::new(
+                        &p.rich,
+                        0,
+                        false,
+                        false,
+                        px(width),
+                        Alignment::Left,
+                        window,
+                        &theme::theme(cx),
+                    );
+                    assert_eq!(layout.inline_code.len(), 1);
+                    let range = layout.inline_code[0].clone();
+                    let origin = point(px(0.), px(0.));
+                    let backgrounds = layout.inline_code_bounds(range.clone(), origin);
+                    assert!(!backgrounds.is_empty());
+                    for bounds in &backgrounds {
+                        assert!(bounds.size.height < px(LINE_HEIGHT));
+                        assert!(bounds.size.height > px(10.));
+                    }
+                    assert_eq!(
+                        layout.inline_code_regions(origin, 0..0).len(),
+                        backgrounds.len()
+                    );
+                    assert!(layout.inline_code_regions(origin, range.clone()).is_empty());
+                    let selected = range.start + 1..range.end - 1;
+                    let regions = layout.inline_code_regions(origin, selected.clone());
+                    for (_, clip) in regions {
+                        for selection in layout.selection(selected.clone(), origin) {
+                            assert!(
+                                clip.right() <= selection.left()
+                                    || clip.left() >= selection.right()
+                                    || clip.bottom() <= selection.top()
+                                    || clip.top() >= selection.bottom()
+                            );
+                        }
+                    }
+                }
+            }
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[test]
+    fn missing_italic_face_uses_a_distinct_fallback_and_preserves_weight() {
+        let mut requested = font("DejaVu Sans");
+        requested.weight = FontWeight::BOLD;
+        let native = italic_font(requested.clone(), |_| true);
+        assert_eq!(native.family, requested.family);
+        assert_eq!(native.style, FontStyle::Italic);
+        let fallback = italic_font(requested, |candidate| candidate.family == "Liberation Sans");
+        assert_eq!(fallback.family, "Liberation Sans");
+        assert_eq!(fallback.style, FontStyle::Italic);
+        assert_eq!(fallback.weight, FontWeight::BOLD);
+    }
+
+    #[gpui::test]
+    fn nested_markdown_attributes_are_passed_to_the_shaper(cx: &mut gpui::TestAppContext) {
+        use super::TextLayout;
+        use gpui::px;
+        use language::Alignment;
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, _| {
+            for source in [
+                "***both***",
+                "<b><em>both</em></b>",
+                "[***both***](https://example.com)",
+            ] {
+                let projection = language::Projection::markdown(source, false);
+                let layout = TextLayout::new(
+                    &projection.rich,
+                    0,
+                    false,
+                    false,
+                    px(600.),
+                    Alignment::Left,
+                    window,
+                    &theme::LIGHT,
+                );
+                let actual = &layout.shaping_runs[0].font;
+                assert_eq!(actual.weight, FontWeight::BOLD, "{source}");
+                assert_eq!(actual.style, FontStyle::Italic, "{source}");
+                assert!(layout.position(projection.rich.text.len()).x > px(0.));
+            }
+        });
+    }
+}

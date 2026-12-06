@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Note
+Comment=Native Markdown editor
+Exec=note %F
+Icon=com.github.feeiyu.note
+Terminal=false
+Categories=Office;TextEditor;
+MimeType=text/markdown;text/plain;
+StartupWMClass=com.github.feeiyu.note

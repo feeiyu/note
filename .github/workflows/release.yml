@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      channel: ${{ steps.release.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate release tag
+        id: release
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          python scripts/package_release.py validate --tag "$GITHUB_REF_NAME"
+          echo "channel=$(python scripts/package_release.py channel --tag "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+      - name: Test packaging
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev rpm rpm2cpio cpio
+          python -m unittest discover -s scripts -p 'test_package_release.py'
+          python -m unittest discover -s scripts -p 'test_install_linux.py'
+
+  build:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+          # Temporarily disable macOS. Restore both entries and the matching assets below together.
+          # - os: macos-15
+          #   target: aarch64-apple-darwin
+          # - os: macos-15-intel
+          #   target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      TARGET: ${{ matrix.target }}
+      NOTE_RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake pkg-config \
+            libfontconfig1-dev libfreetype6-dev libglib2.0-dev libssl-dev \
+            libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
+            libvulkan-dev dpkg-dev rpm
+      - name: Check Apple shader compiler
+        if: runner.os == 'macOS'
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --find metal
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Test build channel identity
+        run: cargo test --locked -p release_channel
+      - name: Build release binary
+        run: cargo build --locked --release -p note --target "$TARGET"
+      - name: Check Linux shared libraries
+        if: runner.os == 'Linux'
+        run: |
+          ldd "target/$TARGET/release/note" | tee dependencies.txt
+          if grep -q 'not found' dependencies.txt; then exit 1; fi
+      - name: Package
+        run: python scripts/package_release.py package --tag "$GITHUB_REF_NAME" --target "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Verify assets and generate checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          assets=(
+            "note-$TAG-x86_64-unknown-linux-gnu.deb"
+            "note-$TAG-x86_64-unknown-linux-gnu.rpm"
+            "note-$TAG-x86_64-pc-windows-msvc.zip"
+            # "note-$TAG-aarch64-apple-darwin.dmg"
+            # "note-$TAG-x86_64-apple-darwin.dmg"
+          )
+          for asset in "${assets[@]}"; do
+            test -s "$asset"
+          done
+          sha256sum "${assets[@]}" > SHA256SUMS
+      - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+        run: |
+          prerelease=false
+          if [[ "$CHANNEL" == preview ]]; then prerelease=true; fi
+          # Keep partial uploads private; reruns may resume an existing draft.
+          if gh release view "$TAG" --json isDraft > release.json; then
+            test "$(jq -r .isDraft release.json)" = true || {
+              echo "::error::Refusing to overwrite a published release"
+              exit 1
+            }
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Note $TAG" \
+              --generate-notes --prerelease="$prerelease"
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          args=()
+          if [[ "$CHANNEL" == preview ]]; then args+=(--latest=false); fi
+          gh release edit "$TAG" --draft=false --prerelease="$prerelease" "${args[@]}"

@@ -1,0 +1,194 @@
+classDiagram
+    direction TB
+
+    class LspStore {
+        mode: LspStoreMode
+        languages: Arc~LanguageRegistry~
+        language_server_statuses: BTreeMap
+        lsp_server_capabilities: HashMap
+        lsp_data: HashMap
+    }
+
+    class LocalLspStore {
+        worktree_store: Entity~WorktreeStore~
+        languages: Arc~LanguageRegistry~
+        language_servers: HashMap~LanguageServerId, ProjectLanguageServerState~
+        supplementary_language_servers: HashMap
+        lsp_tree: LanguageServerTree
+    }
+
+    class RemoteLspStore {
+        upstream_client: Option~AnyProtoClient~
+        upstream_project_id: u64
+    }
+
+    class LspStoreMode {
+        <<enumeration>>
+        Local(LocalLspStore)
+        Remote(RemoteLspStore)
+    }
+
+    class LspStoreEvent {
+        <<enumeration>>
+        LanguageServerAdded
+        LanguageServerRemoved
+        LanguageServerUpdate
+        LanguageServerLog
+        RefreshInlayHints
+        RefreshSemanticTokens
+        DiagnosticsUpdated
+    }
+
+    class ProjectLanguageServerState {
+        <<enumeration>>
+        Starting
+        Running
+        add_workspace_folder(uri)
+        _remove_workspace_folder(uri)
+    }
+
+    class LanguageServerProgress {
+        is_disk_based_diagnostics_progress: bool
+        is_cancellable: bool
+        title: Option~String~
+        message: Option~String~
+        percentage: Option~usize~
+        last_update_at: Instant
+    }
+
+    class LanguageServer {
+        server_id: LanguageServerId
+        name: LanguageServerName
+        binary: LanguageServerBinary
+        capabilities: RwLock~ServerCapabilities~
+        notification_handlers: HashMap
+        response_handlers: HashMap
+        workspace_folders: Option~BTreeSet~
+    }
+
+    class LanguageServerBinary {
+        path: PathBuf
+        arguments: Vec~OsString~
+        env: Option~HashMap~
+    }
+
+    class LanguageServerBinaryOptions {
+        allow_path_lookup: bool
+        allow_binary_download: bool
+        pre_release: bool
+    }
+
+    class LanguageServerId {
+        value: usize
+        from_proto(id)
+        to_proto()
+    }
+
+    class LanguageServerName {
+        value: SharedString
+        new_static(s)
+        from_proto(s)
+    }
+
+    class LanguageServerSelector {
+        <<enumeration>>
+        Id(LanguageServerId)
+        Name(LanguageServerName)
+    }
+
+    class CachedLspAdapter {
+        name: LanguageServerName
+        disk_based_diagnostic_sources: Vec~String~
+        disk_based_diagnostics_progress_token: Option~String~
+        adapter: Arc~dyn LspAdapter~
+        cached_binary: ServerBinaryCache
+    }
+
+    class LspAdapter {
+        <<trait>>
+        name() LanguageServerName
+        process_diagnostics(params, server_id)
+        process_completions(items)
+        initialization_options(delegate, cx)
+        workspace_configuration(delegate, toolchain, uri, cx)
+        code_action_kinds()
+        language_ids()
+    }
+
+    class LspAdapterDelegate {
+        <<trait>>
+        show_notification(message, cx)
+        http_client()
+        worktree_id()
+        worktree_root_path()
+        update_status(language, status)
+        registered_lsp_adapters()
+        language_server_download_dir(name)
+        shell_env()
+    }
+
+    class LspInstaller {
+        <<trait>>
+        check_if_user_installed(delegate, toolchain, cx)
+        fetch_latest_server_version(delegate, pre_release, cx)
+        check_if_version_installed(version, container_dir, delegate)
+    }
+
+    class LanguageRegistry {
+        state: RwLock~LanguageRegistryState~
+        language_server_download_dir: OptionalPath
+        executor: BackgroundExecutor
+        lsp_binary_status_tx: ServerStatusSender
+    }
+
+    class BufferInlayHints {
+        chunks: RowChunks
+        hints_by_chunks: Vec~CacheInlayHints~
+        fetches_by_chunks: Vec~CacheInlayHintsTask~
+        hints_by_id: HashMap~InlayId, HintForId~
+        latest_invalidation_requests: InvalidationRequestMap
+        hint_resolves: HashMap~InlayId, Task~
+    }
+
+    class SemanticTokensData {
+        raw_tokens: RawSemanticTokens
+        latest_invalidation_requests: InvalidationRequestMap
+        update: Option~SemanticTokensTask~
+    }
+
+    LspStore *-- LspStoreMode
+    LspStore *-- LanguageRegistry
+    LspStore *-- BufferInlayHints
+    LspStore *-- SemanticTokensData
+    LspStore ..> LspStoreEvent
+    LspStoreMode *-- LocalLspStore
+    LspStoreMode *-- RemoteLspStore
+
+    LocalLspStore *-- ProjectLanguageServerState
+    LocalLspStore *-- LanguageRegistry
+    LocalLspStore ..> LanguageServerId
+    LocalLspStore ..> LanguageServer
+    LocalLspStore ..> CachedLspAdapter
+
+    ProjectLanguageServerState *-- LanguageServer
+    ProjectLanguageServerState *-- CachedLspAdapter
+    ProjectLanguageServerState ..> LanguageServerProgress
+
+    LanguageServer *-- LanguageServerId
+    LanguageServer *-- LanguageServerName
+    LanguageServer *-- LanguageServerBinary
+    LanguageServerSelector ..> LanguageServerId
+    LanguageServerSelector ..> LanguageServerName
+
+    CachedLspAdapter *-- LanguageServerName
+    CachedLspAdapter o-- LspAdapter
+    LspAdapter --|> LspInstaller
+    LspAdapter ..> LspAdapterDelegate
+    LspAdapter ..> LanguageServerBinary
+    LspAdapterDelegate ..> LanguageServerBinary
+    LspAdapterDelegate ..> LanguageServerName
+
+    LanguageRegistry o-- CachedLspAdapter
+    LanguageRegistry ..> LanguageServerBinaryOptions
+    BufferInlayHints ..> LanguageServerId
+    SemanticTokensData ..> LanguageServerId

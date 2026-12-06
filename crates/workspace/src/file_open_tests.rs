@@ -1,0 +1,271 @@
+use super::Workspace;
+use crate::{
+    DocumentKind, DocumentView,
+    commands::Command,
+    session::{DocumentSnapshot, Snapshot, Store},
+};
+use gpui::{EntityInputHandler, TestAppContext, point, px, size};
+use std::path::Path;
+use text::Rope;
+
+const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="red"/></svg>"#;
+
+#[test]
+fn routes_file_suffixes_case_insensitively_and_prefers_compound_whiteboard_suffix() {
+    use DocumentKind::*;
+    for (kind, names) in [
+        (Drawing, &["sketch.excalidraw", "sketch.EXCALIDRAW.MD"][..]),
+        (Markdown, &["note.MD", "note.markdown", "note.mdx"]),
+        (
+            Image,
+            &[
+                "a.PNG", "a.jpg", "a.jpeg", "a.gif", "a.webp", "a.SVG", "a.bmp", "a.ico", "a.IMG",
+            ],
+        ),
+        (
+            PlainText,
+            &["README", ".gitignore", "a.rs", "sketch.excalidraw.md.bak"],
+        ),
+    ] {
+        for name in names {
+            assert_eq!(DocumentKind::for_path(Path::new(name)), kind, "{name}");
+        }
+    }
+}
+
+#[gpui::test]
+fn opening_mixed_files_uses_the_correct_views_and_keeps_tab_shortcuts(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let directory = tempfile::tempdir().unwrap();
+    let markdown = directory.path().join("note.MD");
+    let text = directory.path().join("raw.txt");
+    let image = directory.path().join("picture.IMG");
+    let bad_image = directory.path().join("broken.png");
+    std::fs::write(&markdown, "# Heading").unwrap();
+    std::fs::write(&text, "# Literal heading\r\n- item").unwrap();
+    std::fs::write(&image, SVG).unwrap();
+    std::fs::write(&bad_image, "not an image").unwrap();
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(Vec::new(), window, cx));
+
+    visual.simulate_keystrokes("ctrl-o");
+    visual.simulate_path_prompt_response(|_| {
+        Some(vec![markdown, text.clone(), image.clone(), image.clone()])
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("image-preview").is_some());
+    workspace.read_with(visual, |w, cx| {
+        assert_eq!(w.tabs.len(), 3);
+        assert!(w.tabs[0].editor.text().unwrap().read(cx).is_markdown());
+        assert!(matches!(w.tabs[2].editor, DocumentView::Image(_)));
+        assert_eq!(w.tabs[2].id, w.active);
+        assert_eq!(
+            w.tabs[2].editor.read(cx).status_summary(cx).unwrap(),
+            "80 × 40 px"
+        );
+        assert!(!Command::Save.enabled(w, cx));
+        assert!(!w.is_dirty(cx));
+    });
+
+    visual.simulate_keystrokes("ctrl-shift-tab");
+    workspace.read_with(visual, |w, cx| {
+        assert_eq!(w.tabs[1].id, w.active);
+        let editor = w.tabs[1].editor.text().unwrap().read(cx);
+        assert!(editor.is_source_mode());
+        assert!(!editor.is_markdown());
+        assert!(Command::Save.enabled(w, cx));
+        assert!(Command::Search(false).enabled(w, cx));
+        assert!(!Command::Edit(editor::Command::Source, None).enabled(w, cx));
+    });
+    visual.simulate_keystrokes("ctrl-end enter ctrl-/ ctrl-b ctrl-t");
+    visual.simulate_input("[");
+    visual.simulate_keystrokes("ctrl-s");
+    visual.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(text).unwrap(),
+        "# Literal heading\r\n- item\r\n["
+    );
+    assert!(visual.debug_bounds("toggle-outline-panel").is_none());
+
+    visual.simulate_keystrokes("ctrl-tab ctrl-o");
+    visual.simulate_path_prompt_response(|_| Some(vec![bad_image]));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("image-open-error").is_some());
+    visual.simulate_keystrokes("ctrl-w");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("image-preview").is_some());
+    visual.update(|window, _| window.remove_window());
+}
+
+#[gpui::test]
+fn image_tab_and_markdown_overlay_share_the_viewer_at_different_bounds(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        settings::update(cx, |settings| settings.source_mode = false);
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let markdown = directory.path().join("note.md");
+    let image = directory.path().join("picture.svg");
+    let source = "![Picture](picture.svg)\n\ntext";
+    std::fs::write(&markdown, source).unwrap();
+    std::fs::write(&image, SVG).unwrap();
+    let (workspace, visual) = cx.add_window_view(|window, cx| {
+        Workspace::new(vec![directory.path().into(), image, markdown], window, cx)
+    });
+    visual.simulate_resize(size(px(1100.), px(760.)));
+    visual.run_until_parked();
+    for _ in 0..2 {
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(40));
+        visual.run_until_parked();
+    }
+
+    // The first preview is centered, with 12 px vertical padding. Read the
+    // document geometry and use the same hover-control hitbox as the editor.
+    let surface = visual.debug_bounds("document-surface").unwrap();
+    let controls = media::PreviewControls {
+        bounds: gpui::Bounds::new(
+            point(surface.center().x - px(40.), surface.top() + px(12.)),
+            size(px(80.), px(40.)),
+        ),
+        open: media::PreviewOpen::Expand,
+        backdrop: true,
+        ui_scale: 1.,
+    };
+    let expand = controls.button_bounds(media::PreviewButton::Open).center();
+    visual.simulate_mouse_move(expand, None, Default::default());
+    visual.simulate_click(expand, Default::default());
+    visual.run_until_parked();
+
+    let overlay = visual.debug_bounds("media-overlay").unwrap();
+    let overlay_stage = visual.debug_bounds("mermaid-inspector-stage").unwrap();
+    for covered in ["title-bar", "project-panel", "file-tabs", "status-bar"] {
+        let bounds = visual.debug_bounds(covered).unwrap();
+        assert!(
+            overlay.contains(&bounds.center()),
+            "overlay must cover {covered}"
+        );
+    }
+    assert!(overlay_stage.size.width > surface.size.width);
+    let other_tab = visual.debug_bounds("file-tab-0").unwrap().center();
+    visual.simulate_click(other_tab, Default::default());
+    let menu_button = visual.debug_bounds("title-app-icon").unwrap().center();
+    visual.simulate_click(menu_button, Default::default());
+    visual.simulate_keystrokes("ctrl-shift-p ctrl-alt-n ctrl-w ctrl-shift-tab");
+    visual.simulate_input("don't edit the note");
+    assert!(visual.debug_bounds("command-palette").is_none());
+    visual.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert_eq!(workspace.tabs.len(), 2);
+            assert_eq!(workspace.active, workspace.tabs[1].id);
+            assert!(workspace.app_menu.is_none());
+            let editor = workspace.tabs[1].editor.text().unwrap();
+            editor.update(cx, |editor, cx| {
+                assert_eq!(
+                    editor.text_for_range(0..usize::MAX, &mut None, window, cx),
+                    Some(source.into())
+                );
+            });
+        });
+    });
+    let close = visual.debug_bounds("mermaid-close").unwrap().center();
+    visual.simulate_click(close, Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("media-overlay").is_none());
+    visual.update(|window, cx| {
+        assert!(
+            workspace.read(cx).tabs[1]
+                .editor
+                .read(cx)
+                .focus_handle()
+                .is_focused(window)
+        );
+    });
+
+    visual.simulate_keystrokes("ctrl-shift-tab");
+    visual.run_until_parked();
+    let view = visual.debug_bounds("image-view").unwrap();
+    let stage = visual.debug_bounds("mermaid-inspector-stage").unwrap();
+    assert_eq!(stage, view);
+    assert!(stage.top() >= visual.debug_bounds("file-tabs").unwrap().bottom());
+    assert!(stage.bottom() <= visual.debug_bounds("status-bar").unwrap().top());
+    assert!(visual.debug_bounds("mermaid-close").is_none());
+    assert!(visual.debug_bounds("media-overlay").is_none());
+    let zoom = visual.debug_bounds("mermaid-zoom-in").unwrap().center();
+    assert!(stage.contains(&zoom));
+    visual.update(|window, cx| {
+        let project = workspace.read(cx).folders.focus.as_ref().unwrap().clone();
+        window.focus(&project, cx);
+    });
+    visual.simulate_click(zoom, Default::default());
+    visual.simulate_keystrokes("escape ctrl-tab");
+    workspace.read_with(visual, |workspace, _| {
+        assert_eq!(workspace.active, workspace.tabs[1].id);
+    });
+    visual.update(|window, _| window.remove_window());
+}
+
+#[gpui::test]
+fn restoring_images_uses_disk_paths_without_losing_older_text_drafts(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("session.sqlite");
+    let image = directory.path().join("original.svg");
+    let dirty_svg = directory.path().join("draft.svg");
+    let plain = directory.path().join("script");
+    std::fs::write(&image, SVG).unwrap();
+    std::fs::write(&dirty_svg, SVG).unwrap();
+    std::fs::write(&plain, "# no outline").unwrap();
+    let draft = format!("{SVG}\n<!-- draft -->");
+    Store::open(database.clone())
+        .unwrap()
+        .save(&Snapshot {
+            roots: Vec::new(),
+            active: 2,
+            documents: vec![
+                DocumentSnapshot::Text(editor::RecoverySnapshot {
+                    path: Some(dirty_svg),
+                    name: "draft.svg".into(),
+                    contents: Some(Rope::from_str(&draft)),
+                    baseline: Some(Rope::from_str(SVG)),
+                    comments: None,
+                    dirty: true,
+                    cursor: 0,
+                    anchor: 0,
+                    source_mode: false,
+                    scroll: None,
+                }),
+                DocumentSnapshot::file_reference(&plain),
+                DocumentSnapshot::file_reference(&image),
+            ],
+            auxiliary: Default::default(),
+        })
+        .unwrap();
+    let (workspace, visual) = cx.add_window_view(|window, cx| {
+        Workspace::with_session(Vec::new(), Ok(database), window, cx)
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("image-preview").is_some());
+    visual.update(|window, cx| {
+        let workspace = workspace.read(cx);
+        let snapshot = workspace.session_snapshot(window, cx).unwrap();
+        assert_eq!(snapshot.active, 2);
+        assert!(snapshot.documents[2] == DocumentSnapshot::file_reference(&image));
+        let draft_editor = workspace.tabs[0].editor.text().unwrap().read(cx);
+        assert!(draft_editor.is_dirty());
+        assert_eq!(
+            draft_editor
+                .recovery_snapshot()
+                .unwrap()
+                .contents
+                .unwrap()
+                .to_string(),
+            draft,
+        );
+        let plain_editor = workspace.tabs[1].editor.text().unwrap().read(cx);
+        assert!(plain_editor.is_source_mode());
+        assert!(!plain_editor.is_markdown());
+    });
+    visual.update(|window, _| window.remove_window());
+}

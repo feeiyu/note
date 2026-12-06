@@ -1,0 +1,61 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "note",
+  "elements": [
+    {
+      "id": "markdown-note", "type": "stickynote",
+      "x": 160, "y": 100, "width": 470, "height": 640, "baseHeight": 640,
+      "angle": 0, "strokeColor": "#1e1e1e", "backgroundColor": "#ffdf6b",
+      "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid",
+      "roughness": 0, "opacity": 100, "roundness": null,
+      "seed": 101, "version": 1, "versionNonce": 201, "isDeleted": false,
+      "groupIds": [], "frameId": null,
+      "boundElements": [{"id": "markdown-text", "type": "text"}],
+      "updated": 1700000000000, "link": null, "locked": false
+    },
+    {
+      "id": "markdown-text", "type": "text",
+      "x": 176, "y": 116, "width": 438, "height": 588, "angle": 0,
+      "strokeColor": "#1e1e1e", "backgroundColor": "transparent",
+      "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid",
+      "roughness": 0, "opacity": 100, "roundness": null,
+      "seed": 102, "version": 1, "versionNonce": 202, "isDeleted": false,
+      "groupIds": [], "frameId": null, "boundElements": [],
+      "updated": 1700000000000, "link": null, "locked": false,
+      "fontSize": 28, "fontFamily": 2, "baseFontSize": 28,
+      "text": "# Markdown sticky note\n\n**WYSIWYG** · table + code block\n\n| Feature | Status |\n| --- | --- |\n| Tables | Editable |\n| Code | Highlighted |\n\n```rust\nfn main() {\n    println!(\"Hello, Note!\");\n}\n```\n",
+      "originalText": "# Markdown sticky note\n\n**WYSIWYG** · table + code block\n\n| Feature | Status |\n| --- | --- |\n| Tables | Editable |\n| Code | Highlighted |\n\n```rust\nfn main() {\n    println!(\"Hello, Note!\");\n}\n```\n",
+      "textAlign": "left", "verticalAlign": "top", "containerId": "markdown-note",
+      "autoResize": true, "lineHeight": 1.25
+    },
+    {
+      "id": "media-note", "type": "stickynote",
+      "x": 670, "y": 100, "width": 470, "height": 640, "baseHeight": 640,
+      "angle": 0, "strokeColor": "#1e1e1e", "backgroundColor": "#ffdf6b",
+      "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid",
+      "roughness": 0, "opacity": 100, "roundness": null,
+      "seed": 103, "version": 1, "versionNonce": 203, "isDeleted": false,
+      "groupIds": [], "frameId": null,
+      "boundElements": [{"id": "media-text", "type": "text"}],
+      "updated": 1700000000000, "link": null, "locked": false
+    },
+    {
+      "id": "media-text", "type": "text",
+      "x": 686, "y": 116, "width": 438, "height": 588, "angle": 0,
+      "strokeColor": "#1e1e1e", "backgroundColor": "transparent",
+      "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid",
+      "roughness": 0, "opacity": 100, "roundness": null,
+      "seed": 104, "version": 1, "versionNonce": 204, "isDeleted": false,
+      "groupIds": [], "frameId": null, "boundElements": [],
+      "updated": 1700000000000, "link": null, "locked": false,
+      "fontSize": 28, "fontFamily": 2, "baseFontSize": 28,
+      "text": "# Images + Mermaid\n\n![Local image](./sticky-image.svg)\n\n```mermaid\nflowchart LR\n    A[Markdown] --> B[Sticky note]\n    B --> C[Save]\n```\n",
+      "originalText": "# Images + Mermaid\n\n![Local image](./sticky-image.svg)\n\n```mermaid\nflowchart LR\n    A[Markdown] --> B[Sticky note]\n    B --> C[Save]\n```\n",
+      "textAlign": "left", "verticalAlign": "top", "containerId": "media-note",
+      "autoResize": true, "lineHeight": 1.25
+    }
+  ],
+  "appState": {"viewBackgroundColor": "#ffffff", "gridSize": null},
+  "files": {}
+}

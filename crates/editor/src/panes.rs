@@ -1,0 +1,713 @@
+//! Card layout and bounded outline resizing. Resizing changes layout only;
+//! it never moves the caret, changes selection, or requests caret reveal.
+use super::*;
+use gpui::prelude::*;
+
+pub(super) const DIVIDER: f32 = 6.;
+pub(super) const EDITOR_VERTICAL_PADDING: f32 = 16.;
+
+pub(super) struct PaneLayout {
+    pub outline_visible: bool,
+    pub workspace_managed: bool,
+    preferred: f32,
+    scale: f32,
+    padding: f32,
+    bounds: Option<Bounds<Pixels>>,
+    drag: Option<(Pixels, f32)>,
+    pub outline_scroll: gpui::UniformListScrollHandle,
+    outline_caret: Option<(usize, Option<usize>)>,
+}
+
+impl Default for PaneLayout {
+    fn default() -> Self {
+        Self {
+            outline_visible: true,
+            workspace_managed: false,
+            preferred: 224.,
+            scale: 1.,
+            padding: 5.,
+            bounds: None,
+            drag: None,
+            outline_scroll: gpui::UniformListScrollHandle::new(),
+            outline_caret: None,
+        }
+    }
+}
+
+impl PaneLayout {
+    pub fn vertical_padding(&self) -> Pixels {
+        px(EDITOR_VERTICAL_PADDING * self.scale)
+    }
+
+    pub fn set_layout(&mut self, scale: f32, padding: f32) -> bool {
+        if self.scale == scale && self.padding == padding {
+            return false;
+        }
+        self.scale = scale;
+        self.padding = padding;
+        self.drag = None;
+        true
+    }
+
+    #[cfg(test)]
+    fn clamp(width: f32, available: f32) -> f32 {
+        Self::clamp_scaled(width, available, 1., 5.)
+    }
+
+    fn clamp_scaled(width: f32, available: f32, scale: f32, padding: f32) -> f32 {
+        let max = (available - (2. * padding + DIVIDER) * scale - 240.).max(0.);
+        width.clamp((140. * scale).min(max), max)
+    }
+
+    pub fn width(&self, fallback: Pixels) -> Pixels {
+        px(Self::clamp_scaled(
+            self.preferred * self.scale,
+            f32::from(self.bounds.map_or(fallback, |bounds| bounds.size.width)),
+            self.scale,
+            self.padding,
+        ))
+    }
+}
+
+struct HeadingTip {
+    title: String,
+}
+
+impl Render for HeadingTip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::configure(window, cx);
+        let theme = theme::theme(cx);
+        div()
+            .id("outline-tooltip")
+            .debug_selector(|| "outline-tooltip".into())
+            .font(ui::font(cx))
+            .max_w(ui::scaled(400., cx).min(window.viewport_size().width - px(16.)))
+            .max_h(ui::scaled(320., cx).min(window.viewport_size().height - px(16.)))
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.menu))
+            .text_color(rgb(theme.text))
+            .text_size(ui::u(13.))
+            .whitespace_normal()
+            .overflow_y_scroll()
+            .shadow_md()
+            .child(self.title.clone())
+    }
+}
+
+pub(super) fn heading_tip(title: String, cx: &mut App) -> AnyView {
+    cx.new(|_| HeadingTip { title }).into()
+}
+
+impl Editor {
+    /// A workspace owns docks and the window-wide status bar.
+    pub fn manage_chrome(&mut self) {
+        self.panes.workspace_managed = true;
+    }
+
+    pub fn status_summary(&self) -> String {
+        let line = self.buffer.rope().char_to_line(self.cursor);
+        let column = self.cursor - self.buffer.rope().line_to_char(line);
+        let position = i18n::t!(
+            "editor.position",
+            line = line + 1,
+            column = column + 1,
+            total = self.buffer.rope().len_lines()
+        );
+        match self.vim.mode() {
+            None => position,
+            Some(mode) => {
+                let label = match mode {
+                    vim::Mode::Normal => "NORMAL",
+                    vim::Mode::Insert => "INSERT",
+                    vim::Mode::Replace => "REPLACE",
+                    vim::Mode::Visual => "VISUAL",
+                    vim::Mode::VisualLine => "VISUAL LINE",
+                };
+                format!("{label} · {position}")
+            }
+        }
+    }
+
+    /// Render the active document's outline in either workspace dock.
+    pub fn outline_panel(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_section_number_depth(cx);
+        self.reveal_outline_caret();
+        let theme = theme::theme(cx);
+        let numbered = self.section_numbers.is_some();
+        ui::panel(&theme, theme.outline_background, cx)
+            .id("outline-card")
+            .debug_selector(|| "outline-card".into())
+            .w(width)
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("outline-header")
+                    .group("outline-header")
+                    .debug_selector(|| "outline-header".into())
+                    .h(ui::u(ui::PANEL_HEADER_HEIGHT))
+                    .flex_none()
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(Hsla::from(rgb(theme.border)).opacity(0.35))
+                    .text_color(rgb(theme.muted))
+                    .child(i18n::t!("editor.outline"))
+                    .child(
+                        ui::icon_button(
+                            "outline-section-numbers",
+                            ui::Icon::ListOrdered,
+                            if numbered {
+                                i18n::t!("editor.hide_section_numbers")
+                            } else {
+                                i18n::t!("editor.show_section_numbers")
+                            },
+                            numbered,
+                            false,
+                            &theme,
+                        )
+                        .when(!numbered, |button| {
+                            button
+                                .invisible()
+                                .group_hover("outline-header", |style| style.visible())
+                        })
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            editor.toggle_section_numbers(cx);
+                        })),
+                    ),
+            )
+            .child(
+                uniform_list(
+                    "outline",
+                    self.outline.len(),
+                    cx.processor(|editor, range: Range<usize>, _, cx| {
+                        let theme = theme::theme(cx);
+                        let active = editor.active_heading();
+                        range
+                            .map(|index| {
+                                let heading = &editor.outline[index];
+                                let row = heading.line;
+                                let title = editor.section_number(row).map_or_else(
+                                    || heading.title.clone(),
+                                    |n| format!("{n} {}", heading.title),
+                                );
+                                div()
+                                    .id(("heading", index))
+                                    .debug_selector(move || format!("outline-heading-{index}"))
+                                    .h(ui::u(30.))
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .pl(ui::u(14. + heading.level.saturating_sub(1) as f32 * 12.))
+                                    .pr_2()
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .when(active == Some(index), |row| {
+                                        row.bg(rgb(theme.outline_selected))
+                                    })
+                                    .when(active != Some(index), |row| {
+                                        row.hover(move |style| style.bg(rgb(theme.outline_hover)))
+                                    })
+                                    .child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("outline-title-{index}")
+                                            })
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(title.clone()),
+                                    )
+                                    .hoverable_tooltip(move |_, cx| heading_tip(title.clone(), cx))
+                                    .on_click(cx.listener(move |editor, _, window, cx| {
+                                        editor.jump_to_heading(row, window, cx);
+                                    }))
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.panes.outline_scroll)
+                .flex_1(),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn jump_to_heading(
+        &mut self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = row.min(self.buffer.rope().len_lines() - 1);
+        self.top = row;
+        self.column = 0;
+        self.top_offset = 0.;
+        self.move_cursor(self.visual_edge(row, false), false, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    pub(super) fn toggle_outline_panel(&mut self, cx: &mut Context<Self>) {
+        self.panes.outline_visible = !self.panes.outline_visible;
+        self.panes.drag = None;
+        cx.notify();
+    }
+
+    /// The nearest preceding heading owns the caret, including nested sections.
+    /// Derive this from the caret rather than keeping a separate outline selection.
+    pub(super) fn active_heading(&self) -> Option<usize> {
+        let line = self.buffer.rope().char_to_line(self.cursor);
+        self.outline
+            .partition_point(|heading| heading.line <= line)
+            .checked_sub(1)
+    }
+
+    pub(super) fn reveal_outline_caret(&mut self) {
+        let active = self.active_heading();
+        let caret = (self.cursor, active);
+        // Preserve manual outline scrolling across unrelated redraws. Moving
+        // the caret (even within a section) or updating its heading reveals it.
+        if self.panes.outline_caret != Some(caret) {
+            self.panes.outline_caret = Some(caret);
+            if let Some(index) = active {
+                self.panes
+                    .outline_scroll
+                    .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+            }
+        }
+    }
+
+    pub(super) fn pane_observer(&self, cx: &Context<Self>) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                entity
+                    .update(cx, |editor, cx| {
+                        if editor.panes.bounds != Some(bounds) {
+                            editor.panes.bounds = Some(bounds);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                let moving = entity.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    moving
+                        .update(cx, |editor, cx| {
+                            if let Some((start, width)) = editor.panes.drag {
+                                if event.dragging() {
+                                    editor.panes.preferred = PaneLayout::clamp_scaled(
+                                        width + f32::from(event.position.x - start),
+                                        f32::from(bounds.size.width),
+                                        editor.panes.scale,
+                                        editor.panes.padding,
+                                    ) / editor.panes.scale;
+                                } else {
+                                    editor.panes.drag = None;
+                                }
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        })
+                        .ok();
+                });
+                let releasing = entity.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                        return;
+                    }
+                    releasing
+                        .update(cx, |editor, cx| {
+                            if editor.panes.drag.take().is_some() {
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        })
+                        .ok();
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    pub(super) fn pane_divider(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme::theme(cx);
+        div()
+            .id("pane-divider")
+            .group("pane-divider")
+            .debug_selector(|| "pane-divider".into())
+            .w(ui::u(DIVIDER))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .when(!ui::card_layout(cx), |divider| {
+                divider.bg(rgb(theme.border_variant))
+            })
+            .child(
+                div()
+                    .w(ui::u(2.))
+                    .h_full()
+                    .rounded_full()
+                    .bg(rgb(theme.accent))
+                    .opacity(if self.panes.drag.is_some() { 1. } else { 0. })
+                    .group_hover("pane-divider", |style| style.opacity(1.)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
+                    editor.panes.drag = Some((event.position.x, f32::from(width)));
+                    editor.dragging = false;
+                    editor.selection_drag = None;
+                    editor.context_menu = None;
+                    editor.table_hover = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PaneLayout;
+    use gpui::{AppContext, px};
+
+    #[gpui::test]
+    fn language_switch_preserves_document_and_editor_state(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+        });
+        let source = "# 用户文档\nbody text\n";
+        let editor = cx.new(|cx| super::Editor::with_contents(None, source, cx));
+        editor.update(cx, |editor, cx| {
+            editor.move_cursor(3, true, cx);
+            let before = (
+                editor.cursor,
+                editor.anchor,
+                editor.top,
+                editor.top_offset,
+                editor.is_dirty(),
+            );
+            for (language, expected) in [
+                (settings::Language::English, "Line 1, column 4 · 3 lines"),
+                (
+                    settings::Language::SimplifiedChinese,
+                    "行 1，列 4 · 共 3 行",
+                ),
+            ] {
+                settings::update(cx, |value| value.language = language);
+                assert_eq!(editor.status_summary(), expected);
+                assert_eq!(editor.buffer.rope().to_string(), source);
+                assert_eq!(
+                    (
+                        editor.cursor,
+                        editor.anchor,
+                        editor.top,
+                        editor.top_offset,
+                        editor.is_dirty()
+                    ),
+                    before
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn status_only_shows_position_and_enabled_vim_mode(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let (editor, visual) =
+            cx.add_window_view(|_, cx| super::Editor::with_contents(None, "你好\nsecond", cx));
+        editor.update(visual, |editor, cx| {
+            editor.move_cursor(1, false, cx);
+            assert_eq!(
+                editor.status_summary(),
+                i18n::t!("editor.position", line = 1, column = 2, total = 2)
+            );
+        });
+        visual.update(|window, cx| window.focus(&editor.read(cx).focus_handle(), cx));
+        visual.simulate_keystrokes("f6");
+        editor.read_with(visual, |editor, _| {
+            assert_eq!(
+                editor.status_summary(),
+                format!(
+                    "NORMAL · {}",
+                    i18n::t!("editor.position", line = 1, column = 2, total = 2)
+                )
+            );
+        });
+        visual.simulate_keystrokes("f6");
+        editor.read_with(visual, |editor, _| {
+            assert_eq!(
+                editor.status_summary(),
+                i18n::t!("editor.position", line = 1, column = 2, total = 2)
+            );
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn outline_reveals_offscreen_selection_without_moving_visible_items(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{IntoElement, point, size};
+        cx.update(theme::init);
+        let source = (0..60)
+            .map(|index| format!("# Section {index}\n"))
+            .collect::<String>();
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            let mut editor = super::Editor::with_contents(None, &source, cx);
+            editor.source_mode = true;
+            editor.outline = std::sync::Arc::new(
+                (0..60)
+                    .map(|line| language::Heading {
+                        line,
+                        level: 1,
+                        title: format!("Section {line}"),
+                    })
+                    .collect(),
+            );
+            editor
+        });
+        visual.simulate_resize(size(px(1000.), px(400.)));
+        let mut previous_offset = px(0.);
+        // Scroll down, keep a fully visible neighbor stationary, then back up.
+        for (line, should_scroll) in [(0, false), (50, true), (49, false), (0, true)] {
+            editor.update(visual, |editor, cx| {
+                editor.move_cursor(editor.buffer.rope().line_to_char(line), false, cx);
+            });
+            for _ in 0..2 {
+                visual.draw(point(px(0.), px(0.)), size(px(1000.), px(400.)), |_, _| {
+                    editor.clone().into_any_element()
+                });
+            }
+            let selector = match line {
+                0 => "outline-heading-0",
+                49 => "outline-heading-49",
+                50 => "outline-heading-50",
+                _ => unreachable!(),
+            };
+            let row = visual.debug_bounds(selector).unwrap();
+            let card = visual.debug_bounds("outline-card").unwrap();
+            assert!(row.top() >= visual.debug_bounds("outline-header").unwrap().bottom());
+            assert!(row.bottom() <= card.bottom());
+            let offset = visual.update(|_, cx| {
+                editor
+                    .read(cx)
+                    .panes
+                    .outline_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .offset()
+                    .y
+            });
+            if should_scroll {
+                assert_ne!(offset, previous_offset);
+            } else {
+                assert_eq!(offset, previous_offset);
+            }
+            previous_offset = offset;
+        }
+        // Manually browsing away must not snap back on an unrelated redraw.
+        editor.update(visual, |editor, cx| {
+            editor
+                .panes
+                .outline_scroll
+                .scroll_to_item(50, gpui::ScrollStrategy::Nearest);
+            cx.notify();
+        });
+        for _ in 0..2 {
+            visual.draw(point(px(0.), px(0.)), size(px(1000.), px(400.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+        }
+        let offset = visual.update(|_, cx| {
+            editor
+                .read(cx)
+                .panes
+                .outline_scroll
+                .0
+                .borrow()
+                .base_handle
+                .offset()
+                .y
+        });
+        assert!(offset < px(0.));
+        // A move within the same section reveals the selected item again.
+        editor.update(visual, |editor, cx| editor.move_cursor(3, false, cx));
+        visual.draw(point(px(0.), px(0.)), size(px(1000.), px(400.)), |_, _| {
+            editor.clone().into_any_element()
+        });
+        let row = visual.debug_bounds("outline-heading-0").unwrap();
+        let card = visual.debug_bounds("outline-card").unwrap();
+        assert!(row.top() >= visual.debug_bounds("outline-header").unwrap().bottom());
+        assert!(row.bottom() <= card.bottom());
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn outline_selection_follows_the_active_caret(cx: &mut gpui::TestAppContext) {
+        let source = "前言\n# 第一章\n正文\n## 子章节\n子正文\n# 第二章\n末尾\n";
+        let editor = cx.new(|cx| super::Editor::with_contents(None, source, cx));
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.active_heading(), None);
+            editor.outline = std::sync::Arc::new(
+                [(1, 1), (3, 2), (5, 1)]
+                    .into_iter()
+                    .map(|(line, level)| language::Heading {
+                        line,
+                        level,
+                        title: String::new(),
+                    })
+                    .collect(),
+            );
+            editor.source_mode = true;
+            for (line, expected) in [
+                (0, None),
+                (1, Some(0)),
+                (2, Some(0)),
+                (3, Some(1)),
+                (4, Some(1)),
+                (5, Some(2)),
+                (7, Some(2)),
+                (2, Some(0)),
+                (0, None),
+            ] {
+                let position = editor.buffer.rope().line_to_char(line);
+                editor.move_cursor(position, false, cx);
+                assert_eq!(editor.active_heading(), expected, "line {line}");
+            }
+            // Extending a selection follows its active end, not its anchor.
+            let position = editor.buffer.rope().line_to_char(4);
+            editor.move_cursor(position, true, cx);
+            assert_eq!(editor.anchor, 0);
+            assert_eq!(editor.active_heading(), Some(1));
+            editor.outline = std::sync::Arc::new(Vec::new());
+            assert_eq!(editor.active_heading(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn divider_resizes_cards_without_changing_reading_position(cx: &mut gpui::TestAppContext) {
+        use gpui::{IntoElement, MouseButton, point, size};
+        cx.update(theme::init);
+        let title =
+            "完整的长标题 Long heading with enough text to overflow a narrow outline".repeat(3);
+        let source = format!("# {title}\n\n{}", "body text\n".repeat(100));
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            let mut editor = super::Editor::with_contents(None, &source, cx);
+            editor.outline = std::sync::Arc::new(vec![language::Heading {
+                line: 0,
+                level: 1,
+                title: title.clone(),
+            }]);
+            editor.top = 20;
+            editor.top_offset = 5.;
+            editor.scroll_to_caret = false;
+            editor
+        });
+        visual.simulate_resize(size(px(1000.), px(600.)));
+        for _ in 0..2 {
+            visual.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+        }
+        let row = visual.debug_bounds("outline-heading-0").unwrap();
+        let text = visual.debug_bounds("outline-title-0").unwrap();
+        assert_eq!(row.size.height, px(30.));
+        assert!(text.size.height <= row.size.height);
+        assert!(text.right() <= row.right());
+        let before = visual.debug_bounds("outline-card").unwrap();
+        let divider = visual.debug_bounds("pane-divider").unwrap();
+        assert_eq!(divider.size.width, px(6.));
+        let start = divider.origin + point(divider.size.width / 2., px(80.));
+        visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(
+            start + point(px(100.), px(0.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        visual.simulate_mouse_up(
+            start + point(px(2000.), px(0.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        visual.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+            editor.clone().into_any_element()
+        });
+        let after = visual.debug_bounds("outline-card").unwrap();
+        assert_eq!(after.size.width, before.size.width + px(100.));
+        let document = visual.debug_bounds("editor-card").unwrap();
+        assert!(document.size.width >= px(240.));
+        assert_eq!(document.left() - after.right(), px(super::DIVIDER));
+        visual.update(|_, cx| {
+            let editor = editor.read(cx);
+            let surface = editor.bounds.unwrap();
+            assert_eq!(
+                surface.top() - document.top(),
+                px(1. + super::EDITOR_VERTICAL_PADDING)
+            );
+            assert_eq!(
+                document.bottom() - surface.bottom(),
+                px(1. + super::EDITOR_VERTICAL_PADDING)
+            );
+            assert_eq!(
+                (editor.top, editor.top_offset, editor.cursor, editor.anchor),
+                (20, 5., 0, 0)
+            );
+            assert_eq!(editor.outline[0].title, title);
+            assert!(editor.panes.drag.is_none());
+            assert_eq!(editor.buffer.rope().to_string(), source);
+        });
+        let row = visual.debug_bounds("outline-heading-0").unwrap();
+        visual.simulate_mouse_move(
+            row.origin + point(px(20.), px(15.)),
+            None,
+            Default::default(),
+        );
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.run_until_parked();
+        let tooltip = visual.debug_bounds("outline-tooltip").unwrap();
+        assert!(tooltip.size.width <= px(400.));
+        assert!(tooltip.size.height > px(30.));
+        visual.update(|_, cx| theme::set_mode(theme::ThemeMode::Light, cx));
+        visual.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+            editor.clone().into_any_element()
+        });
+        assert_eq!(
+            visual.debug_bounds("outline-card").unwrap().size.width,
+            after.size.width
+        );
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[test]
+    fn resizing_keeps_both_panes_usable_and_preserves_preference() {
+        assert_eq!(PaneLayout::clamp(0., 1000.), 140.);
+        assert_eq!(PaneLayout::clamp(9999., 1000.), 744.);
+        let layout = PaneLayout::default();
+        assert_eq!(layout.width(px(440.)), px(184.));
+        assert_eq!(layout.width(px(480.)), px(224.));
+        assert_eq!(layout.width(px(1000.)), px(224.));
+    }
+}

@@ -1,0 +1,2 @@
+// GPUI loads icon resource 1 from the executable.
+1 ICON "../ui/assets/app/note.ico"

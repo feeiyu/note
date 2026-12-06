@@ -1,0 +1,8 @@
+[
+  {"name": "right", "group": "caret"},
+  {"name": "left", "group": "caret"},
+  {"name": "scroll_down", "group": "scroll"},
+  {"name": "scroll_up", "group": "scroll"},
+  {"name": "x", "group": "edit"},
+  {"name": "backspace", "group": "edit"}
+]

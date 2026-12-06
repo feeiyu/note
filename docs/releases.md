@@ -1,0 +1,159 @@
+# Tag releases
+
+The [release workflow](../.github/workflows/release.yml) follows Zed's
+[release pipeline](https://github.com/zed-industries/zed/blob/main/.github/workflows/release.yml):
+tag-triggered platform builds, separate packaging, artifact collection, then
+release upload. It uses GitHub-hosted runners rather than Zed's private runners
+and signing infrastructure. Native dependency requirements were checked against
+the Zed revision pinned in `Cargo.toml`.
+
+## Publish
+
+1. Update `[package].version` in `crates/note/Cargo.toml` and refresh `Cargo.lock`
+   with Cargo. Use a plain `MAJOR.MINOR.PATCH` version, without a prerelease suffix.
+   Internal crates have independent versions and do not need a release version bump.
+   Commit both with the release changes.
+2. Push the commit containing the workflow, then push its matching tag:
+
+   ```sh
+   git tag v0.0.1
+   git push origin v0.0.1
+   ```
+
+   Substitute the actual version. The tag alone selects the release channel:
+
+   | Note crate version | Tag | Channel | GitHub release |
+   | --- | --- | --- | --- |
+   | `0.2.0` | `v0.2.0-pre` | Preview | Prerelease, never Latest |
+   | `0.2.0` | `v0.2.0` | Stable | Normal release |
+
+   Other suffixes (including `-rc.1` and `-pre.1`) and mismatched versions are
+   rejected. Each tag is immutable: increment the crate version for another
+   preview release rather than replacing an already published tag.
+3. All enabled platform builds must succeed before publishing. The workflow creates a draft,
+   uploads the packages and `SHA256SUMS`, then publishes the release. Upload
+   failure leaves a draft, not a publicly visible partial release.
+
+Only the publish job has `contents: write`. The built-in `GITHUB_TOKEN` is
+sufficient; no personal token or signing secrets are needed. Repository/organization
+policy must allow Actions and release creation.
+
+The Apple Silicon build uses `macos-15`; Intel uses `macos-15-intel`.
+The `v0.0.3-pre` release was blocked by GitHub's scheduled `macos-14` runner
+brownout before the Apple Silicon job started, not by a compilation failure.
+That image retires on November 2, 2026; see the
+[runner retirement notice](https://github.com/actions/runner-images/issues/13518).
+Runner-image migration does not change the configured macOS deployment target.
+
+Use **Re-run failed jobs** after a failure, or run the workflow manually against
+the existing tag. Manual runs against branches are rejected. Existing drafts
+can be resumed; published releases are deliberately not overwritten.
+
+## Side-by-side channels
+
+The workflow validates the tag, derives `stable` or `preview`, and passes it as
+`NOTE_RELEASE_CHANNEL` when compiling. The application identity is fixed at build
+time; setting an environment variable when launching cannot change the channel.
+There is no separately maintained channel file in the source tree.
+
+| Identity | Stable | Preview |
+| --- | --- | --- |
+| Display name | Note | Note Preview |
+| Application ID | `com.github.feeiyu.note` | `com.github.feeiyu.note.preview` |
+| macOS bundle | `Note.app` | `Note Preview.app` |
+| Windows executable | `note.exe` | `note-preview.exe` |
+| Linux executable | `note` | `note-preview` |
+| Linux system package | `/usr/bin/note` | `/usr/bin/note-preview` |
+| Settings below the existing config root | `note/settings.json` | `note-preview/settings.json` |
+
+The config root is `%APPDATA%` on Windows and `$XDG_CONFIG_HOME` (falling back to
+`~/.config`) on Linux/macOS. The Linux data root defaults to `~/.local/share`.
+Stable retains its existing paths. Preview starts with separate settings; neither
+channel migrates or overwrites the other's settings. Opened Markdown files are
+ordinary shared user files, not copies isolated by channel.
+
+Extract Windows ZIPs into separate directories. On macOS, drag each differently
+named app into Applications. On Linux, install the `.deb` or `.rpm` for your
+distribution. The `note` and `note-preview` packages install separate executables,
+desktop entries and icons. A launcher from an older per-user installation takes
+precedence over the system one; remove the old per-user desktop entry if needed.
+
+For local source builds, derive the channel from the intended tag just as CI does:
+
+```sh
+TAG=v0.0.1-pre
+export NOTE_RELEASE_CHANNEL="$(python3 scripts/package_release.py channel --tag "$TAG")"
+cargo build --locked --release -p note
+python3 scripts/install_linux.py --binary target/release/note --channel "$NOTE_RELEASE_CHANNEL"
+```
+
+Source installation requires a binary built for the specified channel; it does not
+rebuild or convert binaries. Builds without `NOTE_RELEASE_CHANNEL` retain Stable
+identity. Invalid channel values fail compilation. Both channels use Cargo's
+`--release` profile in release CI.
+
+Stable and Preview are built separately, even when their crate version matches.
+Do not promote a Preview package by changing only its GitHub prerelease flag:
+its application identity is different. Both channels retain the existing automatic
+publication after all builds succeed; this change adds neither manual approval
+nor an in-app updater.
+
+## Downloads
+
+Every filename includes the tag and Rust target triple.
+
+| Platform | Target | Package / use |
+| --- | --- | --- |
+| Linux x86_64 | `x86_64-unknown-linux-gnu` | `.deb` or `.rpm`; install with `sudo apt install ./<filename>.deb` or `sudo dnf install ./<filename>.rpm` |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | `.zip`; run `note.exe` or `note-preview.exe` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
+| macOS Intel | `x86_64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
+
+Linux builds use Ubuntu 22.04 (glibc 2.35); they are not static binaries or
+AppImages. Install system fonts, fontconfig/FreeType, XKB/X11/Wayland libraries,
+Vulkan drivers and a suitable xdg-desktop-portal backend. On Ubuntu 22.04:
+
+```sh
+sudo apt-get install libfontconfig1 libfreetype6 libxkbcommon0 libxkbcommon-x11-0 \
+  libxcb1 libwayland-client0 libwayland-cursor0 libegl1 libvulkan1 \
+  mesa-vulkan-drivers xdg-desktop-portal
+```
+
+The appropriate portal backend and GPU driver depend on your desktop/hardware.
+Third-party notices are in `/usr/share/doc/<package>/copyright` on Linux and in
+the Windows ZIP comment (view with `unzip -z <filename>.zip`).
+Windows may need the Microsoft Visual C++ 2015–2022 x64 Redistributable.
+macOS bundles target macOS 11 or later. All platforms need a supported GPU.
+Fonts, icons and Metal shader data used from the repository/GPUI are embedded
+at build time; the source checkout is not required to run the packages.
+
+Windows packages are unsigned. macOS bundles have only an ad-hoc signature,
+**not** a Developer ID signature or Apple notarization. SmartScreen/Gatekeeper
+may block or warn about them; verify the download and use the OS's per-app
+approval mechanism only if you trust it. Do not disable security globally.
+Production signing/notarization and installers are follow-up work.
+
+## Verification boundaries
+
+CI builds with `cargo build --locked --release -p note --target <target>` and
+checks Linux's linked libraries. It does not launch the GUI or certify platform
+compatibility. Smoke-test each downloaded package in a graphical desktop before
+announcing it as production-ready.
+
+Local packaging tests (Python 3.11+; on Ubuntu x86_64 install `dpkg-dev`, `rpm`,
+`rpm2cpio` and `cpio`):
+
+```sh
+python3 -m unittest discover -s scripts -p 'test_package_release.py'
+python3 -m unittest discover -s scripts -p 'test_install_linux.py'
+python3 scripts/package_release.py validate --tag v0.0.1
+python3 scripts/package_release.py channel --tag v0.0.1-pre
+NOTE_RELEASE_CHANNEL=stable cargo test --locked -p release_channel
+NOTE_RELEASE_CHANNEL=preview cargo test --locked -p release_channel
+```
+
+The tests inspect both channels' ZIP contents, tag validation and macOS bundle
+metadata. On Linux they also build DEB and RPM packages with a test executable,
+query their metadata and extract them to check the channel-specific payloads.
+Apple signing/DMG commands are mocked in these unit tests;
+actual signing and image creation execute only on macOS runners.

@@ -1,0 +1,23 @@
+[package]
+name = "media"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+i18n.workspace = true
+gpui.workspace = true
+mermaid.workspace = true
+text.workspace = true
+theme.workspace = true
+ui.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+resvg = { version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
+tempfile = "3"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

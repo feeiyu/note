@@ -1,0 +1,50 @@
+[package]
+name = "language"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+text.workspace = true
+tree-sitter.workspace = true
+tree-sitter-md.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-c.workspace = true
+tree-sitter-cpp.workspace = true
+tree-sitter-proto.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-yaml.workspace = true
+tree-sitter-toml-ng.workspace = true
+tree-sitter-xml.workspace = true
+tree-sitter-typescript.workspace = true
+tree-sitter-html.workspace = true
+tree-sitter-css.workspace = true
+tree-sitter-vue-next.workspace = true
+tree-sitter-go.workspace = true
+tree-sitter-java.workspace = true
+tree-sitter-c-sharp.workspace = true
+tree-sitter-sequel.workspace = true
+tree-sitter-containerfile.workspace = true
+tree-sitter-cmake.workspace = true
+tree-sitter-make.workspace = true
+tree-sitter-php.workspace = true
+tree-sitter-kotlin-ng.workspace = true
+tree-sitter-swift.workspace = true
+tree-sitter-dart.workspace = true
+tree-sitter-ruby.workspace = true
+tree-sitter-lua.workspace = true
+tree-sitter-powershell.workspace = true
+tree-sitter-batch.workspace = true
+tree-sitter-fish.workspace = true
+tree-sitter-matlab.workspace = true
+tree-sitter-latex.workspace = true
+tree-sitter-diff.workspace = true
+pulldown-cmark.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,51 @@
+[package]
+name = "workspace"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+
+[features]
+benchmarks = ["gpui/profiler", "editor/benchmarks"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+i18n.workspace = true
+editor.workspace = true
+drawing_ui.workspace = true
+drawing.workspace = true
+media.workspace = true
+pdf_export.workspace = true
+onboarding.workspace = true
+theme.workspace = true
+settings.workspace = true
+settings_ui.workspace = true
+ui.workspace = true
+gpui.workspace = true
+notify = "8"
+ignore = "0.4"
+globset = "0.4"
+# These ripgrep crates still support the workspace's Rust 1.95 toolchain.
+grep-matcher = "=0.1.9"
+grep-regex = "=0.1.14"
+grep-searcher = "=0.1.17"
+sha2 = "0.10"
+trash = "5"
+renamore = "0.3"
+release_channel.workspace = true
+text.workspace = true
+note_comments.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+fs2 = "0.4"
+
+[dev-dependencies]
+editor = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform.workspace = true
+tempfile = "3"
+
+[[bench]]
+name = "comment_frames"
+harness = false
+required-features = ["benchmarks"]

@@ -1,0 +1,15 @@
+[package]
+name = "mermaid"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+i18n.workspace = true
+text.workspace = true
+language.workspace = true
+merman = { version = "=0.8.0-alpha.5", default-features = false, features = ["svg", "layout-cytoscape"] }
+serde_json = "1"
+quick-xml = "0.41"
+resvg = { version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }

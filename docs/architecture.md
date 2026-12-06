@@ -1,0 +1,26 @@
+# 代码结构与职责
+
+Note 使用 Rust 和 GPUI 构建原生界面。工作区管理窗口和文档，编辑器管理文档内容和交互。
+Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反复转换的富文本文档副本。
+
+| 层 | 职责 |
+| --- | --- |
+| [`note`](../crates/note/src/main.rs) | 应用启动、安装资源、初始化图形平台 |
+| [`workspace`](../crates/workspace/src/workspace.rs) · [`onboarding`](../crates/onboarding) | 窗口、标签、目录、会话；启动引导和欢迎页视图 |
+| [`editor`](../crates/editor/src/lib.rs) | 编辑、选区、输入法、可见区排版和后台任务调度 |
+| [`text`](../crates/text) · [`language`](../crates/language) · [`vim`](../crates/vim) | 文本缓冲区与快照、语法与源码映射、Vim 命令和移动规则；不依赖主题 |
+| [`media`](../crates/media/README.md) · [`mermaid`](../crates/mermaid) | 图片与附件、预览缓存和查看器；独立的 Mermaid 布局、SVG 生成与栅格化 |
+| [`pdf_export`](../crates/pdf_export) | 将 Markdown 快照与本地资源交给受限的内置 Typst 模板排版，原子写入 PDF；不使用窗口可见区或命令行程序 |
+| [`drawing`](../crates/drawing/README.md) · [`drawing_ui`](../crates/drawing_ui/README.md) | Excalidraw 场景和编辑规则；原生画布和控件 |
+| [`ui`](../crates/ui/README.md) · [`theme`](../crates/theme) | 公共控件与图标；语义界面颜色与语法配色 |
+| [`settings`](../crates/settings) · [`settings_ui`](../crates/settings_ui) · [`i18n`](../crates/i18n) · [`release_channel`](../crates/release_channel) | 配置存储、设置窗口、本地化资源与发布渠道标识 |
+
+每个文本标签持有独立的编辑器实例。工作区通过文档接口读取路径、标题和未保存状态，
+通过事件处理打开或关闭标签等请求，不直接操作文档的选区或撤销历史。
+纯文本文件复用编辑器的源码显示和输入，在不启动 Markdown 语法分析的情况下工作。
+内嵌媒体由编辑器调度；独立图片标签由工作区持有。两者使用同一个受限的图片加载器和查看器，
+区别只在展示位置：独立图片留在文档正文区域，从 Markdown 展开的图片覆盖整个工作区。
+
+GPUI 输入接入及语法分层参考 [GPUI 输入示例](https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs)
+与 [Zed language](https://github.com/zed-industries/zed/tree/main/crates/language)。
+代码定位之外，可按[文档索引](index.md)查阅各功能的行为和实现边界。

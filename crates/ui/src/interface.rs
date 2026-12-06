@@ -1,0 +1,62 @@
+//! Shared UI units, following Zed's rem-based UI sizing. Never change platform
+//! scale_factor: display DPI and event coordinates remain owned by GPUI.
+use gpui::{App, Font, Pixels, Rems, Window, px, rems};
+
+/// Shared baseline height for dock headers and the document tab strip.
+pub const PANEL_HEADER_HEIGHT: f32 = 35.;
+
+/// Convert a baseline (100%, 13px UI font) dimension into scalable UI units.
+pub fn u(value: f32) -> Rems {
+    rems(value / 16.)
+}
+
+pub fn scale(cx: &App) -> f32 {
+    settings::get(cx).interface.scale()
+}
+
+/// Canvas geometry and hit regions use pixels calculated from the same scale.
+pub fn scaled(value: f32, cx: &App) -> Pixels {
+    px(value * scale(cx))
+}
+
+pub fn font(cx: &App) -> Font {
+    gpui::font(settings::get(cx).interface.ui_font_family.clone())
+}
+
+pub fn configure(window: &mut Window, cx: &App) {
+    window.set_rem_size(scaled(16., cx));
+}
+
+pub fn card_layout(cx: &App) -> bool {
+    settings::get(cx).interface.card_layout
+}
+
+/// Shared outer spacing for all workspace panes, in baseline UI units.
+pub fn panel_padding(cx: &App) -> f32 {
+    if card_layout(cx) { 5. } else { 0. }
+}
+
+/// Card surroundings and window chrome share the original title-bar color.
+pub fn workspace_background(theme: &theme::Theme, cx: &App) -> u32 {
+    if card_layout(cx) {
+        theme.title_bar
+    } else {
+        theme.workspace_background
+    }
+}
+
+/// Workspace panes keep a border in both layouts. Cards add rounded corners
+/// and use outer spacing supplied by their parent.
+pub fn panel(theme: &theme::Theme, background: u32, cx: &App) -> gpui::Div {
+    use gpui::{Styled, prelude::*, rgb};
+    gpui::div()
+        .bg(rgb(background))
+        .overflow_hidden()
+        .border_1()
+        .border_color(if card_layout(cx) {
+            gpui::Hsla::from(rgb(theme.border)).opacity(0.55)
+        } else {
+            rgb(theme.border).into()
+        })
+        .when(card_layout(cx), |panel| panel.rounded(u(8.)))
+}

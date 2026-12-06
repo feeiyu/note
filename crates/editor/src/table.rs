@@ -1,0 +1,1224 @@
+use super::*;
+use language::{
+    Projection, TableAction, TableCell, TableInfo, escape_cell_input, table_cells, table_line,
+};
+
+pub(crate) const MIN_COLUMN_WIDTH: f32 = 80.;
+pub(super) const CELL_PADDING_X: f32 = 10.;
+// Keep ordinary headers on one line in narrow panes, but don't force
+// horizontal scrolling for the entire length of an unusually long header.
+const MAX_HEADER_MIN_WIDTH: f32 = 600. + 2. * CELL_PADDING_X;
+const MAX_WIDTH_SAMPLE_CELLS: usize = 512;
+
+#[derive(Hash, PartialEq, Eq)]
+struct CellKey {
+    text: String,
+    reveal: Option<usize>,
+    width: u32,
+    alignment: language::Alignment,
+    header: bool,
+}
+
+struct CellShape {
+    projection: Arc<Projection>,
+    layout: Arc<crate::layout::TextLayout>,
+    used: u64,
+}
+
+/// Column measurement and visible cells share content-addressed shapes and one
+/// style/definition invalidation rule. Shapes never contain absolute positions.
+#[derive(Default)]
+pub(crate) struct WidthCache {
+    revision: u64,
+    entries: std::collections::VecDeque<(Range<usize>, Vec<f32>, Vec<f32>)>,
+    cells: std::collections::HashMap<CellKey, CellShape>,
+    frame: u64,
+    bytes: usize,
+    typography: Option<settings::Typography>,
+    theme: Option<theme::Theme>,
+    definitions: Option<Arc<language::Definitions>>,
+}
+
+impl WidthCache {
+    pub(crate) fn begin_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+        if self.cells.len() == 2048 || self.bytes >= 1024 * 1024 {
+            self.cells
+                .retain(|_, value| value.used.wrapping_add(1) >= self.frame);
+            self.bytes = self.cells.keys().map(|key| key.text.len()).sum();
+        }
+    }
+}
+
+fn same_definitions(a: &Arc<language::Definitions>, b: &Arc<language::Definitions>) -> bool {
+    Arc::ptr_eq(a, b) || (a.is_empty() && b.is_empty())
+}
+
+fn project_cell_source(
+    text: &str,
+    reveal: Option<usize>,
+    definitions: &language::Definitions,
+) -> Projection {
+    let projection = Projection::inline_with_definitions(text, definitions);
+    if let Some(cursor) = reveal {
+        projection.reveal_inline(text, cursor)
+    } else {
+        projection
+    }
+}
+
+/// Shrink to the document width without stretching beyond content size.
+/// Preserve the header minimum and a usable column width. Only tables whose
+/// minimum widths exceed the viewport need horizontal scrolling.
+fn fit_columns(natural: &[f32], minimums: &[f32], available: f32) -> Vec<f32> {
+    let preferred: f32 = natural.iter().sum();
+    if preferred <= available {
+        return natural.to_vec();
+    }
+    let minimum: f32 = minimums.iter().sum();
+    if available <= minimum {
+        return minimums.to_vec();
+    }
+    let fraction = (available - minimum) / (preferred - minimum);
+    natural
+        .iter()
+        .zip(minimums)
+        .map(|(width, minimum)| minimum + (width - minimum) * fraction)
+        .collect()
+}
+
+impl Editor {
+    pub(crate) fn markdown_definitions(&self) -> Arc<language::Definitions> {
+        self.analysis
+            .as_ref()
+            .filter(|analysis| analysis.display_revision == self.buffer.snapshot().revision)
+            .and_then(|analysis| analysis.rows.first())
+            .map(|rich| rich.block.definitions.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn table_column_widths(
+        &mut self,
+        table: &TableInfo,
+        available: Pixels,
+        window: &mut Window,
+        theme: &theme::Theme,
+    ) -> Vec<Pixels> {
+        let snapshot = self.buffer.snapshot();
+        self.prepare_table_cache(theme);
+        if self.table_widths.revision != snapshot.revision {
+            self.table_widths.entries.clear();
+            self.table_widths.revision = snapshot.revision;
+        }
+        if let Some((_, widths, minimums)) = self
+            .table_widths
+            .entries
+            .iter()
+            .find(|(lines, _, _)| *lines == table.lines)
+        {
+            return fit_columns(widths, minimums, f32::from(available))
+                .into_iter()
+                .map(px)
+                .collect();
+        }
+        let mut widths = vec![MIN_COLUMN_WIDTH; table.alignments.len()];
+        let mut minimums = widths.clone();
+        // Stable, bounded sampling across the whole table (including both ends)
+        // prevents scrolling from changing widths or scanning huge documents.
+        let rows = table.lines.len();
+        let samples = rows
+            .min(128)
+            .min((MAX_WIDTH_SAMPLE_CELLS / table.alignments.len().max(1)).max(2));
+        for sample in 0..samples {
+            let row = table.lines.start
+                + sample * rows.saturating_sub(1) / samples.saturating_sub(1).max(1);
+            let Some(cells) = table.cells(&snapshot, row) else {
+                continue;
+            };
+            for cell in cells {
+                let (_, layout) = self.cached_cell_shape(
+                    CellKey {
+                        text: snapshot.rope.byte_slice(cell.bytes).to_string(),
+                        reveal: None,
+                        width: f32::MAX.to_bits(),
+                        alignment: language::Alignment::Left,
+                        header: row == table.lines.start,
+                    },
+                    None,
+                    window,
+                    theme,
+                );
+                let measured = f32::from(layout.unwrapped_width()).ceil() + 2. * CELL_PADDING_X;
+                widths[cell.column] = widths[cell.column].max(measured);
+                if row == table.lines.start {
+                    minimums[cell.column] = widths[cell.column].min(MAX_HEADER_MIN_WIDTH);
+                }
+            }
+        }
+        if self.table_widths.entries.len() == 16 {
+            self.table_widths.entries.pop_front();
+        }
+        self.table_widths.entries.push_back((
+            table.lines.clone(),
+            widths.clone(),
+            minimums.clone(),
+        ));
+        fit_columns(&widths, &minimums, f32::from(available))
+            .into_iter()
+            .map(px)
+            .collect()
+    }
+
+    /// Arrow keys never create rows or materialize GFM's missing cells.
+    /// Horizontal movement follows reading order; vertical movement keeps the column.
+    pub(crate) fn table_arrow_cell(
+        &self,
+        table: &TableInfo,
+        cell: &TableCell,
+        forward: bool,
+        vertical: bool,
+    ) -> Option<TableCell> {
+        let snapshot = self.buffer.snapshot();
+        let cells = table.cells(&snapshot, cell.row)?;
+        if !vertical {
+            if forward && cell.column + 1 < cells.len() {
+                return cells.get(cell.column + 1).cloned();
+            }
+            if !forward && cell.column > 0 {
+                return cells.get(cell.column - 1).cloned();
+            }
+        }
+        let mut row = if forward {
+            cell.row.checked_add(1)?
+        } else {
+            cell.row.checked_sub(1)?
+        };
+        if row == table.delimiter_row() {
+            row = if forward { row + 1 } else { row - 1 };
+        }
+        let cells = table.cells(&snapshot, row)?;
+        if vertical {
+            cells.get(cell.column).or_else(|| cells.last()).cloned()
+        } else if forward {
+            cells.first().cloned()
+        } else {
+            cells.last().cloned()
+        }
+    }
+
+    /// Leaving a table is navigation, not an edit. Use the adjacent visible
+    /// line (including an existing trailing empty line), and stop only at EOF/BOF.
+    pub(crate) fn table_exit_position(
+        &self,
+        table: &TableInfo,
+        forward: bool,
+        vertical: bool,
+    ) -> usize {
+        let edge = if forward {
+            table.lines.end - 1
+        } else {
+            table.lines.start
+        };
+        let Some(row) = self.adjacent_rendered_row(edge, forward) else {
+            return self.cursor;
+        };
+        if vertical {
+            let rope = self.buffer.rope();
+            let byte = rope.char_to_byte(self.cursor);
+            let current = self.painted.iter().find(|p| p.contains(byte));
+            let target = if forward {
+                self.painted.iter().find(|p| p.row == row)
+            } else {
+                self.painted.iter().rev().find(|p| p.row == row)
+            };
+            if let (Some(current), Some(target)) = (current, target)
+                && target.diagram.is_none()
+            {
+                let y = target.origin.y
+                    + if forward {
+                        px(0.)
+                    } else {
+                        target.layout.height() - px(target.layout.line_height())
+                    };
+                return rope.byte_to_char(target.index_at(point(current.position(byte).x, y)));
+            }
+        }
+        self.visual_edge(row, !forward)
+    }
+
+    pub(super) fn table_vertical_from(&self, position: usize, down: bool) -> Option<usize> {
+        let (table, cell) = self.cell_at(position)?;
+        let rope = self.buffer.rope();
+        let byte = rope.char_to_byte(position);
+        let painted = self.painted.iter().find(|p| {
+            p.row == cell.row
+                && p.table.as_ref().is_some_and(|(_, c)| *c == cell.column)
+                && p.contains(byte)
+        });
+        if let Some(item) = painted {
+            let target = item.position(byte)
+                + point(
+                    px(0.),
+                    px(if down {
+                        item.layout.line_height()
+                    } else {
+                        -item.layout.line_height()
+                    }),
+                );
+            // The text layout, not the row's padded (possibly taller) rectangle,
+            // determines whether another visual line exists in this cell.
+            if target.y >= item.origin.y && target.y < item.origin.y + item.layout.height() {
+                return Some(rope.byte_to_char(item.index_at(target)));
+            }
+        }
+        let next = self.table_arrow_cell(&table, &cell, down, true);
+        let Some(next) = next else {
+            return Some(self.table_exit_position(&table, down, true));
+        };
+        if let (Some(item), Some(target)) = (
+            painted,
+            self.painted.iter().find(|p| {
+                p.row == next.row && p.table.as_ref().is_some_and(|(_, c)| *c == next.column)
+            }),
+        ) {
+            let y = if down {
+                target.origin.y
+            } else {
+                target.origin.y + target.layout.height() - px(target.layout.line_height())
+            };
+            return Some(rope.byte_to_char(target.index_at(point(item.position(byte).x, y))));
+        }
+        // Offscreen targets have no layout: retain a visible character offset,
+        // never a raw source column (which may land in a delimiter or another cell).
+        let (base, _, projection) = self.project_cell(&cell);
+        let display = projection.source_to_display(byte.saturating_sub(base));
+        let column = projection.rich.text[..display].chars().count();
+        let projection = Projection::inline(&rope.byte_slice(next.bytes.clone()).to_string());
+        let display = projection
+            .rich
+            .text
+            .char_indices()
+            .nth(column)
+            .map(|(byte, _)| byte)
+            .unwrap_or(projection.rich.text.len());
+        Some(rope.byte_to_char(next.bytes.start + projection.display_to_source(display)))
+    }
+
+    pub(super) fn display_table_at(
+        &self,
+        snapshot: &text::Snapshot,
+        row: usize,
+    ) -> Option<&TableInfo> {
+        let rich = self.display_markdown_row(snapshot, row)?;
+        if rich.code {
+            return None;
+        }
+        rich.block.table.as_ref().filter(|table| {
+            table.lines.contains(&row)
+                && !self.formula_edit_overlaps(&table.lines)
+                && table.is_complete(snapshot)
+        })
+    }
+
+    pub(crate) fn table_at(&self, row: usize) -> Option<TableInfo> {
+        let snapshot = self.buffer.snapshot();
+        if self.source_mode || self.display_math_at(&snapshot, row).is_some() {
+            return None;
+        }
+        if let Some(table) = self.display_table_at(&snapshot, row) {
+            return Some(table.clone());
+        }
+        if self
+            .display_markdown_row(&snapshot, row)
+            .is_some_and(|rich| rich.code)
+            || !language::line_window(&snapshot, row, 0).contains('|')
+        {
+            return None;
+        }
+        self.edit_block_context(&snapshot, row)
+            .table
+            .filter(|table| {
+                !self.formula_edit_overlaps(&table.lines) && table.is_complete(&snapshot)
+            })
+    }
+
+    pub(crate) fn cell_at(&self, position: usize) -> Option<(TableInfo, TableCell)> {
+        let rope = self.buffer.rope();
+        let byte = rope.char_to_byte(position);
+        let table = self.table_at(rope.char_to_line(position))?;
+        let cell = table.cell_at(&self.buffer.snapshot(), byte)?;
+        Some((table, cell))
+    }
+
+    pub(crate) fn project_cell(&self, cell: &TableCell) -> (usize, usize, Projection) {
+        self.project_cell_at(cell, self.cursor)
+    }
+
+    pub(super) fn project_cell_at(
+        &self,
+        cell: &TableCell,
+        caret: usize,
+    ) -> (usize, usize, Projection) {
+        let (range, text, reveal) = self.cell_source(cell, caret);
+        let projection = project_cell_source(&text, reveal, &self.markdown_definitions());
+        (range.start, range.end, projection)
+    }
+
+    fn cell_source(&self, cell: &TableCell, caret: usize) -> (Range<usize>, String, Option<usize>) {
+        let rope = self.buffer.rope();
+        let mut range = cell.bytes.clone();
+        for position in [caret, self.anchor] {
+            let byte = rope.char_to_byte(position);
+            if byte >= cell.slot.start && byte <= cell.slot.end {
+                range.start = range.start.min(byte);
+                range.end = range.end.max(byte);
+            }
+        }
+        let text = rope.byte_slice(range.clone()).to_string();
+        let cursor = rope.char_to_byte(caret);
+        let reveal = (!self.source_mode
+            && !self.embedded_read_only()
+            && self.vim.mode() != Some(vim::Mode::Normal)
+            && range.start <= cursor
+            && cursor <= range.end)
+            .then(|| cursor - range.start);
+        (range, text, reveal)
+    }
+
+    pub(crate) fn layout_table_cell(
+        &mut self,
+        cell: Option<&TableCell>,
+        (row, column): (usize, usize),
+        table: &TableInfo,
+        width: Pixels,
+        window: &mut Window,
+        theme: &theme::Theme,
+    ) -> (
+        Range<usize>,
+        Arc<Projection>,
+        Arc<crate::layout::TextLayout>,
+    ) {
+        let (range, text, reveal) = cell.map_or_else(
+            || {
+                let end = self.buffer.rope().char_to_byte(self.line_end(row));
+                (end..end, String::new(), None)
+            },
+            |cell| self.cell_source(cell, self.cursor),
+        );
+        let cursor = self.buffer.rope().char_to_byte(self.cursor);
+        let pending = (range.start <= cursor && cursor <= range.end)
+            .then(|| self.vim_pending_input(window))
+            .flatten();
+        let (projection, layout) = self.cached_cell_shape(
+            CellKey {
+                text,
+                reveal,
+                width: f32::from(width).to_bits(),
+                alignment: table.alignments[column],
+                header: row == table.lines.start,
+            },
+            pending.as_deref().map(|text| (cursor - range.start, text)),
+            window,
+            theme,
+        );
+        (range, projection, layout)
+    }
+
+    fn prepare_table_cache(&mut self, theme: &theme::Theme) -> Arc<language::Definitions> {
+        let definitions = self.markdown_definitions();
+        let cache = &mut self.table_widths;
+        if cache.typography.as_ref() != Some(&self.typography)
+            || cache.theme.as_ref() != Some(theme)
+            || cache
+                .definitions
+                .as_ref()
+                .is_none_or(|old| !same_definitions(old, &definitions))
+        {
+            cache.entries.clear();
+            cache.cells.clear();
+            cache.bytes = 0;
+            cache.typography = Some(self.typography.clone());
+            cache.theme = Some(*theme);
+            cache.definitions = Some(definitions.clone());
+        }
+        definitions
+    }
+
+    fn cached_cell_shape(
+        &mut self,
+        key: CellKey,
+        pending: Option<(usize, &str)>,
+        window: &mut Window,
+        theme: &theme::Theme,
+    ) -> (Arc<Projection>, Arc<crate::layout::TextLayout>) {
+        let definitions = self.prepare_table_cache(theme);
+        let cache = &mut self.table_widths;
+        if pending.is_none()
+            && let Some(shape) = cache.cells.get_mut(&key)
+        {
+            shape.used = cache.frame;
+            return (shape.projection.clone(), shape.layout.clone());
+        }
+        let projection = Arc::new(project_cell_source(&key.text, key.reveal, &definitions));
+        let mut typography = self.typography.clone();
+        typography.document.line_height = typography
+            .document
+            .table_line_height
+            .unwrap_or(typography.document.line_height);
+        let layout = Arc::new(crate::layout::TextLayout::with_pending_input(
+            &projection.rich,
+            0,
+            false,
+            key.header,
+            px(f32::from_bits(key.width)),
+            key.alignment,
+            window,
+            theme,
+            &typography,
+            pending.map(|(byte, text)| (projection.source_to_display(byte), text)),
+        ));
+        // Pending glyphs must never enter the shared cache or width sampling.
+        if pending.is_none()
+            && cache.cells.len() < 2048
+            && cache.bytes + key.text.len() <= 2 * 1024 * 1024
+        {
+            cache.bytes += key.text.len();
+            cache.cells.insert(
+                key,
+                CellShape {
+                    projection: projection.clone(),
+                    layout: layout.clone(),
+                    used: cache.frame,
+                },
+            );
+        }
+        (projection, layout)
+    }
+
+    pub(crate) fn select_cell(
+        &mut self,
+        table: &TableInfo,
+        row: usize,
+        column: usize,
+        select: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_multi_cursor();
+        let snapshot = self.buffer.snapshot();
+        let mut cells = table.cells(&snapshot, row).unwrap_or_default();
+        if column >= cells.len() {
+            // GFM pads short body rows; materialize a missing cell on editing.
+            let Some(source) = table_line(&snapshot, row) else {
+                return;
+            };
+            let mut values: Vec<_> = table_cells(&source)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| source[r].to_owned())
+                .collect();
+            values.resize(table.alignments.len(), String::new());
+            let text = format!("| {} |", values.join(" | "));
+            let start = snapshot.rope.line_to_char(row);
+            self.replace(start..self.line_end(row), &text, cx);
+            cells = table
+                .cells(&self.buffer.snapshot(), row)
+                .unwrap_or_default();
+        }
+        let Some(cell) = cells.get(column) else {
+            return;
+        };
+        self.cursor = self.buffer.rope().byte_to_char(if select {
+            cell.bytes.end
+        } else {
+            cell.bytes.start
+        });
+        self.anchor = self.buffer.rope().byte_to_char(cell.bytes.start);
+        self.adopt_host_selection();
+        self.marked = None;
+        self.reveal_cursor();
+        self.request_analysis(false);
+        cx.notify();
+    }
+
+    pub(crate) fn table_navigate(
+        &mut self,
+        backward: bool,
+        next_row: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((table, cell)) = self.cell_at(self.cursor) else {
+            return false;
+        };
+        let columns = table.alignments.len();
+        let (mut row, column) = if next_row {
+            (cell.row + 1, cell.column)
+        } else if backward && cell.column > 0 {
+            (cell.row, cell.column - 1)
+        } else if backward {
+            (cell.row.saturating_sub(1), columns - 1)
+        } else if cell.column + 1 < columns {
+            (cell.row, cell.column + 1)
+        } else {
+            (cell.row + 1, 0)
+        };
+        if row == table.delimiter_row() {
+            row = if backward { row - 1 } else { row + 1 };
+        }
+        if backward && cell.row == table.lines.start && cell.column == 0 {
+            let position = self
+                .buffer
+                .rope()
+                .line_to_char(table.lines.start)
+                .saturating_sub(1);
+            self.move_cursor(position, false, cx);
+        } else if row >= table.lines.end {
+            self.table_action(TableAction::InsertRow, cx);
+            if let Some(table) = self.table_at(self.buffer.rope().char_to_line(self.cursor)) {
+                self.select_cell(&table, row, column, true, cx);
+            }
+        } else {
+            self.select_cell(&table, row, column, true, cx);
+        }
+        true
+    }
+
+    pub(crate) fn table_action(&mut self, action: TableAction, cx: &mut Context<Self>) {
+        let Some((table, cell)) = self.cell_at(self.cursor) else {
+            return;
+        };
+        let snapshot = self.buffer.snapshot();
+        match table.edit(&snapshot, cell.row, cell.column, action) {
+            Ok(edit) => {
+                let start = snapshot.rope.byte_to_char(edit.bytes.start);
+                let end = snapshot.rope.byte_to_char(edit.bytes.end);
+                let mut caret = start + edit.text[..edit.caret].chars().count();
+                if matches!(action, TableAction::DeleteRow) && table.lines.len() > 3 {
+                    caret = snapshot
+                        .rope
+                        .line_to_char(cell.row.min(table.lines.end - 2));
+                }
+                if matches!(action, TableAction::Align(_)) {
+                    caret = if self.cursor >= end {
+                        self.cursor - (end - start) + edit.text.chars().count()
+                    } else {
+                        self.cursor
+                    };
+                }
+                self.replace_at(start..end, &edit.text, caret, cx);
+                if matches!(action, TableAction::Align(_)) {
+                    self.select_cell(&table, cell.row, cell.column, false, cx);
+                } else if matches!(action, TableAction::DeleteRow) {
+                    let row = cell.row.min(if table.lines.len() > 3 {
+                        table.lines.end - 2
+                    } else {
+                        cell.row
+                    });
+                    self.select_cell(&table, row, cell.column, false, cx);
+                } else {
+                    self.cursor = self.rendered_caret(self.cursor);
+                    self.anchor = self.cursor;
+                    self.reveal_cursor();
+                }
+            }
+            Err(message) => {
+                self.status = message.into();
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn insert_table(&mut self, cx: &mut Context<Self>) {
+        let row = self.buffer.rope().char_to_line(self.cursor);
+        let start = self.line_end(row);
+        let prefix = if start > self.buffer.rope().line_to_char(row) {
+            "\n\n"
+        } else {
+            ""
+        };
+        let text = format!("{prefix}|  |  |\n| --- | --- |\n|  |  |\n");
+        self.replace_at(start..start, &text, start + prefix.len() + 2, cx);
+        self.reveal_cursor();
+        if !self.source_mode
+            && let Some(table) = self.table_at(self.buffer.rope().char_to_line(self.cursor))
+        {
+            self.select_cell(&table, table.lines.start, 0, true, cx);
+        }
+    }
+
+    pub(crate) fn replace_cell_text(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((range, text)) = self.plan_cell_text(range, text) else {
+            return false;
+        };
+        self.replace(range, &text, cx);
+        true
+    }
+
+    pub(super) fn plan_cell_text(
+        &self,
+        range: Range<usize>,
+        text: &str,
+    ) -> Option<(Range<usize>, String)> {
+        let (_, cell) = self.cell_at(range.start)?;
+        let rope = self.buffer.rope();
+        let bytes = rope.char_to_byte(range.start)..rope.char_to_byte(range.end);
+        if bytes.start < cell.slot.start || bytes.end > cell.slot.end {
+            return None;
+        }
+        let (base, _, projection) = self.project_cell(&cell);
+        let source = rope.byte_slice(base..cell.slot.end).to_string();
+        let local = bytes.start.saturating_sub(base)..bytes.end.saturating_sub(base);
+        let encoded = escape_cell_input(text);
+        let (local, encoded) = projection.edit(&source, local, &encoded);
+        let range = rope.byte_to_char(base + local.start)..rope.byte_to_char(base + local.end);
+        Some((range, encoded))
+    }
+
+    pub(crate) fn table_break(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cell_at(self.cursor).is_none() {
+            return false;
+        }
+        self.replace_cell_text(self.selection(), "\n", cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Editor;
+    use gpui::{AppContext, IntoElement, TestAppContext, point, px, size};
+
+    const TABLE: &str = "| **中**文 | b |\n| --- | ---: |\n| x<br>y<br>z |  |\n| last | end |";
+
+    #[gpui::test]
+    fn cell_cache_tracks_content_reveal_geometry_and_style(cx: &mut TestAppContext) {
+        use language::TableInfo;
+        use std::sync::Arc;
+        cx.update(theme::init);
+        let source = "| a | b |\n|---|---|\n| **bold** | x |\n| **bold** | x |\n";
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
+        visual.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                let mut theme = theme::theme(cx);
+                let table = TableInfo::from_lines(&e.buffer.snapshot(), 0..4).unwrap();
+                let first = table.cells(&e.buffer.snapshot(), 2).unwrap()[0].clone();
+                let second = table.cells(&e.buffer.snapshot(), 3).unwrap()[0].clone();
+                let shape = |e: &mut Editor,
+                             cell: &language::TableCell,
+                             width,
+                             theme: &theme::Theme,
+                             window: &mut gpui::Window| {
+                    e.layout_table_cell(
+                        Some(cell),
+                        (cell.row, cell.column),
+                        &table,
+                        width,
+                        window,
+                        theme,
+                    )
+                };
+                let (a_range, a_projection, a) = shape(e, &first, px(200.), &theme, window);
+                e.table_widths.begin_frame();
+                let (b_range, _, b) = shape(e, &second, px(200.), &theme, window);
+                assert_ne!(a_range, b_range);
+                assert!(Arc::ptr_eq(&a, &b));
+                assert_eq!(a_projection.rich.text, "bold");
+                let cached = e.table_widths.cells.len();
+                let (_, pending) = e.cached_cell_shape(
+                    super::CellKey {
+                        text: e.buffer.rope().byte_slice(a_range.clone()).to_string(),
+                        reveal: None,
+                        width: 200f32.to_bits(),
+                        alignment: table.alignments[0],
+                        header: false,
+                    },
+                    Some((2, "j")),
+                    window,
+                    &theme,
+                );
+                assert_eq!(pending.pending_input_text().as_deref(), Some("j"));
+                assert_eq!(e.table_widths.cells.len(), cached);
+                assert!(a.pending_input_text().is_none());
+                let (_, _, unchanged) = shape(e, &first, px(200.), &theme, window);
+                assert!(Arc::ptr_eq(&a, &unchanged));
+                e.table_column_widths(&table, px(800.), window, &theme);
+                let cached = e.table_widths.cells.len();
+                shape(e, &first, px(f32::MAX), &theme, window);
+                assert_eq!(
+                    e.table_widths.cells.len(),
+                    cached,
+                    "the unwrapped sample is already in the cell cache"
+                );
+                e.cursor = e.buffer.rope().byte_to_char(first.bytes.start + 3);
+                let (_, revealed, caret) = shape(e, &first, px(200.), &theme, window);
+                assert!(revealed.rich.text.contains("**"));
+                assert!(!Arc::ptr_eq(&a, &caret));
+                e.cursor = 0;
+                let (_, _, narrow) = shape(e, &first, px(30.), &theme, window);
+                assert!(!Arc::ptr_eq(&a, &narrow));
+                e.typography.buffer_font_size = 24;
+                let (_, _, font) = shape(e, &first, px(200.), &theme, window);
+                assert!(!Arc::ptr_eq(&a, &font));
+                theme.editor_text ^= 0x00ff00;
+                let (_, _, color) = shape(e, &first, px(200.), &theme, window);
+                assert!(!Arc::ptr_eq(&font, &color));
+                let start = e.buffer.rope().byte_to_char(first.bytes.start);
+                let end = e.buffer.rope().byte_to_char(first.bytes.end);
+                e.buffer.replace(start..end, "changed");
+                let changed = table.cells(&e.buffer.snapshot(), 2).unwrap()[0].clone();
+                let (_, projection, edited) = shape(e, &changed, px(200.), &theme, window);
+                assert_eq!(projection.rich.text, "changed");
+                assert!(!Arc::ptr_eq(&color, &edited));
+                e.table_widths.begin_frame();
+                e.table_widths.begin_frame();
+                // Idle paints must not evict samples: cached column widths
+                // need no measurement until the next edit.
+                let (_, _, idle) = shape(e, &changed, px(200.), &theme, window);
+                assert!(Arc::ptr_eq(&edited, &idle));
+                e.table_widths.begin_frame();
+                e.table_widths.begin_frame();
+                e.table_widths.bytes = 1024 * 1024;
+                e.table_widths.begin_frame();
+                assert!(e.table_widths.cells.is_empty());
+                assert_eq!(e.table_widths.bytes, 0);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn numeric_table_header_stays_on_one_line(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let source = "| 阶段 | node0 | node1 | node0 − node1 |\n| --- | ---: | ---: | ---: |\n| 前期前缀构建的 `store_kvc` | **720** | **480** | **+240** |\n| 后续命中加载请求的补充写入 | **192** | **208** | **-16** |\n| **合计** | **912** | **688** | **+224** |";
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
+        for width in [1000., 650., 450.] {
+            visual.draw(point(px(0.), px(0.)), size(px(width), px(800.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+            editor.update(visual, |editor, _| {
+                let headers: Vec<_> = editor
+                    .painted
+                    .iter()
+                    .filter(|p| p.row == 0 && p.table.is_some())
+                    .collect();
+                assert_eq!(headers.len(), 4);
+                assert!(
+                    headers[3].bounds.size.width - px(20.) >= headers[3].layout.unwrapped_width(),
+                    "viewport {width}"
+                );
+                assert_eq!(
+                    headers[3].layout.height(),
+                    headers[1].layout.height(),
+                    "viewport {width}"
+                );
+            });
+        }
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[test]
+    fn adaptive_widths_fit_and_preserve_minimums() {
+        assert_eq!(
+            super::fit_columns(&[80., 240., 80.], &[80.; 3], 600.),
+            vec![80., 240., 80.]
+        );
+        assert_eq!(
+            super::fit_columns(&[80., 240., 80.], &[80.; 3], 200.),
+            vec![80.; 3]
+        );
+        assert_eq!(super::fit_columns(&[80.; 3], &[80.; 3], 600.), vec![80.; 3]);
+        assert!(super::fit_columns(&[], &[], 600.).is_empty());
+        let widths = super::fit_columns(&[120., 500., 200.], &[80.; 3], 700.);
+        assert!(widths[1] > widths[2] && widths[2] > widths[0]);
+        assert!((widths.iter().sum::<f32>() - 700.).abs() < 0.001);
+        let minimums = [80., 80., 80., 150.];
+        let widths = super::fit_columns(&[300., 80., 80., 150.], &minimums, 450.);
+        assert_eq!(widths[3], 150.);
+        assert_eq!(widths.iter().sum::<f32>(), 450.);
+        assert_eq!(
+            super::fit_columns(&[300., 80., 80., 150.], &minimums, 320.),
+            minimums
+        );
+    }
+
+    #[gpui::test]
+    fn short_tables_do_not_stretch_when_the_window_grows(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            Editor::with_contents(None, "| a | b |\n| --- | --- |\n| x | y |", cx)
+        });
+        for width in [650., 1000., 1400.] {
+            visual.draw(point(px(0.), px(0.)), size(px(width), px(800.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+            editor.update(visual, |editor, _| {
+                for row in [0, 2] {
+                    let cells: Vec<_> = editor
+                        .painted
+                        .iter()
+                        .filter(|p| p.row == row && p.table.is_some())
+                        .collect();
+                    assert_eq!(cells.len(), 2);
+                    assert_eq!(cells[1].bounds.right() - cells[0].bounds.left(), px(160.));
+                    let bounds = editor.bounds.unwrap();
+                    assert_eq!(
+                        cells[0].bounds.left(),
+                        bounds.left() + editor.content_inset(bounds.size.width)
+                    );
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn adaptive_columns_share_geometry_and_hit_testing(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let text = "| ID | Description | Status |\n| --- | --- | --- |\n| 1 | A much longer description with 中文 and **bold** text | OK |\n| 2 | short | OK |\n";
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, text, cx));
+        for width in [1000., 650.] {
+            visual.draw(point(px(0.), px(0.)), size(px(width), px(800.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+            editor.update(visual, |editor, _| {
+                let cells: Vec<_> = editor
+                    .painted
+                    .iter()
+                    .filter(|p| p.row == 2 && p.table.is_some())
+                    .collect();
+                assert_eq!(cells.len(), 3);
+                assert!(cells[1].bounds.size.width > cells[0].bounds.size.width * 2.);
+                assert_eq!(cells[0].bounds.right(), cells[1].bounds.left());
+                for cell in cells {
+                    let column = cell.table.as_ref().unwrap().1;
+                    let header = editor
+                        .painted
+                        .iter()
+                        .find(|p| p.row == 0 && p.table.as_ref().is_some_and(|(_, c)| *c == column))
+                        .unwrap();
+                    assert_eq!(cell.bounds.size.width, header.bounds.size.width);
+                    let position = editor
+                        .buffer
+                        .rope()
+                        .byte_to_char(cell.index_at(cell.origin));
+                    assert_eq!(location(editor, position), (2, column));
+                }
+                assert_eq!(editor.buffer.rope().to_string(), text);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn adaptive_measurements_refresh_after_edits_and_font_changes(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            Editor::with_contents(None, "| a | b |\n| --- | --- |\n| x | y |", cx)
+        });
+        visual.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let theme = theme::theme(cx);
+                let table = editor.table_at(0).unwrap();
+                let before = editor.table_column_widths(&table, px(600.), window, &theme);
+                assert_eq!(before, vec![px(80.); 2]);
+                let cell = table.cells(&editor.buffer.snapshot(), 2).unwrap()[1].clone();
+                let start = editor.buffer.rope().byte_to_char(cell.bytes.start);
+                let end = editor.buffer.rope().byte_to_char(cell.bytes.end);
+                editor.replace(start..end, "a significantly longer description", cx);
+                let after = editor.table_column_widths(&table, px(600.), window, &theme);
+                assert!(after[1] > after[0]);
+                let measured = editor.table_widths.entries[0].1[1];
+                editor.typography.buffer_font_size = 24;
+                editor.table_column_widths(&table, px(600.), window, &theme);
+                assert!(editor.table_widths.entries[0].1[1] > measured);
+                assert_eq!(editor.table_widths.entries.len(), 1);
+            });
+        });
+    }
+
+    fn place(editor: &mut Editor, row: usize, column: usize, end: bool) {
+        let table = editor.table_at(row).unwrap();
+        let cell = table.cells(&editor.buffer.snapshot(), row).unwrap()[column].clone();
+        editor.cursor = editor.buffer.rope().byte_to_char(cell.bytes.start);
+        editor.anchor = editor.cursor;
+        let (_, _, projection) = editor.project_cell(&cell);
+        let byte = cell.bytes.start
+            + projection.display_to_source(if end { projection.rich.text.len() } else { 0 });
+        editor.cursor = editor.buffer.rope().byte_to_char(byte);
+        editor.anchor = editor.cursor;
+    }
+
+    fn location(editor: &Editor, position: usize) -> (usize, usize) {
+        let (_, cell) = editor.cell_at(position).unwrap();
+        (cell.row, cell.column)
+    }
+
+    #[gpui::test]
+    fn arrow_events_leave_table_and_vertical_arrows_can_return(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let text = format!("before\n\n{TABLE}\n\nafter\n");
+        let (editor, cx) = cx.add_window_view(|_, cx| Editor::with_contents(None, &text, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus.clone(), cx));
+        for (key, row, column, end, expected_row) in [
+            ("left", 2, 0, false, 0),
+            ("up", 2, 0, false, 0),
+            ("up", 2, 1, false, 0),
+            ("right", 5, 1, true, 7),
+            ("down", 5, 0, true, 7),
+            ("down", 5, 1, true, 7),
+        ] {
+            editor.update(cx, |editor, _| place(editor, row, column, end));
+            cx.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+            cx.simulate_keystrokes(key);
+            editor.update(cx, |editor, _| {
+                assert_eq!(
+                    editor.buffer.rope().char_to_line(editor.cursor),
+                    expected_row,
+                    "{key}"
+                );
+                assert!(editor.cell_at(editor.cursor).is_none(), "{key}");
+                assert_eq!(editor.cursor, editor.anchor);
+                assert_eq!(editor.buffer.rope().to_string(), text);
+            });
+            if matches!(key, "up" | "down") {
+                cx.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+                    editor.clone().into_any_element()
+                });
+                cx.simulate_keystrokes(if key == "up" { "down" } else { "up" });
+                editor.update(cx, |editor, _| {
+                    assert_eq!(location(editor, editor.cursor).0, row);
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn arrows_leave_table_for_adjacent_code_body(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let source = concat!(
+            "```\nhi\n```\n\n",
+            "|  id | name |\n| --- | --- |\n| 100 | liu |\n\n",
+            "```\nfirst\nlast\n```",
+        );
+        let (editor, visual) = cx.add_window_view(|window, cx| {
+            let editor = Editor::with_contents(None, source, cx);
+            window.focus(&editor.focus, cx);
+            editor
+        });
+        for (key, row, column, end, expected_row) in [
+            ("up", 4, 0, false, 1),
+            ("up", 4, 1, false, 1),
+            ("left", 4, 0, false, 1),
+            ("down", 6, 0, true, 9),
+            ("down", 6, 1, true, 9),
+            ("right", 6, 1, true, 9),
+        ] {
+            editor.update(visual, |editor, _| place(editor, row, column, end));
+            visual.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+            visual.simulate_keystrokes(key);
+            editor.read_with(visual, |editor, _| {
+                assert_eq!(
+                    editor.buffer.rope().char_to_line(editor.cursor),
+                    expected_row,
+                    "{key} from row {row}, column {column} should reach the code body"
+                );
+                assert_eq!(editor.cursor, editor.anchor);
+                assert_eq!(editor.buffer.rope().to_string(), source);
+            });
+        }
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn exits_reach_text_or_existing_eof_line_without_editing(cx: &mut TestAppContext) {
+        for eol in ["\n", "\r\n"] {
+            for (prefix, suffix) in [("before\n", "\nafter"), ("", "\n"), ("", "")] {
+                let text = format!("{prefix}{TABLE}{suffix}").replace('\n', eol);
+                let first = usize::from(!prefix.is_empty());
+                let last = first + 3;
+                let editor = cx.new(|cx| Editor::with_contents(None, &text, cx));
+                editor.update(cx, |editor, _| {
+                    // No painted layout: navigation must work offscreen as well.
+                    for vertical in [false, true] {
+                        for forward in [false, true] {
+                            let row = if forward { last } else { first };
+                            place(editor, row, usize::from(forward), forward);
+                            let expected = if forward && !suffix.is_empty() {
+                                editor.buffer.rope().line_to_char(last + 1)
+                            } else if !forward && !prefix.is_empty() {
+                                editor.line_end(0)
+                            } else {
+                                editor.cursor
+                            };
+                            let actual = if vertical {
+                                editor.vertical_position(forward)
+                            } else {
+                                editor.visual_step(forward)
+                            };
+                            assert_eq!(
+                                actual, expected,
+                                "{eol:?} {prefix:?} {suffix:?} {vertical} {forward}"
+                            );
+                        }
+                    }
+                    assert_eq!(editor.buffer.rope().to_string(), text);
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn four_arrow_key_events_cross_cells(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (editor, cx) = cx.add_window_view(|_, cx| Editor::with_contents(None, TABLE, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus.clone(), cx));
+        let mut actual = Vec::new();
+        for (key, row, column, end) in [
+            ("left", 0, 1, false),
+            ("right", 0, 0, true),
+            ("up", 2, 1, false),
+            ("down", 0, 1, true),
+        ] {
+            editor.update(cx, |editor, _| place(editor, row, column, end));
+            cx.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+            if key == "up" {
+                // A scrolled viewport may contain the first body row but not
+                // its header. The fallback must still skip the separator.
+                editor.update(cx, |editor, _| editor.painted.retain(|p| p.row != 0));
+            }
+            cx.simulate_keystrokes(key);
+            actual.push(cx.update(|_, cx| {
+                let editor = editor.read(cx);
+                assert_eq!(editor.cursor, editor.anchor);
+                location(editor, editor.cursor)
+            }));
+        }
+        assert_eq!(actual, [(0, 0), (0, 1), (0, 1), (2, 1)]);
+    }
+
+    #[gpui::test]
+    fn soft_wrap_stays_in_cell_and_short_rows_do_not_mutate(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let text = format!(
+            "| a | b |\n| --- | --- |\n| {} | c |\n| short |\n",
+            "word ".repeat(80)
+        );
+        let (editor, cx) = cx.add_window_view(|_, cx| Editor::with_contents(None, &text, cx));
+        cx.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+            editor.clone().into_any_element()
+        });
+        editor.update(cx, |editor, _| {
+            place(editor, 2, 0, false);
+            let start = editor.cursor;
+            editor.cursor = editor.vertical_position(true);
+            assert!(editor.cursor > start);
+            assert_eq!(location(editor, editor.cursor), (2, 0));
+            assert_eq!(editor.vertical_position(false), start);
+            // The short neighbor must leave the tall row immediately, not get
+            // trapped by whitespace added to match the wrapped cell's height.
+            place(editor, 2, 1, false);
+            assert_eq!(location(editor, editor.vertical_position(true)), (3, 0));
+            place(editor, 3, 0, true);
+            assert_eq!(editor.visual_step(true), editor.buffer.rope().len_chars());
+            place(editor, 2, 1, true);
+            assert_eq!(location(editor, editor.visual_step(true)), (3, 0));
+            assert_eq!(editor.buffer.rope().to_string(), text);
+        });
+    }
+
+    #[gpui::test]
+    fn horizontal_arrows_cross_cells_and_preserve_edges(cx: &mut TestAppContext) {
+        let editor = cx.new(|cx| Editor::with_contents(None, TABLE, cx));
+        editor.update(cx, |editor, cx| {
+            // Normal mode navigates rendered text rather than inline markers.
+            editor.vim.set_mode(Some(crate::vim::Mode::Normal));
+            // Each edge in reading order, including the empty cell and hidden separator.
+            let cells = [(0, 0), (0, 1), (2, 0), (2, 1), (3, 0), (3, 1)];
+            for pair in cells.windows(2) {
+                place(editor, pair[0].0, pair[0].1, true);
+                assert_eq!(location(editor, editor.visual_step(true)), pair[1]);
+                place(editor, pair[1].0, pair[1].1, false);
+                assert_eq!(location(editor, editor.visual_step(false)), pair[0]);
+            }
+            for (row, column, forward) in [(0, 0, false), (3, 1, true)] {
+                place(editor, row, column, forward);
+                assert_eq!(editor.visual_step(forward), editor.cursor);
+            }
+            place(editor, 0, 0, false);
+            let start = editor.cursor;
+            editor.cursor = editor.visual_step(true);
+            assert_eq!(
+                editor.buffer.rope().slice(start..editor.cursor).to_string(),
+                "中"
+            );
+            assert_eq!(editor.visual_step(false), start);
+            // Deletion still stops at cell boundaries after arrow behavior changes.
+            for backward in [false, true] {
+                place(editor, 2, 1, !backward);
+                editor.visual_delete(backward, cx);
+            }
+            assert_eq!(editor.buffer.rope().to_string(), TABLE);
+            editor.source_mode = true;
+            assert_eq!(
+                editor.visual_step(true),
+                text::grapheme_boundary(editor.buffer.rope(), editor.cursor, true)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn vertical_arrows_use_text_height_and_same_column(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (editor, cx) = cx.add_window_view(|_, cx| Editor::with_contents(None, TABLE, cx));
+        cx.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+            editor.clone().into_any_element()
+        });
+        editor.update(cx, |editor, _| {
+            for column in 0..2 {
+                for pair in [(0, 2), (2, 3)] {
+                    place(editor, pair.0, column, true);
+                    assert_eq!(
+                        location(editor, editor.vertical_position(true)),
+                        (pair.1, column)
+                    );
+                    place(editor, pair.1, column, false);
+                    assert_eq!(
+                        location(editor, editor.vertical_position(false)),
+                        (pair.0, column)
+                    );
+                }
+                for (row, down) in [(0, false), (3, true)] {
+                    place(editor, row, column, down);
+                    assert_eq!(editor.vertical_position(down), editor.cursor);
+                }
+            }
+            place(editor, 2, 0, false);
+            let start = editor.cursor;
+            editor.cursor = editor.vertical_position(true);
+            assert_eq!(location(editor, editor.cursor), (2, 0));
+            assert!(editor.cursor > start);
+            assert_eq!(editor.vertical_position(false), start);
+            // Navigation also works when a target is not in the painted viewport.
+            editor.painted.clear();
+            for column in 0..2 {
+                place(editor, 0, column, false);
+                assert_eq!(
+                    location(editor, editor.vertical_position(true)),
+                    (2, column)
+                );
+                place(editor, 2, column, false);
+                assert_eq!(
+                    location(editor, editor.vertical_position(false)),
+                    (0, column)
+                );
+            }
+            assert_eq!(editor.buffer.rope().to_string(), TABLE);
+        });
+    }
+}

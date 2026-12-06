@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "threads": [
+    {
+      "id": "2fd82ef1-1c5c-5acd-b2b2-74fa5d39d568",
+      "status": "open",
+      "original_quote": "same stretch of shore twice",
+      "anchor": {
+        "start_byte": 66,
+        "end_byte": 93,
+        "revision": "sha256:bc52a01c23837fe6751ed8ac3f00a38852a4d3bd3e09f921687904872255c2f7",
+        "exact": "same stretch of shore twice",
+        "prefix": "Tide notebook\n\nOn the first spring tide in April, we walked the ",
+        "suffix": ". **Does the reed bed fill as quickly as the jetty?**\n\n## The tr"
+      },
+      "comments": [
+        {
+          "id": "2fad6f96-c0d8-588a-ac6e-a97a96b0fafd",
+          "author": "note",
+          "body": "Keep the tide window in the title of each survey so later walks are easy to compare.",
+          "created_at": "2026-04-06T09:10:00Z"
+        }
+      ]
+    },
+    {
+      "id": "1c1db8b4-fd76-5eb9-8eb5-ba9abd5697cd",
+      "status": "open",
+      "original_quote": "read the staff gauge",
+      "anchor": {
+        "start_byte": 184,
+        "end_byte": 204,
+        "revision": "sha256:bc52a01c23837fe6751ed8ac3f00a38852a4d3bd3e09f921687904872255c2f7",
+        "exact": "read the staff gauge",
+        "prefix": "as quickly as the jetty?**\n\n## The transect\n\nAt each station we ",
+        "suffix": " before stepping into the water.\n\n```mermaid\nflowchart LR\n    A["
+      },
+      "comments": [
+        {
+          "id": "db172108-23c5-5944-b066-8e2fe78eb048",
+          "author": "note",
+          "body": "Good call. Footsteps send ripples right across the scale at the creek station.",
+          "created_at": "2026-04-06T09:14:00Z"
+        }
+      ]
+    },
+    {
+      "id": "070de426-eba1-5711-a4a6-909c8b40d303",
+      "status": "open",
+      "original_quote": "the reeds gained",
+      "anchor": {
+        "start_byte": 560,
+        "end_byte": 576,
+        "revision": "sha256:bc52a01c23837fe6751ed8ac3f00a38852a4d3bd3e09f921687904872255c2f7",
+        "exact": "the reeds gained",
+        "prefix": " | 18 cm |\n\n## Reading the rise\n\nThe jetty rose **22 cm** while ",
+        "suffix": " only **6 cm**. At the jetty, the hourly rise was:\n\n$$\nr = \\frac"
+      },
+      "comments": [
+        {
+          "id": "5d0ad730-5190-5b94-9a6a-e03b6607bb65",
+          "author": "note",
+          "body": "Is the reed bed filling later, or more slowly? A third reading at 10:00 would tell us.",
+          "created_at": "2026-04-06T09:18:00Z"
+        }
+      ]
+    }
+  ]
+}

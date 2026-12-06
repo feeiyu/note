@@ -1,0 +1,32 @@
+//! Window-level composition of document tabs and native window controls.
+mod app_menu;
+mod command_palette;
+mod commands;
+#[cfg(test)]
+mod comments_tests;
+mod docks;
+mod document_view;
+mod export_pdf;
+mod file_icons;
+mod fs_watch;
+mod image_view;
+mod project_actions;
+mod project_panel;
+mod project_search;
+mod project_search_panel;
+mod prompt;
+mod session;
+mod tab_menu;
+mod title_bar;
+mod workspace;
+use ui::{platform_window, window_frame, window_icon};
+
+pub use commands::BuildInfo;
+pub use prompt::install_prompt_renderer;
+pub use session::Session;
+pub use workspace::Workspace;
+
+use document_view::{DocumentKind, DocumentView};
+use editor::{Editor, EditorEvent};
+use gpui::*;
+use std::path::PathBuf;

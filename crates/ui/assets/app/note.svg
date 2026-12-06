@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <title>Note — 完整 N</title>
+  <desc>深石墨圆角底板，居中的浅色粗笔画 N，轮廓连续完整，无缺口、无蓝色圆点。</desc>
+  <defs>
+    <linearGradient id="tile" x1="100" y1="32" x2="402" y2="480" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#282F3B"/>
+      <stop offset=".52" stop-color="#1A202A"/>
+      <stop offset="1" stop-color="#10151D"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="136" y1="24" x2="360" y2="488" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#566173" stop-opacity=".8"/>
+      <stop offset=".5" stop-color="#343F50" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#263140" stop-opacity=".3"/>
+    </linearGradient>
+    <linearGradient id="letter" x1="210" y1="152" x2="302" y2="356" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".45" stop-color="#EDF1F8"/>
+      <stop offset="1" stop-color="#C8D5EC"/>
+    </linearGradient>
+    <path id="n" d="M190 340V176L322 340V176"/>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#tile)"/>
+  <rect x="25" y="25" width="462" height="462" rx="111" stroke="url(#rim)" stroke-width="2"/>
+  <use href="#n" transform="translate(0 5)" stroke="#070C14" stroke-opacity=".28" stroke-width="60" stroke-linecap="round" stroke-linejoin="round"/>
+  <use href="#n" stroke="url(#letter)" stroke-width="60" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
