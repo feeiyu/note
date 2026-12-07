@@ -238,7 +238,18 @@ impl Editor {
                     if !select
                         && (self.exit_trailing_image(cx) || self.exit_trailing_code_block(cx)) => {}
                 "up" | "down" => {
-                    let position = self.vertical_position(key.key == "down");
+                    let down = key.key == "down";
+                    // No adjacent display line: select the rest of this line
+                    // just as Shift+Home/End would (including projected text).
+                    let position = self
+                        .vertical_position_from(self.cursor, down, &mut None)
+                        .unwrap_or_else(|| {
+                            if select {
+                                self.visual_edge(row, down)
+                            } else {
+                                self.cursor
+                            }
+                        });
                     self.move_cursor(position, select, cx);
                 }
                 "pageup" | "pagedown" => {

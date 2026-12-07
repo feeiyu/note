@@ -131,6 +131,7 @@ struct Request {
     viewport: Viewport,
     edits: Vec<InputEdit>,
     reset: bool,
+    selection: Option<(Range<usize>, std::sync::mpsc::Sender<Range<usize>>)>,
 }
 
 #[derive(Clone)]
@@ -240,6 +241,7 @@ impl LanguageWorker {
             viewport,
             edits: queued,
             reset,
+            selection: None,
         });
         self.shared.ready.notify_one();
     }
@@ -264,6 +266,38 @@ impl LanguageWorker {
             (syntax.tree.clone(), syntax.structure.outline.clone())
         };
         Some(expanded_selection(&tree, &outline, snapshot, range))
+    }
+
+    /// A clipboard command following an outstanding Select All must use that
+    /// selection before later input can run. Reuse the parser's queued edits
+    /// or its in-flight tree; don't guess the range from a partial viewport.
+    pub fn finish_selection(
+        &self,
+        snapshot: Snapshot,
+        viewport: Viewport,
+        range: Range<usize>,
+    ) -> Option<Range<usize>> {
+        if let Some(ready) = self.expand_selection(&snapshot, range.clone()) {
+            return Some(ready);
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        {
+            let mut pending = self.shared.pending.lock().unwrap();
+            // The editor has already requested analysis for this revision.
+            if self.shared.revision.load(Ordering::Acquire) != snapshot.revision {
+                return None;
+            }
+            let request = pending.get_or_insert_with(|| Request {
+                snapshot,
+                viewport,
+                edits: Vec::new(),
+                reset: false,
+                selection: None,
+            });
+            request.selection = Some((range, send));
+            self.shared.ready.notify_one();
+        }
+        receive.recv().ok()
     }
 
     /// Bounded geometry lookup in an already-built, same-revision syntax tree.
@@ -781,6 +815,11 @@ fn run(shared: Arc<Shared>) {
             continue;
         };
         let outline = structure.outline.clone();
+        if let Some((range, reply)) = request.selection {
+            let selection =
+                expanded_selection(tree.as_ref().unwrap(), &outline, &request.snapshot, range);
+            let _ = reply.send(selection);
+        }
         let formulae = structure.formulae().in_rows(&request.viewport.lines);
         let rows = render_indexed_rows(
             tree.as_ref().unwrap(),

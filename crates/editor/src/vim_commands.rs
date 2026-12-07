@@ -145,14 +145,14 @@ impl MotionRows {
                 }
                 at
             }
-            Motion::Up | Motion::Down if self.contains(editor, head) => {
-                editor.text_vertical_from(head, motion == Motion::Down, goal, |row| {
+            Motion::Up | Motion::Down if self.contains(editor, head) => editor
+                .text_vertical_from(head, motion == Motion::Down, goal, |row| {
                     self.body(editor, row).is_some()
                 })
-            }
-            Motion::Up | Motion::Down => {
-                editor.vertical_position_from(head, motion == Motion::Down, goal)
-            }
+                .unwrap_or(head),
+            Motion::Up | Motion::Down => editor
+                .vertical_position_from(head, motion == Motion::Down, goal)
+                .unwrap_or(head),
             _ => unreachable!("only display-aware motions take individual steps"),
         };
         self.destination(editor, head, at, select)

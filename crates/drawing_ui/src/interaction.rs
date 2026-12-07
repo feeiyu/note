@@ -1,6 +1,7 @@
 use super::selection::{Control, ResizeHandle, SelectionFrame};
 use super::*;
 use drawing::{frames, geometry, relations};
+use text::selection_endpoints;
 
 #[derive(Clone, Copy)]
 pub enum CanvasCommand {
@@ -172,7 +173,10 @@ pub(crate) enum Gesture {
         start: Point<Pixels>,
         offset: [f64; 2],
     },
-    TextSelection,
+    TextSelection {
+        clicks: usize,
+        seed: std::ops::Range<usize>,
+    },
 }
 
 pub(crate) struct MoveCopy {
@@ -533,13 +537,16 @@ impl DrawingEditor {
             return;
         }
         if let Some(edit) = &mut self.text {
-            if let Some(byte) = edit.index_at(event.position) {
+            let clicks = event.click_count;
+            if let Some(range) = edit.pointer_range(event.position, clicks, false) {
                 edit.finish_composition();
-                edit.cursor = byte;
-                if !event.modifiers.shift {
-                    edit.anchor = byte;
-                }
-                self.gesture = Some(Gesture::TextSelection);
+                let seed = if event.modifiers.shift {
+                    edit.anchor..edit.anchor
+                } else {
+                    range.clone()
+                };
+                (edit.anchor, edit.cursor) = selection_endpoints(&seed, &range);
+                self.gesture = Some(Gesture::TextSelection { clicks, seed });
                 cx.notify();
                 return;
             }
@@ -925,11 +932,11 @@ impl DrawingEditor {
                 cx.notify();
                 return;
             }
-            Gesture::TextSelection => {
+            Gesture::TextSelection { clicks, seed } => {
                 if let Some(edit) = &mut self.text
-                    && let Some(byte) = edit.closest_index(event.position)
+                    && let Some(range) = edit.pointer_range(event.position, *clicks, true)
                 {
-                    edit.cursor = byte;
+                    (edit.anchor, edit.cursor) = selection_endpoints(seed, &range);
                 }
                 cx.notify();
                 return;
@@ -1009,7 +1016,7 @@ impl DrawingEditor {
             Gesture::Pan { .. }
             | Gesture::Flowchart(_)
             | Gesture::Lasso { .. }
-            | Gesture::TextSelection
+            | Gesture::TextSelection { .. }
             | Gesture::Marquee { .. }
             | Gesture::FreeDraw { .. }
             | Gesture::Path(_) => {

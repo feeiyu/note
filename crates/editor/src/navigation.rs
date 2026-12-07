@@ -201,6 +201,7 @@ impl Editor {
 
     pub(crate) fn vertical_position(&self, down: bool) -> usize {
         self.vertical_position_from(self.cursor, down, &mut None)
+            .unwrap_or(self.cursor)
     }
 
     pub(super) fn vertical_position_from(
@@ -208,12 +209,12 @@ impl Editor {
         head: usize,
         down: bool,
         goal: &mut Option<usize>,
-    ) -> usize {
+    ) -> Option<usize> {
         if let Some(position) = self.table_vertical_from(head, down) {
-            return position;
+            return (position != head).then_some(position);
         }
         if let Some(position) = self.media_preview_step_from(head, down) {
-            return position;
+            return Some(position);
         }
         self.text_vertical_from(head, down, goal, |_| false)
     }
@@ -226,10 +227,10 @@ impl Editor {
         down: bool,
         goal: &mut Option<usize>,
         mut plain_row: impl FnMut(usize) -> bool,
-    ) -> usize {
+    ) -> Option<usize> {
         let rope = self.buffer.rope();
         if let Some(position) = self.painted_vertical_from(head, down) {
-            return position;
+            return Some(position);
         }
         let snapshot = self.buffer.snapshot();
         let row = rope.char_to_line(head);
@@ -237,19 +238,16 @@ impl Editor {
         loop {
             next = if down {
                 if next + 1 >= rope.len_lines() {
-                    return head;
+                    return None;
                 }
                 next + 1
             } else {
-                let Some(previous) = next.checked_sub(1) else {
-                    return head;
-                };
-                previous
+                next.checked_sub(1)?
             };
             if let Some(hidden) = self.hidden_section(next) {
                 if down {
                     if hidden.end >= rope.len_lines() {
-                        return head;
+                        return None;
                     }
                     next = hidden.end;
                 } else {
@@ -267,7 +265,7 @@ impl Editor {
             }
         }
         let column = *goal.get_or_insert(head - rope.line_to_char(row));
-        (rope.line_to_char(next) + column).min(self.line_end(next))
+        Some((rope.line_to_char(next) + column).min(self.line_end(next)))
     }
 
     pub(super) fn painted_vertical_from(&self, position: usize, down: bool) -> Option<usize> {

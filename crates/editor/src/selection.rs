@@ -2,6 +2,7 @@
 //! testing. Word scans are bounded by the displayed text window, not file size.
 use super::*;
 use language::Projection;
+use text::selection_endpoints;
 
 #[derive(Clone)]
 pub(super) struct SelectionDrag {
@@ -23,14 +24,6 @@ fn projected_word(projection: &Projection, byte: usize) -> Range<usize> {
             let caret = projection.display_to_source(byte);
             caret..caret
         })
-}
-
-fn extended(seed: &Range<usize>, target: &Range<usize>) -> (usize, usize) {
-    if target.start < seed.start {
-        (seed.end, target.start)
-    } else {
-        (seed.start, target.end.max(seed.end))
-    }
 }
 
 fn logical_line(rope: &Rope, row: usize) -> Range<usize> {
@@ -137,6 +130,10 @@ impl Editor {
             self.request_analysis(false);
             return;
         };
+        self.apply_select_all(range);
+    }
+
+    fn apply_select_all(&mut self, range: Range<usize>) {
         self.pending_select_all = None;
         self.anchor = range.start;
         self.cursor = range.end;
@@ -148,6 +145,25 @@ impl Editor {
         // the selected block or document extends far beyond the viewport.
         self.scroll_to_caret = false;
         self.request_analysis(false);
+    }
+
+    /// Most commands see a settled selection. If Ctrl+A is still pending,
+    /// clipboard commands must not read the old selection and overtake it.
+    pub(super) fn finish_clipboard_selection(&mut self) -> bool {
+        let Some(expected) = self.pending_select_all.take() else {
+            return true;
+        };
+        let snapshot = self.buffer.snapshot();
+        if expected != (snapshot.revision, self.anchor, self.cursor) {
+            return true; // A subsequent move or edit cancelled the request.
+        }
+        let Some(range) = self.worker.as_ref().and_then(|worker| {
+            worker.finish_selection(snapshot, self.analysis_viewport(), self.selection())
+        }) else {
+            return false;
+        };
+        self.apply_select_all(range);
+        true
     }
 
     pub(super) fn poll_select_all(&mut self, cx: &mut Context<Self>) {
@@ -267,7 +283,7 @@ impl Editor {
                 return;
             }
         } else if let Some(target) = self.multi_range(point, drag.clicks) {
-            (self.anchor, self.cursor) = extended(&drag.seed, &target);
+            (self.anchor, self.cursor) = selection_endpoints(&drag.seed, &target);
             self.adopt_host_selection();
             self.marked = None;
             self.request_analysis(false);
@@ -301,7 +317,7 @@ pub(super) fn wait_for_selection_index(editor: &Editor) {
 
 #[cfg(test)]
 mod tests {
-    use super::{extended, logical_line, projected_word};
+    use super::{logical_line, projected_word, selection_endpoints};
     use language::Projection;
     use text::Rope;
 
@@ -696,6 +712,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn clipboard_commands_finish_a_pending_select_all(cx: &mut gpui::TestAppContext) {
+        use crate::interaction::Command;
+        use gpui::{AppContext, ClipboardItem};
+
+        for (source, selected) in [
+            ("First\n\nSecond", "First\n\nSecond"),
+            ("# Heading\n```rust\nbody\n```\nafter", "body\n"),
+        ] {
+            for command in [Command::Copy, Command::Cut, Command::Paste] {
+                let editor = cx.new(|cx| super::Editor::with_contents(None, source, cx));
+                editor.update(cx, |editor, cx| {
+                    // No index exists until this Ctrl+A requests it. Run the
+                    // clipboard command in the same turn, before the UI poll.
+                    editor.worker = Some(language::LanguageWorker::new());
+                    editor.requested = None;
+                    editor.cursor = source.find("body").unwrap_or(source.len());
+                    editor.anchor = editor.cursor;
+                    editor.execute(Command::SelectAll, cx);
+                    assert!(editor.pending_select_all.is_some());
+                    cx.write_to_clipboard(ClipboardItem::new_string("new".into()));
+                    editor.execute(command, cx);
+                    assert!(editor.pending_select_all.is_none());
+                    if !matches!(command, Command::Paste) {
+                        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), selected);
+                    }
+                    let expected = match command {
+                        Command::Copy => source.to_owned(),
+                        Command::Cut => source.replace(selected, ""),
+                        Command::Paste => source.replace(selected, "new"),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(editor.buffer.rope().to_string(), expected);
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
     fn select_all_table_and_pending_request_cancellation(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
         let text = "# Table\n| 中文 | b |\n| --- | --- |\n| c | d |\n# Next\n";
@@ -986,8 +1040,8 @@ mod tests {
 
     #[test]
     fn dragging_preserves_the_seed_unit_and_supports_reversal() {
-        assert_eq!(extended(&(5..10), &(5..10)), (5, 10));
-        assert_eq!(extended(&(5..10), &(1..4)), (10, 1));
-        assert_eq!(extended(&(5..10), &(12..18)), (5, 18));
+        assert_eq!(selection_endpoints(&(5..10), &(5..10)), (5, 10));
+        assert_eq!(selection_endpoints(&(5..10), &(1..4)), (10, 1));
+        assert_eq!(selection_endpoints(&(5..10), &(12..18)), (5, 18));
     }
 }

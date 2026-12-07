@@ -249,12 +249,61 @@ impl TextEdit {
         self.value()[..range.start].encode_utf16().count()
             ..self.value()[..range.end].encode_utf16().count()
     }
-    pub fn index_at(&self, position: Point<Pixels>) -> Option<usize> {
-        self.lines.iter().find_map(|(range, origin, line)| {
-            Bounds::new(*origin, size(line.width.max(px(16.)), self.line_height))
-                .contains(&position)
-                .then(|| range.start + line.closest_index_for_x(position.x - origin.x))
-        })
+    pub(super) fn pointer_range(
+        &self,
+        position: Point<Pixels>,
+        clicks: usize,
+        dragging: bool,
+    ) -> Option<Range<usize>> {
+        let (row, origin, line) = if dragging {
+            closest_row(&self.lines, self.line_height, position)
+        } else {
+            self.lines.iter().find(|(_, origin, line)| {
+                Bounds::new(*origin, size(line.width.max(px(16.)), self.line_height))
+                    .contains(&position)
+            })
+        }?;
+        let x = position.x - origin.x;
+        if clicks < 2 {
+            let byte = row.start + line.closest_index_for_x(x);
+            return Some(byte..byte);
+        }
+        // Soft wraps don't split words or logical lines. Use the glyph under
+        // the pointer rather than the nearest insertion point (next word).
+        let value = self.value();
+        let start = value.get(..row.start)?.rfind('\n').map_or(0, |i| i + 1);
+        let newline = value.get(row.end..)?.find('\n').map(|i| row.end + i);
+        if clicks >= 3 {
+            return Some(start..newline.map_or(value.len(), |i| i + 1));
+        }
+        let byte = row.start + line.index_for_x(x).unwrap_or(row.len().saturating_sub(1));
+        let word = text::word_range(&value[start..newline.unwrap_or(value.len())], byte - start);
+        Some(start + word.start..start + word.end)
+    }
+    fn vertical_cursor(&self, down: bool, select: bool) -> usize {
+        let Some(row) = self
+            .lines
+            .iter()
+            .rposition(|(range, _, _)| (range.start..=range.end).contains(&self.cursor))
+        else {
+            return self.cursor;
+        };
+        let (range, origin, line) = &self.lines[row];
+        let next = if down {
+            self.lines.get(row + 1)
+        } else {
+            row.checked_sub(1).map(|i| &self.lines[i])
+        };
+        if let Some((next_range, next_origin, next_line)) = next {
+            let x = origin.x + line.x_for_index(self.cursor - range.start);
+            next_range.start + next_line.closest_index_for_x(x - next_origin.x)
+        } else if select && down {
+            self.value().len()
+        } else if select {
+            0
+        } else {
+            self.cursor
+        }
     }
     pub fn closest_index(&self, position: Point<Pixels>) -> Option<usize> {
         closest_index(&self.lines, self.line_height, position)
@@ -364,11 +413,15 @@ impl TextEdit {
 
 type ShapedRow = (Range<usize>, Point<Pixels>, ShapedLine);
 
-fn closest_index(lines: &[ShapedRow], height: Pixels, position: Point<Pixels>) -> Option<usize> {
-    let (range, origin, line) = lines.iter().min_by(|a, b| {
+fn closest_row(lines: &[ShapedRow], height: Pixels, position: Point<Pixels>) -> Option<&ShapedRow> {
+    lines.iter().min_by(|a, b| {
         let distance = |origin: Point<Pixels>| f32::from(position.y - origin.y - height / 2.).abs();
         distance(a.1).total_cmp(&distance(b.1))
-    })?;
+    })
+}
+
+fn closest_index(lines: &[ShapedRow], height: Pixels, position: Point<Pixels>) -> Option<usize> {
+    let (range, origin, line) = closest_row(lines, height, position)?;
     Some((range.start + line.closest_index_for_x(position.x - origin.x)).min(range.end))
 }
 
@@ -791,25 +844,7 @@ impl DrawingEditor {
                             end
                         }
                     }
-                    _ => {
-                        let row = edit.lines.iter().rfind(|(range, _, _)| {
-                            range.contains(&edit.cursor) || range.end == edit.cursor
-                        });
-                        row.and_then(|(range, origin, line)| {
-                            edit.closest_index(
-                                *origin
-                                    + point(
-                                        line.x_for_index(edit.cursor - range.start),
-                                        if key.key == "up" {
-                                            -edit.line_height / 2.
-                                        } else {
-                                            edit.line_height * 1.5
-                                        },
-                                    ),
-                            )
-                        })
-                        .unwrap_or(edit.cursor)
-                    }
+                    _ => edit.vertical_cursor(key.key == "down", key.modifiers.shift),
                 };
                 if !key.modifiers.shift {
                     edit.anchor = edit.cursor;

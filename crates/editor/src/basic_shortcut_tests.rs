@@ -249,6 +249,55 @@ fn selected_code_and_quote_lines_keep_their_containers(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn shift_vertical_selects_to_edges_without_moving_the_anchor(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    for source_mode in [false, true] {
+        let (editor, visual) = focused_editor(cx, "abcd\nabcd\nabcd", |e| {
+            e.source_mode = source_mode;
+            e.cursor = 7;
+            e.anchor = 7;
+        });
+        for (key, cursor) in [
+            ("shift-up", 2),
+            ("shift-up", 0),
+            ("shift-up", 0),
+            ("shift-down", 5),
+            ("shift-down", 10),
+            ("shift-down", 14),
+            ("shift-down", 14),
+        ] {
+            visual.simulate_keystrokes(key);
+            editor.read_with(visual, |e, _| assert_eq!((e.anchor, e.cursor), (7, cursor)));
+        }
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+fn shift_vertical_visits_wrapped_lines_before_selecting_the_edge(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let source = "long paragraph ".repeat(50);
+    let (editor, visual) = focused_editor(cx, &source, |_| {});
+    visual.simulate_resize(gpui::size(gpui::px(500.), gpui::px(600.)));
+    visual.simulate_keystrokes("right shift-down");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.anchor, 1);
+        assert!(e.cursor > 1 && e.cursor < source.len());
+    });
+    visual.simulate_keystrokes("shift-up shift-up");
+    editor.read_with(visual, |e, _| assert_eq!((e.anchor, e.cursor), (1, 0)));
+    visual.simulate_keystrokes("ctrl-end left shift-up");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.anchor, source.len() - 1);
+        assert!(e.cursor > 0 && e.cursor < e.anchor);
+    });
+    visual.simulate_keystrokes("shift-down shift-down");
+    editor.read_with(visual, |e, _| {
+        assert_eq!((e.anchor, e.cursor), (source.len() - 1, source.len()))
+    });
+}
+
+#[gpui::test]
 fn command_arrows_navigate_and_select_without_editing(cx: &mut TestAppContext) {
     cx.update(theme::init);
     for source_mode in [false, true] {

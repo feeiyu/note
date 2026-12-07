@@ -12,6 +12,7 @@ gpui.workspace = true
 lyon = "1"
 roughr = { package = "roughr-merman", version = "=0.12.3", default-features = false }
 ui.workspace = true
+text.workspace = true
 theme.workspace = true
 settings.workspace = true
 i18n.workspace = true

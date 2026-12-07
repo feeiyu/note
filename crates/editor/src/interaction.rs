@@ -390,6 +390,11 @@ impl Editor {
         if !self.supports_command(command) {
             return;
         }
+        if matches!(command, Command::Copy | Command::Cut | Command::Paste)
+            && !self.finish_clipboard_selection()
+        {
+            return;
+        }
         self.context_menu = None;
         self.table_hover = None;
         match command {

@@ -53,11 +53,11 @@ fn screen(
     editor.read_with(visual, |e, _| e.viewport.to_screen(p, e.bounds))
 }
 
-fn double_click(visual: &mut VisualTestContext, position: Point<Pixels>) {
+fn multi_click(visual: &mut VisualTestContext, position: Point<Pixels>, clicks: usize) {
     visual.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
         position,
-        click_count: 2,
+        click_count: clicks,
         ..Default::default()
     });
     visual.simulate_mouse_up(position, MouseButton::Left, Default::default());
@@ -376,7 +376,7 @@ fn enter_and_double_click_edit_one_target_and_escape_commits_once(cx: &mut TestA
         );
     }
     let blank = screen(&editor, visual, [900., 550.]);
-    double_click(visual, blank);
+    multi_click(visual, blank, 2);
     assert!(editor.read_with(visual, |e, _| {
         e.text.as_ref().unwrap().element.container_id().is_none()
     }));
@@ -389,7 +389,7 @@ fn enter_and_double_click_edit_one_target_and_escape_commits_once(cx: &mut TestA
         "multiple roots must not pick an arbitrary target"
     );
     let empty = screen(&editor, visual, [900., 650.]);
-    double_click(visual, empty);
+    multi_click(visual, empty, 2);
     visual.simulate_keystrokes("escape");
     assert!(editor.read_with(visual, |e, _| e.selected.is_empty()));
 }
@@ -550,6 +550,38 @@ fn bound_draft_layout_matches_commit_and_recovery_without_changing_source(cx: &m
 }
 
 #[gpui::test]
+fn text_selection_uses_word_line_and_vertical_edges(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    editor.update(visual, |e, cx| e.start_text(None, [450., 250.], cx));
+    visual.simulate_input("one cafe\u{301} two\nlast");
+    let p = editor.update_in(visual, |e, window, cx| {
+        // The right half of the final glyph still belongs to the word, not
+        // the space after it. bounds_for_range takes UTF-16 offsets.
+        let rect = e.bounds_for_range(7..9, e.bounds, window, cx).unwrap();
+        rect.origin + point(rect.size.width * 0.8, rect.size.height / 2.)
+    });
+    for (clicks, expected) in [(2, 4..9), (3, 0..14)] {
+        multi_click(visual, p, clicks);
+        editor.update_in(visual, |e, window, cx| {
+            assert_eq!(
+                e.selected_text_range(false, window, cx).unwrap().range,
+                expected
+            );
+        });
+    }
+    for (keys, expected, reversed) in [
+        ("home right shift-down shift-down", 15..18, false),
+        ("home up home right shift-up", 0..1, true),
+    ] {
+        visual.simulate_keystrokes(keys);
+        editor.update_in(visual, |e, window, cx| {
+            let selection = e.selected_text_range(false, window, cx).unwrap();
+            assert_eq!((selection.range, selection.reversed), (expected, reversed));
+        });
+    }
+}
+
+#[gpui::test]
 fn wrapped_text_pointer_caret_and_ime_use_source_offsets(cx: &mut TestAppContext) {
     let (editor, visual) = open(cx);
     let value = "中文😀 long words wrap over several visual lines\n\nend";
@@ -626,6 +658,14 @@ fn wrapped_text_pointer_caret_and_ime_use_source_offsets(cx: &mut TestAppContext
             .bounds_for_range(rows[1]..rows[1], e.bounds, window, cx)
             .unwrap();
         rect.origin + point(px(0.), rect.size.height / 2.)
+    });
+    multi_click(visual, p, 3);
+    editor.update_in(visual, |e, window, cx| {
+        let first_line = value.split_inclusive('\n').next().unwrap();
+        assert_eq!(
+            e.selected_text_range(false, window, cx).unwrap().range,
+            0..first_line.encode_utf16().count()
+        );
     });
     visual.simulate_click(p, Default::default());
     editor.update_in(visual, |e, window, cx| {

@@ -410,6 +410,16 @@ pub fn word_range(text: &str, byte: usize) -> Range<usize> {
         .unwrap_or(0..0)
 }
 
+/// Extend a pointer selection by whole units, keeping the initial word or line
+/// selected even when the drag reverses. An empty seed is a normal caret.
+pub fn selection_endpoints(seed: &Range<usize>, target: &Range<usize>) -> (usize, usize) {
+    if target.start < seed.start {
+        (seed.end, target.start)
+    } else {
+        (seed.start, target.end.max(seed.end))
+    }
+}
+
 /// Native word movement/deletion: skip whitespace, then consume one run of
 /// letters/digits/underscores or punctuation. Positions are grapheme boundaries,
 /// so combining marks and emoji stay intact. Stream the rope, including giant
