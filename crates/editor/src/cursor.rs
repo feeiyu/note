@@ -79,10 +79,25 @@ impl Viewport {
 pub(crate) struct Targets(Rc<RefCell<Vec<Target>>>);
 
 #[derive(Clone)]
+pub(crate) enum BlockContent {
+    Text(Rc<crate::layout::BlockCursorText>),
+    Checkbox(crate::surface::TaskCheckbox, gpui::Rgba),
+}
+
+impl BlockContent {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<super::Editor>) {
+        match self {
+            Self::Text(text) => text.paint(bounds.origin, bounds.size.height, window, cx),
+            Self::Checkbox(checkbox, outline) => checkbox.paint(*outline, window),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Target {
     pub focus: FocusHandle,
     pub position: Option<Point<Pixels>>,
-    pub block_text: Option<crate::layout::BlockCursorText>,
+    pub block_content: Option<BlockContent>,
     pub additional: Rc<[Caret]>,
     pub activity: Activity,
     pub viewport: Viewport,
@@ -93,7 +108,7 @@ pub(crate) struct Caret {
     pub head: usize,
     pub bounds: Bounds<Pixels>,
     pub clip: Bounds<Pixels>,
-    pub block_text: Option<crate::layout::BlockCursorText>,
+    pub block_content: Option<BlockContent>,
 }
 
 impl Targets {
@@ -582,7 +597,7 @@ fn paint_caret(
     bounds: Bounds<Pixels>,
     clip: Bounds<Pixels>,
     corners: Option<[Point<Pixels>; 4]>,
-    text: Option<&crate::layout::BlockCursorText>,
+    content: Option<&BlockContent>,
     color: gpui::Rgba,
     window: &mut Window,
     cx: &mut Context<super::Editor>,
@@ -593,18 +608,18 @@ fn paint_caret(
             path.add_polygon(&corners, true);
             if let Ok(path) = path.build() {
                 window.paint_path(path, color);
-                // Inverse text belongs to the destination, not the trail.
-                if let Some(text) = text
+                // The covered content belongs to the destination, not the trail.
+                if let Some(content) = content
                     && overlaps_target(&corners, bounds)
                 {
-                    text.paint(bounds.origin, bounds.size.height, window, cx);
+                    content.paint(bounds, window, cx);
                 }
                 return;
             }
         }
         window.paint_quad(fill(bounds, color));
-        if let Some(text) = text {
-            text.paint(bounds.origin, bounds.size.height, window, cx);
+        if let Some(content) = content {
+            content.paint(bounds, window, cx);
         }
     });
 }
@@ -696,7 +711,7 @@ impl super::Editor {
                         caret.clip
                     },
                     movement.map(|m| m.corners),
-                    caret.block_text.as_ref(),
+                    caret.block_content.as_ref(),
                     color,
                     window,
                     cx,
@@ -710,7 +725,7 @@ impl super::Editor {
                 Bounds::new(destination, caret_size),
                 clip,
                 frame.corners,
-                target.as_ref().and_then(|t| t.block_text.as_ref()),
+                target.as_ref().and_then(|t| t.block_content.as_ref()),
                 color,
                 window,
                 cx,
@@ -818,7 +833,7 @@ mod tests {
             head,
             bounds: Bounds::new(point(px(x), px(y)), viewport.caret_size),
             clip: viewport.clip,
-            block_text: None,
+            block_content: None,
         };
         let start = [caret(2, 2, 10., 20.), caret(3, 7, 40., 40.)];
         assert!(!manager.update_secondary(&start, &activity, &viewport, now));
@@ -925,8 +940,12 @@ mod tests {
             visual.update(|window, cx| {
                 let target = editor.read(cx).cursor_targets.focused(window).unwrap();
                 assert_eq!(target.additional.len(), 1, "{keys}");
-                assert_eq!(target.block_text.is_some(), block, "{keys}");
-                assert_eq!(target.additional[0].block_text.is_some(), block, "{keys}");
+                assert_eq!(target.block_content.is_some(), block, "{keys}");
+                assert_eq!(
+                    target.additional[0].block_content.is_some(),
+                    block,
+                    "{keys}"
+                );
             });
         }
     }
@@ -1279,7 +1298,11 @@ mod tests {
                 visual.update(|window, cx| {
                     let editor = editor.read(cx);
                     let target = editor.cursor_targets.focused(window).unwrap();
-                    assert_eq!(target.block_text.is_some(), block, "{source}: {key}");
+                    assert_eq!(
+                        matches!(target.block_content, Some(BlockContent::Text(_))),
+                        block,
+                        "{source}: {key}"
+                    );
                     let byte = editor.buffer.rope().char_to_byte(editor.cursor);
                     let row = editor
                         .painted
@@ -1288,7 +1311,7 @@ mod tests {
                         .find(|row| row.contains(byte))
                         .unwrap();
                     let caret_height = row.layout.line_height();
-                    if let Some(text) = target.block_text {
+                    if let Some(BlockContent::Text(text)) = target.block_content {
                         assert_eq!(text.line.text.as_ref(), glyph);
                         if !text.line.text.chars().all(char::is_whitespace) {
                             assert!(target.viewport.caret_size.width >= text.line.width);
@@ -1315,7 +1338,7 @@ mod tests {
             visual.update(|window, cx| {
                 let target = editor.read(cx).cursor_targets.focused(window).unwrap();
                 assert!(target.activity.owner == Owner::Find);
-                assert!(target.block_text.is_none());
+                assert!(target.block_content.is_none());
                 assert_eq!(target.viewport.caret_size.width, px(2.));
             });
             visual.update(|window, _| window.remove_window());

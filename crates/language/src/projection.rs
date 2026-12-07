@@ -177,6 +177,9 @@ pub struct Projection {
 }
 
 impl Projection {
+    /// Reserve one em for a painted checkbox, independent of its checked state.
+    pub const TASK_CELL: &'static str = "\u{2003}";
+
     /// Inline-only Markdown for table cells. A sentinel prevents leading '#',
     /// '-' or '>' from being interpreted as a paragraph-level block.
     pub fn inline(source: &str) -> Self {
@@ -355,10 +358,8 @@ impl Projection {
             .map(|marker| list_bullet(marker, outer_depth));
         self.prefix_end = prefix.content_start;
         self.task = prefix.task.clone();
-        if let Some((_, checked)) = &prefix.task
-            && nested.is_empty()
-        {
-            self.bullet = Some(if *checked { "☑" } else { "☐" }.into());
+        if prefix.task.is_some() && nested.is_empty() {
+            self.bullet = Some(Self::TASK_CELL.into());
         }
         for (index, marker) in nested.iter().enumerate() {
             let task = (index + 1 == nested.len())
@@ -366,7 +367,7 @@ impl Projection {
                 .flatten();
             let (text, range) = if let Some((range, _)) = task {
                 // Reserve a mapped cell for the inline checkbox painted by the editor.
-                ("\u{2003}".into(), range.clone())
+                (Self::TASK_CELL.into(), range.clone())
             } else {
                 (
                     list_bullet(marker, outer_depth + index + 1),
@@ -785,7 +786,7 @@ impl Projection {
                 }
                 Event::TaskListMarker(checked) if body_start.is_some() => {
                     self.task = Some((range, checked));
-                    self.bullet = Some(if checked { "☑" } else { "☐" }.into());
+                    self.bullet = Some(Self::TASK_CELL.into());
                 }
                 Event::Rule if body_start.is_some() => self.rule = true,
                 _ => {}
@@ -1774,7 +1775,7 @@ mod tests {
         assert_eq!(&source[amp.source.clone()], "&amp;");
         let task = Projection::markdown("- [x] Done", false);
         assert_eq!(task.rich.text, "Done");
-        assert_eq!(task.bullet.as_deref(), Some("☑"));
+        assert_eq!(task.bullet.as_deref(), Some(Projection::TASK_CELL));
         assert_eq!(task.display_to_source(0), 6);
         assert!(Projection::markdown("```rust", false).fence);
     }

@@ -1035,18 +1035,34 @@ fn rendered_tasks_toggle_the_source_marker_in_the_gutter_and_inline(cx: &mut Tes
         visual.draw(point(px(0.), px(0.)), size(px(600.), px(300.)), |_, _| {
             editor.clone().into_any_element()
         });
-        let target = visual.update(|_, cx| {
-            let row = &editor.read(cx).painted[0];
+        let (target, gap, body_end) = visual.update(|_, cx| {
+            let editor = editor.read(cx);
+            let row = &editor.painted[0];
             let marker = if source.starts_with("- -") {
                 row.origin
             } else {
                 row.origin - point(row.marker_width(), px(0.))
             };
-            marker + point(px(5.), px(row.layout.line_height() / 2.))
+            let middle = marker + point(px(0.), px(row.layout.line_height() / 2.));
+            let side = px((f32::from(editor.typography.buffer_font_size) * 0.8).round());
+            (
+                middle + point(px(5.), px(0.)),
+                middle + point(side + px(1.), px(0.)),
+                row.position(row.source_end),
+            )
         });
+        visual.simulate_click(gap, Default::default());
+        visual.update(|_, cx| assert_eq!(editor.read(cx).buffer.rope().to_string(), source));
         visual.simulate_click(target, Default::default());
+        visual.draw(point(px(0.), px(0.)), size(px(600.), px(300.)), |_, _| {
+            editor.clone().into_any_element()
+        });
         visual.update(|window, cx| {
-            assert_eq!(editor.read(cx).buffer.rope().to_string(), expected);
+            let editor = editor.read(cx);
+            assert_eq!(editor.buffer.rope().to_string(), expected);
+            let row = &editor.painted[0];
+            assert_eq!(row.position(row.source_end), body_end);
+            assert!(editor.task_at(gap).is_none());
             window.remove_window();
         });
     }

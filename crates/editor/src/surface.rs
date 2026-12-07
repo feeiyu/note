@@ -34,15 +34,14 @@ impl Editor {
             return None;
         }
         self.painted.iter().find_map(|item| {
-            let (range, checked) = item.projection.task.as_ref()?;
-            // The checkbox is painted only beside the first visual line.
-            let bounds = item.task_bounds(range)?;
-            bounds.contains(&pointer).then(|| {
+            let (range, _) = item.projection.task.as_ref()?;
+            let (_, checkbox) = item.task_checkbox(self.typography.buffer_font_size)?;
+            checkbox.bounds.contains(&pointer).then(|| {
                 let rope = self.buffer.rope();
                 (
                     rope.byte_to_char(item.source_byte + range.start)
                         ..rope.byte_to_char(item.source_byte + range.end),
-                    *checked,
+                    checkbox.checked,
                 )
             })
         })
@@ -172,17 +171,34 @@ impl PaintedRow {
         )
     }
 
-    fn task_bounds(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
-        if let Some(glyph) = self.projection.glyphs.iter().find(|g| &g.source == range) {
+    /// The marker's caret stop and the exact square used for paint and hit testing.
+    fn task_checkbox(&self, font_size: u8) -> Option<(usize, TaskCheckbox)> {
+        let (range, checked) = self.projection.task.as_ref()?;
+        let (stop, cell) = if self.projection.bullet.as_deref() == Some(Projection::TASK_CELL) {
+            self.marker.as_ref()?;
+            (self.projection.bullet_start?, self.marker_bounds())
+        } else {
             // In a chain such as "- - [x] item", the checkbox is in the body,
             // not in the outer bullet's gutter.
-            self.layout
+            let glyph = self.projection.glyphs.iter().find(|g| &g.source == range)?;
+            let cell = self
+                .layout
                 .selection(glyph.display.clone(), self.origin)
-                .first()
-                .copied()
-        } else {
-            self.marker.as_ref().map(|_| self.marker_bounds())
-        }
+                .into_iter()
+                .next()?;
+            (range.start, cell)
+        };
+        let side = px((f32::from(font_size) * 0.8).round())
+            .min(cell.size.width)
+            .min(cell.size.height);
+        let origin = point(cell.left(), cell.center().y - side / 2.);
+        Some((
+            self.source_byte + stop,
+            TaskCheckbox {
+                bounds: Bounds::new(origin, size(side, side)),
+                checked: *checked,
+            },
+        ))
     }
 
     fn marker_text_origin(&self, marker: &TextLayout) -> Point<Pixels> {
@@ -351,35 +367,35 @@ impl PaintedRow {
     }
 }
 
-fn paint_task_checkbox(
-    cell: Bounds<Pixels>,
-    font_size: u8,
+#[derive(Clone, Copy)]
+pub(crate) struct TaskCheckbox {
+    bounds: Bounds<Pixels>,
     checked: bool,
-    theme: &theme::Theme,
-    window: &mut Window,
-) {
-    let side = px((f32::from(font_size) * 0.8).round())
-        .min(cell.size.width)
-        .min(cell.size.height);
-    let origin = point(cell.left(), cell.center().y - side / 2.);
-    let bounds = Bounds::new(origin, size(side, side));
-    if checked {
-        window.paint_quad(fill(bounds, rgb(0x007aff)).corner_radii(side * 0.16));
-        let at = |x, y| origin + point(side * x, side * y);
-        let mut tick = PathBuilder::stroke(side * 0.14);
-        tick.move_to(at(0.21, 0.50));
-        tick.line_to(at(0.42, 0.71));
-        tick.line_to(at(0.79, 0.26));
-        if let Ok(path) = tick.build() {
-            window.paint_path(path, rgb(0xffffff));
+}
+
+impl TaskCheckbox {
+    pub(crate) fn paint(self, outline: gpui::Rgba, window: &mut Window) {
+        let bounds = self.bounds;
+        let side = bounds.size.width;
+        let origin = bounds.origin;
+        if self.checked {
+            window.paint_quad(fill(bounds, rgb(0x007aff)).corner_radii(side * 0.16));
+            let at = |x, y| origin + point(side * x, side * y);
+            let mut tick = PathBuilder::stroke(side * 0.14);
+            tick.move_to(at(0.21, 0.50));
+            tick.line_to(at(0.42, 0.71));
+            tick.line_to(at(0.79, 0.26));
+            if let Ok(path) = tick.build() {
+                window.paint_path(path, rgb(0xffffff));
+            }
+        } else {
+            window.paint_quad(
+                fill(bounds, rgba(0))
+                    .corner_radii(side * 0.16)
+                    .border_widths(px(1.))
+                    .border_color(outline),
+            );
         }
-    } else {
-        window.paint_quad(
-            fill(bounds, rgba(0))
-                .corner_radii(side * 0.16)
-                .border_widths(px(1.))
-                .border_color(rgb(theme.muted)),
-        );
     }
 }
 
@@ -1548,6 +1564,16 @@ impl Editor {
         let viewport = bounds.intersect(&window.content_mask().bounds);
         let block = !self.vim.accepts_text();
         let shape_block = |item: &PaintedRow, caret_byte: usize, window: &mut Window| {
+            use crate::cursor::BlockContent;
+            if !self.source_mode
+                && let Some((stop, checkbox)) = item.task_checkbox(self.typography.buffer_font_size)
+                && stop == caret_byte
+            {
+                return (
+                    checkbox.bounds.size.width,
+                    BlockContent::Checkbox(checkbox, rgb(theme.background)),
+                );
+            }
             if let Some(marker) = &item.marker
                 && item.projection.bullet_start == caret_byte.checked_sub(item.source_byte)
             {
@@ -1555,12 +1581,15 @@ impl Editor {
                 // The cursor paints using the body's line height, not the label's.
                 let offset = item.layout.first_baseline() - marker.first_baseline()
                     + px(marker.line_height() - item.layout.line_height()) / 2.;
-                return (width, text.offset_baseline(offset));
+                return (
+                    width,
+                    BlockContent::Text(text.offset_baseline(offset).into()),
+                );
             }
             let display = item
                 .projection
                 .source_to_display(caret_byte - item.source_byte);
-            item.layout.block_cursor(
+            let (width, text) = item.layout.block_cursor(
                 display,
                 rgb(if item.language.is_some() {
                     theme.code_block
@@ -1569,7 +1598,8 @@ impl Editor {
                 })
                 .into(),
                 window,
-            )
+            );
+            (width, BlockContent::Text(text.into()))
         };
         let caret_geometry = |item: &PaintedRow, byte, window: &mut Window| {
             let clip = if item.table.is_some() || item.language.is_some() {
@@ -1588,18 +1618,18 @@ impl Editor {
             {
                 return None;
             }
-            let (width, block_text) = if block {
-                let (width, text) = shape_block(item, byte, window);
-                (width, Some(text))
+            let (width, block_content) = if block {
+                let (width, content) = shape_block(item, byte, window);
+                (width, Some(content))
             } else {
                 (px(2.), None)
             };
             let bounds = Bounds::new(origin, size(width, height));
             bounds
                 .intersects(&clip)
-                .then_some((bounds, clip, block_text))
+                .then_some((bounds, clip, block_content))
         };
-        let (position, caret_clip, caret_size, block_text) = caret_item
+        let (position, caret_clip, caret_size, block_content) = caret_item
             .map(|index| &painted[index])
             .filter(|item| !item.projection.rule && !item.is_preview())
             .filter(|_| self.selected_code_block().is_none())
@@ -1629,7 +1659,7 @@ impl Editor {
                     {
                         continue;
                     }
-                    let Some((bounds, clip, block_text)) = caret_geometry(item, byte, window)
+                    let Some((bounds, clip, block_content)) = caret_geometry(item, byte, window)
                     else {
                         continue;
                     };
@@ -1638,7 +1668,7 @@ impl Editor {
                         head: entry.endpoints.head,
                         bounds,
                         clip,
-                        block_text,
+                        block_content,
                     });
                 }
             }
@@ -1646,7 +1676,7 @@ impl Editor {
         self.cursor_targets.publish(crate::cursor::Target {
             focus: self.focus.clone(),
             position,
-            block_text,
+            block_content,
             additional: carets.into(),
             activity: crate::cursor::Activity {
                 owner: crate::cursor::Owner::Document,
@@ -1915,9 +1945,7 @@ impl Editor {
                                 rgba(theme.vim_yank_background),
                             ));
                         }
-                        // Task glyphs still provide caret geometry, but the control
-                        // itself is painted with the body (also for inline tasks).
-                        if !matches!(text.as_str(), "☑" | "☐") {
+                        if text != Projection::TASK_CELL {
                             if yanked_marker && let Some(color) = theme.vim_yank_foreground {
                                 label.paint_highlighted_text(
                                     origin,
@@ -2072,16 +2100,10 @@ impl Editor {
                             item.layout.paint_text(item.origin, window, cx);
                         }
                         if !self.source_mode
-                            && let Some((range, checked)) = &projection.task
-                            && let Some(cell) = item.task_bounds(range)
+                            && let Some((_, checkbox)) =
+                                item.task_checkbox(self.typography.buffer_font_size)
                         {
-                            paint_task_checkbox(
-                                cell,
-                                self.typography.buffer_font_size,
-                                *checked,
-                                theme,
-                                window,
-                            );
+                            checkbox.paint(rgb(theme.muted), window);
                         }
                         if let Some(placeholder) = projection.placeholder {
                             let placeholder = if placeholder == "Text" {
@@ -3549,7 +3571,8 @@ mod tests {
                 e.source_mode = false;
 
                 let row = e.painted.iter().find(|row| row.row == 1).unwrap();
-                let target = row.origin + point(px(-15.), px(10.));
+                let (_, checkbox) = row.task_checkbox(e.typography.buffer_font_size).unwrap();
+                let target = checkbox.bounds.center();
                 assert_eq!(e.surface_cursor(target), CursorStyle::PointingHand);
                 assert!(
                     e.task_at(target + point(px(0.), px(super::LINE_HEIGHT)))
@@ -3689,6 +3712,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn vim_block_on_task_repaints_the_visible_checkbox(cx: &mut TestAppContext) {
+        use crate::cursor::BlockContent;
+        use gpui::IntoElement;
+        cx.update(theme::init);
+        for (source, stop, checked) in [
+            ("- [x] done", 0, true),
+            ("- [ ] next", 0, false),
+            ("- - [x] done", 4, true),
+            ("- - [ ] next", 4, false),
+        ] {
+            let (editor, visual) = cx.add_window_view(|window, cx| {
+                let mut e = Editor::with_contents(None, source, cx);
+                e.cursor = stop;
+                e.anchor = stop;
+                e.vim.set_mode(Some(crate::vim::Mode::Normal));
+                window.focus(&e.focus, cx);
+                e
+            });
+            visual.draw(point(px(0.), px(0.)), size(px(600.), px(300.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+            visual.update(|window, cx| {
+                let e = editor.read(cx);
+                let target = e.cursor_targets.focused(window).unwrap();
+                let Some(BlockContent::Checkbox(checkbox, _)) = target.block_content else {
+                    panic!("expected checkbox under the block cursor: {source}");
+                };
+                assert_eq!(checkbox.checked, checked);
+                assert_eq!(checkbox.bounds.left(), target.position.unwrap().x);
+                assert_eq!(checkbox.bounds.size.width, target.viewport.caret_size.width);
+                assert!(e.task_at(checkbox.bounds.center()).is_some());
+                window.remove_window();
+            });
+        }
+    }
+
+    #[gpui::test]
     fn ordered_list_aligns_marker_and_body_across_digit_counts(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let source = "9. 校验请求。\n10. 获取 `MemoryKvStore` 写锁。\n11. # 锁定";
@@ -3737,8 +3797,8 @@ mod tests {
         for (source, bullet) in [
             ("- ", "•"),
             ("1. ", "1."),
-            ("- [ ] ", "☐"),
-            ("- [x] ", "☑"),
+            ("- [ ] ", language::Projection::TASK_CELL),
+            ("- [x] ", language::Projection::TASK_CELL),
             ("- parent\n  - ", "◦"),
         ] {
             let (editor, visual) = cx.add_window_view(|window, cx| {

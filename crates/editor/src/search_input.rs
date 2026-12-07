@@ -595,7 +595,7 @@ impl Render for SearchInput {
                             this.cursor_targets.publish(cursor::Target {
                                 focus: this.focus.clone(),
                                 position: Some(this.origin + point(cursor_x, ui::scaled(1., cx))),
-                                block_text: None,
+                                block_content: None,
                                 additional: Default::default(),
                                 activity: cursor::Activity {
                                     owner: this.cursor_owner,
