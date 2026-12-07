@@ -22,10 +22,11 @@ pub(super) enum Category {
     Go,
     Window,
     Help,
+    Recent,
 }
 
 impl Category {
-    pub const ALL: [Self; 8] = [
+    pub const TOP_LEVEL: [Self; 8] = [
         Self::File,
         Self::Edit,
         Self::Selection,
@@ -46,12 +47,17 @@ impl Category {
             Self::Go => "app_menu.go",
             Self::Window => "app_menu.window",
             Self::Help => "app_menu.help",
+            Self::Recent => "app_menu.open_recent",
         }
     }
 
     pub fn adjacent(self, previous: bool) -> Self {
-        let step = if previous { Self::ALL.len() - 1 } else { 1 };
-        Self::ALL[(self as usize + step) % Self::ALL.len()]
+        let step = if previous {
+            Self::TOP_LEVEL.len() - 1
+        } else {
+            1
+        };
+        Self::TOP_LEVEL[(self as usize + step) % Self::TOP_LEVEL.len()]
     }
 
     pub fn items(self, workspace: &Workspace) -> Vec<Item> {
@@ -72,23 +78,10 @@ impl Category {
                     }),
                     I::new("welcome.open_file", OpenFile).key("mod+O").group(),
                     I::new("workspace.open_folder", OpenFolder).binding(),
+                    I::new(Self::Recent.label(), MenuAction::Submenu(Self::Recent)),
                 ];
-                items.extend(
-                    workspace
-                        .recent_folders
-                        .iter()
-                        .take(onboarding::RECENT_FOLDER_LIMIT)
-                        .enumerate()
-                        .map(|(index, path)| Item {
-                            id: format!("recent-{index}"),
-                            label: i18n::Message::new("app_menu.reopen_folder")
-                                .arg("path", path.display().to_string()),
-                            command: OpenRecent(path.clone()),
-                            shortcut: ShortcutHint::None,
-                            separator: index == 0,
-                        }),
-                );
                 items.push(I::new("app_menu.save", Save).key("mod+S").group());
+                items.push(I::new("app_menu.save_as", SaveAs));
                 items.push(I::new("app_menu.export_pdf", ExportPdf));
                 items.extend(crate::tab_menu::ITEMS.into_iter().map(|(scope, label, _)| {
                     match scope {
@@ -102,8 +95,25 @@ impl Category {
                 }));
                 items.extend([
                     I::new("settings.title", Settings).binding().group(),
-                    I::new("app_menu.quit", CloseWindow),
+                    I::new("app_menu.quit", CloseWindow).group(),
                 ]);
+                items
+            }
+            Self::Recent => {
+                let mut items = vec![I::new("app_menu.reopen_closed", ReopenClosed)];
+                for (kind, paths) in [
+                    (RecentKind::File, &workspace.recent_files),
+                    (RecentKind::Folder, &workspace.recent_folders),
+                ] {
+                    items.extend(paths.iter().enumerate().map(|(index, path)| Item {
+                        id: format!("recent-{kind:?}-{index}"),
+                        label: i18n::display_path(path).into(),
+                        action: OpenRecent(kind, path.clone()).into(),
+                        shortcut: ShortcutHint::None,
+                        separator: index == 0,
+                    }));
+                }
+                items.push(I::new("app_menu.clear_recent", ClearRecent).group());
                 items
             }
             Self::Edit => vec![
@@ -228,17 +238,17 @@ enum ShortcutHint {
 pub(super) struct Item {
     pub id: String,
     pub label: i18n::Message,
-    pub command: Command,
+    pub action: MenuAction,
     shortcut: ShortcutHint,
     pub separator: bool,
 }
 
 impl Item {
-    fn new(key: &'static str, command: Command) -> Self {
+    fn new(key: &'static str, action: impl Into<MenuAction>) -> Self {
         Self {
             id: key.to_owned(),
             label: i18n::Message::new(key),
-            command,
+            action: action.into(),
             shortcut: ShortcutHint::None,
             separator: false,
         }
@@ -287,6 +297,40 @@ impl Item {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum RecentKind {
+    File,
+    Folder,
+}
+
+#[derive(Clone)]
+pub(super) enum MenuAction {
+    Run(Command),
+    Submenu(Category),
+}
+
+impl From<Command> for MenuAction {
+    fn from(command: Command) -> Self {
+        Self::Run(command)
+    }
+}
+
+impl MenuAction {
+    pub fn submenu(&self) -> Option<Category> {
+        match self {
+            Self::Submenu(child) => Some(*child),
+            Self::Run(_) => None,
+        }
+    }
+
+    pub fn enabled(&self, workspace: &Workspace, cx: &App) -> bool {
+        match self {
+            Self::Run(command) => command.enabled(workspace, cx),
+            Self::Submenu(_) => workspace.entry_page() != Some(onboarding::Page::FirstRun),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum Command {
     Settings,
@@ -294,8 +338,11 @@ pub(super) enum Command {
     NewWhiteboard,
     OpenFile,
     OpenFolder,
-    OpenRecent(PathBuf),
+    ReopenClosed,
+    OpenRecent(RecentKind, PathBuf),
+    ClearRecent,
     Save,
+    SaveAs,
     ExportPdf,
     Close(CloseScope),
     Edit(TextCommand, Option<CanvasCommand>),
@@ -333,10 +380,27 @@ impl Command {
                 .map(|editor| editor.read(cx))
         };
         match self {
-            NewFile | NewWhiteboard | OpenFile | OpenFolder | OpenRecent(_) => {
+            NewFile | NewWhiteboard | OpenFile | OpenFolder => {
                 workspace.entry_page() != Some(onboarding::Page::FirstRun)
             }
-            Save => document.is_some_and(|document| !matches!(document, DocumentView::Image(_))),
+            OpenRecent(..) => {
+                !workspace.recent_open_pending
+                    && workspace.entry_page() != Some(onboarding::Page::FirstRun)
+            }
+            ReopenClosed => {
+                !workspace.recent_open_pending
+                    && !workspace.closed_files.is_empty()
+                    && workspace.entry_page() != Some(onboarding::Page::FirstRun)
+            }
+            ClearRecent => {
+                !workspace.recent_open_pending
+                    && (!workspace.recent_files.is_empty()
+                        || !workspace.recent_folders.is_empty()
+                        || !workspace.closed_files.is_empty())
+            }
+            Save | SaveAs => {
+                document.is_some_and(|document| !matches!(document, DocumentView::Image(_)))
+            }
             ExportPdf => {
                 !workspace.exporting_pdf && text().and_then(Editor::markdown_snapshot).is_some()
             }
@@ -420,10 +484,21 @@ impl Workspace {
             NewWhiteboard => self.add_drawing(None, window, cx),
             OpenFile => self.open_file_dialog(window, cx),
             OpenFolder => self.open_folder(&crate::project_panel::OpenFolder, window, cx),
-            OpenRecent(path) => self.entry_intent(onboarding::Intent::OpenRecent(path), window, cx),
-            Save => {
+            OpenRecent(kind, path) => self.open_recent(kind, path, window, cx),
+            ReopenClosed => {
+                if let Some(path) = self.closed_files.first().cloned() {
+                    self.open_recent(RecentKind::File, path, window, cx);
+                }
+            }
+            ClearRecent => {
+                self.recent_files.clear();
+                self.recent_folders.clear();
+                self.closed_files.clear();
+                cx.notify();
+            }
+            Save | SaveAs => {
                 if let Some(document) = self.active_menu_document() {
-                    document.save(window, cx);
+                    document.save(matches!(command, SaveAs), window, cx);
                 }
             }
             ExportPdf => self.export_pdf(window, cx),

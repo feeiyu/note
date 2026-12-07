@@ -9,6 +9,7 @@ test-support = []
 benchmarks = ["test-support", "dep:serde_json", "dep:gpui_platform"]
 
 [dependencies]
+file_paths.workspace = true
 i18n.workspace = true
 text.workspace = true
 note_comments.workspace = true

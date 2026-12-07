@@ -54,14 +54,15 @@ pub fn write(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let io_error = |err: std::io::Error| Message::from(format!("{}: {err}", path.display()));
+    let io_error =
+        |err: std::io::Error| Message::from(format!("{}: {err}", i18n::display_path(&path)));
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
     file.write_all(&bytes).map_err(io_error)?;
     file.as_file().sync_all().map_err(io_error)?;
     if inferred {
         file.persist_noclobber(&path).map_err(|err| {
             if err.error.kind() == std::io::ErrorKind::AlreadyExists {
-                Message::new("pdf.exists").arg("path", path.display().to_string())
+                Message::new("pdf.exists").arg("path", i18n::display_path(&path))
             } else {
                 io_error(err.error)
             }

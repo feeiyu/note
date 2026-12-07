@@ -20,6 +20,9 @@ pub(super) struct ImageView {
     activity: DiskActivity,
 }
 
+pub(super) struct ImageLoaded;
+impl EventEmitter<ImageLoaded> for ImageView {}
+
 impl ImageView {
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
@@ -37,11 +40,7 @@ impl ImageView {
     }
 
     pub fn display_name(&self) -> String {
-        self.path
-            .file_name()
-            .unwrap_or(self.path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
+        i18n::display_path(self.path.file_name().unwrap_or(self.path.as_os_str()))
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -80,6 +79,12 @@ impl ImageView {
         self.activity = DiskActivity::Idle;
         self.refresh_from_disk(cx);
         cx.notify();
+    }
+
+    pub(super) fn retry_open(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.preview, Some(Err(_))) {
+            self.refresh_from_disk(cx);
+        }
     }
 
     pub fn refresh_from_disk(&mut self, cx: &mut Context<Self>) {
@@ -129,6 +134,7 @@ impl ImageView {
                     )
                 });
                 self.preview = Some(Ok(viewer));
+                cx.emit(ImageLoaded);
             }
             (Err(error), _) => self.preview = Some(Err(error)),
         }

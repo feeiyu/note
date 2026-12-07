@@ -48,11 +48,11 @@ impl fmt::Display for Error {
             Self::Invalid { path, reason } => write!(f, "invalid {path}: {reason}"),
             Self::Unsupported { path, reason } => write!(f, "unsupported {path}: {reason}"),
             Self::Limit { path, maximum } => write!(f, "{path} exceeds limit {maximum}"),
-            Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::Io { path, source } => write!(f, "{}: {source}", i18n::display_path(path)),
             Self::Conflict { path } => write!(
                 f,
                 "{}: changed on disk; reload or explicitly keep local changes before saving",
-                path.display()
+                i18n::display_path(path)
             ),
         }
     }

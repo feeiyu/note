@@ -1,6 +1,7 @@
 //! Window-level ownership. Each tab owns a text, drawing, or image view,
 //! including independent content, history, selection and viewport state.
 use super::*;
+use crate::commands::RecentKind;
 use crate::document_view::DocumentRef;
 use crate::image_view::ImageView;
 use crate::session::DocumentSnapshot;
@@ -19,6 +20,7 @@ mod file_open_tests;
 pub(super) struct Tab {
     pub id: usize,
     pub editor: DocumentView,
+    /// Normalized at open/restore/save time, even before a view finishes loading.
     pub requested_path: Option<PathBuf>,
     _subscription: Subscription,
 }
@@ -62,7 +64,9 @@ pub struct Workspace {
     onboarding_presentation: onboarding::Presentation,
     onboarding_exit: Option<(std::time::Instant, Bounds<Pixels>)>,
     pub(super) recent_folders: Vec<PathBuf>,
-    recent_open_pending: bool,
+    pub(super) recent_files: Vec<PathBuf>,
+    pub(super) closed_files: Vec<PathBuf>,
+    pub(super) recent_open_pending: bool,
 }
 
 impl Workspace {
@@ -106,6 +110,8 @@ impl Workspace {
             onboarding_presentation: Default::default(),
             onboarding_exit: None,
             recent_folders: Vec::new(),
+            recent_files: Vec::new(),
+            closed_files: Vec::new(),
             recent_open_pending: false,
         };
         workspace.folders.focus = Some(cx.focus_handle());
@@ -180,13 +186,14 @@ impl Workspace {
             }
             // Restoring roots must not reorder the persisted MRU list. For older
             // sessions without history, the restored roots seed the list.
-            for path in state.auxiliary.recent_folders.into_iter().rev() {
-                workspace.remember_folder(path);
+            if let Some(history) = state.auxiliary.recent_folders {
+                workspace.recent_folders = history;
             }
+            workspace.recent_files = state.auxiliary.recent_files;
             for document in state.documents {
                 let document = match document {
                     DocumentSnapshot::Drawing(state) => {
-                        let path = state.path.clone();
+                        let path = state.path.clone().map(canonical_path);
                         workspace.add_drawing(
                             if state.contents.is_some() {
                                 None
@@ -219,7 +226,12 @@ impl Workspace {
                 {
                     workspace.next_untitled = workspace.next_untitled.max(number.saturating_add(1));
                 }
-                workspace.add_document_tab(document.path.clone(), Some(document), window, cx);
+                workspace.add_document_tab(
+                    document.path.clone().map(canonical_path),
+                    Some(document),
+                    window,
+                    cx,
+                );
             }
             if let Some(tab) = workspace.tabs.get(state.active) {
                 workspace.activate(tab.id, window, cx);
@@ -365,7 +377,8 @@ impl Workspace {
                 files,
                 docks: Some(self.docks.snapshot()),
                 onboarding_completed: Some(self.onboarding_completed),
-                recent_folders: self.recent_folders.clone(),
+                recent_folders: Some(self.recent_folders.clone()),
+                recent_files: self.recent_files.clone(),
             },
         })
     }
@@ -445,7 +458,9 @@ impl Workspace {
                 self.show_onboarding = true;
                 self.focus_workspace(window, cx);
             }
-            onboarding::Intent::OpenRecent(path) => self.open_recent_folder(path, window, cx),
+            onboarding::Intent::OpenRecent(path) => {
+                self.open_recent(RecentKind::Folder, path, window, cx)
+            }
             onboarding::Intent::NewFile => self.add_tab(None, window, cx),
             onboarding::Intent::OpenFile => self.open_file_dialog(window, cx),
             onboarding::Intent::OpenFolder => {
@@ -474,22 +489,65 @@ impl Workspace {
     }
 
     pub(super) fn remember_folder(&mut self, path: PathBuf) {
-        self.recent_folders.retain(|old| old != &path);
-        self.recent_folders.insert(0, path);
-        self.recent_folders.truncate(20);
+        remember_path(&mut self.recent_folders, path);
     }
 
-    fn open_recent_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn file_loaded(&mut self, id: usize) {
+        if let Some(path) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.requested_path.as_ref())
+        {
+            self.closed_files.retain(|closed| closed != path);
+        }
+    }
+
+    fn remember_saved_path(&mut self, id: usize, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+            && tab.requested_path.as_ref() != Some(&path)
+        {
+            let path = canonical_path(path);
+            if tab.requested_path.as_ref() == Some(&path) {
+                return;
+            }
+            tab.requested_path = Some(path.clone());
+            if self.active == id {
+                self.folders.selected = Some(path.clone());
+                self.reveal_selected(cx);
+            }
+            self.file_loaded(id);
+            remember_path(&mut self.recent_files, path);
+        }
+    }
+
+    pub(super) fn open_recent(
+        &mut self,
+        kind: RecentKind,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.recent_open_pending {
             return;
         }
         self.recent_open_pending = true;
         let check_path = path.clone();
         let check = cx.background_executor().spawn(async move {
-            match std::fs::metadata(&check_path) {
-                Ok(metadata) if metadata.is_dir() => Ok(()),
-                Ok(_) => Err(i18n::Message::new("files.not_directory")),
-                Err(error) => Err(i18n::Message::from(error.to_string())),
+            let path = check_path
+                .canonicalize()
+                .map_err(|e| i18n::Message::from(e.to_string()))?;
+            let metadata = path
+                .metadata()
+                .map_err(|e| i18n::Message::from(e.to_string()))?;
+            match kind {
+                RecentKind::File if !metadata.is_file() => {
+                    Err(i18n::Message::new("files.not_file"))
+                }
+                RecentKind::Folder if !metadata.is_dir() => {
+                    Err(i18n::Message::new("files.not_directory"))
+                }
+                _ => Ok(path),
             }
         });
         cx.spawn_in(window, async move |workspace, cx| {
@@ -498,13 +556,16 @@ impl Workspace {
                 .update_in(cx, |workspace, window, cx| {
                     workspace.recent_open_pending = false;
                     match result {
-                        Ok(()) => {
-                            workspace.add_folder(canonical_path(path), cx);
+                        Ok(path) => {
+                            match kind {
+                                RecentKind::Folder => workspace.add_resolved_folder(path, cx),
+                                RecentKind::File => workspace.open_file_tab(path, true, window, cx),
+                            }
                             workspace.focus_workspace(window, cx);
                         }
                         Err(error) => workspace.show_project_error(
                             i18n::Message::new("files.recent_failed")
-                                .arg("path", path.display().to_string())
+                                .arg("path", i18n::display_path(path))
                                 .arg("error", error),
                             cx,
                         ),
@@ -567,7 +628,7 @@ impl Workspace {
             {
                 let index = key.parse::<usize>().unwrap() - 1;
                 if let Some(path) = self.recent_folders.get(index).cloned() {
-                    self.open_recent_folder(path, window, cx);
+                    self.open_recent(RecentKind::Folder, path, window, cx);
                     cx.stop_propagation();
                 }
             }
@@ -726,7 +787,7 @@ impl Workspace {
             self.next_untitled += 1;
         }
         let events = |id, window: &Window, cx: &mut Context<Self>| {
-            Some(cx.subscribe_in(
+            cx.subscribe_in(
                 &editor,
                 window,
                 move |workspace, editor, event, window, cx| match event {
@@ -735,6 +796,7 @@ impl Workspace {
                             workspace.open_path(path.clone(), window, cx);
                         }
                     }
+                    EditorEvent::FileLoaded => workspace.file_loaded(id),
                     EditorEvent::ExternalChange => {
                         let name = editor.read(cx).display_name();
                         let prompt = window.prompt(
@@ -768,13 +830,16 @@ impl Workspace {
                         workspace.cycle_tab(*direction, window, cx);
                     }
                     EditorEvent::Saved => {
+                        if let Some(path) = editor.read(cx).path() {
+                            workspace.remember_saved_path(id, path.to_owned(), cx);
+                        }
                         // An untitled text tab can now enter the open-file scope.
                         if workspace.folders.roots.is_empty() {
                             workspace.refresh_project_search(false, cx);
                         }
                     }
                 },
-            ))
+            )
         };
         let updates_search_scope = self.folders.roots.is_empty() && path.is_some();
         self.register_tab(&editor, DocumentView::Text, path, window, cx, events);
@@ -791,12 +856,14 @@ impl Workspace {
     ) {
         let editor = cx.new(|cx| drawing_ui::DrawingEditor::new(path.clone(), window, cx));
         let events = |id, window: &Window, cx: &mut Context<Self>| {
-            Some(cx.subscribe_in(
+            cx.subscribe_in(
                 &editor,
                 window,
                 move |workspace, drawing_entity, event, window, cx| match event {
                     drawing_ui::DrawingEvent::Close => workspace.close_tab(id, window, cx),
-                    drawing_ui::DrawingEvent::Saved(_) => {
+                    drawing_ui::DrawingEvent::FileLoaded => workspace.file_loaded(id),
+                    drawing_ui::DrawingEvent::Saved(path) => {
+                        workspace.remember_saved_path(id, path.clone(), cx);
                         for tab in &workspace.tabs {
                             if let Some(editor) = tab.editor.text()
                                 && editor.read(cx).is_markdown()
@@ -838,14 +905,21 @@ impl Workspace {
                         workspace.cycle_tab(*direction, window, cx);
                     }
                 },
-            ))
+            )
         };
         self.register_tab(&editor, DocumentView::Drawing, path, window, cx, events);
     }
 
     fn add_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.new(|cx| ImageView::new(path, cx));
-        self.register_tab(&view, DocumentView::Image, None, window, cx, |_, _, _| None);
+        let view = cx.new(|cx| ImageView::new(path.clone(), cx));
+        self.register_tab(
+            &view,
+            DocumentView::Image,
+            Some(path),
+            window,
+            cx,
+            |id, _, cx| cx.subscribe(&view, move |workspace, _, _, _| workspace.file_loaded(id)),
+        );
     }
 
     fn register_tab<T: 'static>(
@@ -855,15 +929,12 @@ impl Workspace {
         requested_path: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        events: impl FnOnce(usize, &Window, &mut Context<Self>) -> Option<Subscription>,
+        events: impl FnOnce(usize, &Window, &mut Context<Self>) -> Subscription,
     ) {
         let id = self.next_id;
         self.next_id += 1;
         let refresh = cx.observe(view, |_, _, cx| cx.notify());
-        let subscription = match events(id, window, cx) {
-            Some(events) => Subscription::join(refresh, events),
-            None => refresh,
-        };
+        let subscription = Subscription::join(refresh, events(id, window, cx));
         self.tabs.push(Tab {
             id,
             editor: document(view.clone()),
@@ -875,20 +946,37 @@ impl Workspace {
 
     pub(super) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let path = canonical_path(path);
-        if path.is_dir() {
-            self.add_folder(path, cx);
-            return;
+        let metadata = path.metadata().ok();
+        if metadata.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+            self.add_resolved_folder(path, cx);
+        } else {
+            self.open_file_tab(path, metadata.is_some_and(|m| m.is_file()), window, cx);
         }
-        let existing = self
+    }
+
+    /// `path` and the requested paths in the tab list are already canonical;
+    /// tab lookup must not query the filesystem (particularly for network drives).
+    fn open_file_tab(
+        &mut self,
+        path: PathBuf,
+        regular_file: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if regular_file {
+            remember_path(&mut self.recent_files, path.clone());
+        }
+        if let Some(tab) = self
             .tabs
             .iter()
-            .find(|tab| {
-                tab.path(cx)
-                    .is_some_and(|p| canonical_path(p.to_owned()) == path)
-            })
-            .map(|t| t.id);
-        if let Some(id) = existing {
-            self.activate(id, window, cx);
+            .find(|tab| tab.requested_path.as_ref() == Some(&path))
+        {
+            match &tab.editor {
+                DocumentView::Text(e) => e.update(cx, |e, cx| e.retry_open(&path, cx)),
+                DocumentView::Drawing(e) => e.update(cx, drawing_ui::DrawingEditor::retry_open),
+                DocumentView::Image(e) => e.update(cx, ImageView::retry_open),
+            }
+            self.activate(tab.id, window, cx);
         } else {
             self.add_tab(Some(path), window, cx);
         }
@@ -1063,6 +1151,11 @@ impl Workspace {
             super::session::FileView::remember(&mut self.file_views, view);
         }
         let tab = self.tabs.remove(index);
+        if tab.editor.read(cx).path().is_some()
+            && let Some(path) = &tab.requested_path
+        {
+            remember_path(&mut self.closed_files, path.clone());
+        }
         if self.folders.roots.is_empty() && tab.editor.text().is_some() && tab.path(cx).is_some() {
             self.refresh_project_search(false, cx);
         }
@@ -1076,6 +1169,12 @@ impl Workspace {
         }
         cx.notify();
     }
+}
+
+fn remember_path(history: &mut Vec<PathBuf>, path: PathBuf) {
+    history.retain(|old| old != &path);
+    history.insert(0, path);
+    history.truncate(20);
 }
 
 pub(super) fn canonical_path(path: PathBuf) -> PathBuf {

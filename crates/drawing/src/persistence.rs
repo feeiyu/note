@@ -26,7 +26,7 @@ pub fn read_bytes(path: &Path, limits: Limits) -> Result<Vec<u8>, Error> {
     let metadata = file.metadata().map_err(|error| Error::io(path, error))?;
     if !metadata.is_file() {
         return Err(Error::invalid(
-            path.display().to_string(),
+            i18n::display_path(path),
             "expected regular file",
         ));
     }
@@ -158,7 +158,7 @@ fn regular_target(path: &Path, allow_missing: bool) -> Result<Option<fs::Metadat
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
         Ok(_) => Err(Error::invalid(
-            path.display().to_string(),
+            i18n::display_path(path),
             "expected regular file, not directory/symlink/device",
         )),
         Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => Ok(None),

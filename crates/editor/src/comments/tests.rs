@@ -326,6 +326,41 @@ fn refreshed_comment_cannot_be_overwritten_by_an_older_inline_edit(cx: &mut Test
 }
 
 #[gpui::test]
+fn save_as_copies_posted_comments_without_replacing_an_existing_review(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.md");
+    let copy = dir.path().join("copy.md");
+    fs::write(&source, "original").unwrap();
+    let editor = cx.new(|cx| Editor::new(Some(source.clone()), cx));
+    cx.run_until_parked();
+    editor.update(cx, |e, cx| {
+        e.anchor = 0;
+        e.cursor = 2;
+        compose(e, None, "posted", cx);
+    });
+    cx.run_until_parked();
+    let sidecar = storage::path_for(&copy);
+    fs::write(&sidecar, "unrelated annotations").unwrap();
+    editor.update(cx, |e, cx| e.save_to(copy.clone(), cx));
+    cx.run_until_parked();
+    editor.read_with(cx, |e, _| assert_eq!(e.path(), Some(source.as_path())));
+    assert!(!copy.exists());
+    assert_eq!(
+        fs::read_to_string(&sidecar).unwrap(),
+        "unrelated annotations"
+    );
+    fs::remove_file(&sidecar).unwrap();
+    editor.update(cx, |e, cx| e.save_to(copy.clone(), cx));
+    cx.run_until_parked();
+    editor.read_with(cx, |e, _| assert_eq!(e.path(), Some(copy.as_path())));
+    assert_eq!(
+        storage::read(&sidecar).unwrap().0,
+        storage::read(&storage::path_for(&source)).unwrap().0
+    );
+}
+
+#[gpui::test]
 fn comments_follow_edits_undo_and_only_write_the_companion(cx: &mut TestAppContext) {
     cx.update(theme::init);
     let root = tempfile::tempdir().unwrap();

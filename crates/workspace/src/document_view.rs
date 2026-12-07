@@ -79,10 +79,12 @@ impl DocumentView {
             Self::Image(_) => None,
         }
     }
-    pub fn save(&self, window: &mut Window, cx: &mut App) {
+    pub fn save(&self, save_as: bool, window: &mut Window, cx: &mut App) {
         match self {
-            Self::Text(entity) => entity.update(cx, Editor::save),
-            Self::Drawing(entity) => entity.update(cx, |editor, cx| editor.save(false, window, cx)),
+            Self::Text(entity) => entity.update(cx, |editor, cx| editor.save_document(save_as, cx)),
+            Self::Drawing(entity) => {
+                entity.update(cx, |editor, cx| editor.save(save_as, window, cx))
+            }
             Self::Image(_) => {}
         }
     }

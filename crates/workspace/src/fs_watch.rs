@@ -50,7 +50,7 @@ impl FsWatch {
                 Ok(()) => {
                     self.paths.insert(path);
                 }
-                Err(error) => errors.push(format!("{}: {error}", path.display())),
+                Err(error) => errors.push(format!("{}: {error}", i18n::display_path(path))),
             }
         }
         errors

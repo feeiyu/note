@@ -77,6 +77,7 @@ pub(crate) const GUTTER: f32 = 72.;
 
 pub enum EditorEvent {
     OpenFiles(Vec<PathBuf>),
+    FileLoaded,
     NewFile,
     CloseFile,
     CycleTab(isize),
@@ -973,6 +974,18 @@ impl Editor {
         start + len
     }
 
+    /// A failed open leaves an untitled placeholder. Retrying it must never
+    /// replace a draft the user has since started in that tab.
+    pub fn retry_open(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if self.path.is_none()
+            && self.path_operation_ready()
+            && !self.is_dirty()
+            && !self.has_comment_draft(cx)
+        {
+            self.load(path.to_owned(), cx);
+        }
+    }
+
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.loading || self.is_dirty() || self.saving {
             self.status = i18n::t!("status.save_first").into();
@@ -985,7 +998,7 @@ impl Editor {
         self.painted.clear();
         self.vim_yank = None;
         self.image_paste = None;
-        self.status = i18n::t!("status.opening", path = path.display());
+        self.status = i18n::t!("status.opening", path = i18n::display_path(&path));
         let io_path = path.clone();
         let task = cx
             .background_executor()
@@ -1003,6 +1016,7 @@ impl Editor {
                             editor.edit_contexts.get_mut().take();
                             editor.reset_search_results();
                             editor.path = Some(path);
+                            cx.emit(EditorEvent::FileLoaded);
                             editor.comments = Default::default();
                             editor.refresh_comments(cx);
                             editor.saved_revision = 0;
@@ -1089,25 +1103,38 @@ impl Editor {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
+        self.save_document(false, cx);
+    }
+
+    pub fn save_document(&mut self, save_as: bool, cx: &mut Context<Self>) {
         // The path of embedded content is only an attachment base, never a
         // destination for writing Markdown over the owning drawing.
         if self.embedded.is_some() {
             return;
         }
-        if self.comments.defer_document_save() {
+        if self.comments.defer_document_save(save_as) {
             return;
         }
         if self.saving || self.loading || self.external.path_operation {
             return;
         }
-        if self.external.pending.is_some() {
+        if !save_as && self.external.pending.is_some() {
             self.status = i18n::t!("status.disk_changed").into();
             cx.notify();
             return;
         }
-        let Some(path) = self.path.clone() else {
+        if save_as || self.path.is_none() {
             self.saving = true;
-            let dialog = cx.prompt_for_new_path(std::path::Path::new("."), Some("Untitled.md"));
+            let source = self.path.as_deref();
+            let dialog = cx.prompt_for_new_path(
+                source
+                    .and_then(std::path::Path::parent)
+                    .unwrap_or(std::path::Path::new(".")),
+                source
+                    .and_then(std::path::Path::file_name)
+                    .and_then(|s| s.to_str())
+                    .or(Some("Untitled.md")),
+            );
             cx.spawn(async move |entity, cx| {
                 let result = dialog.await;
                 entity
@@ -1130,24 +1157,28 @@ impl Editor {
             .detach();
             cx.notify();
             return;
-        };
-        self.save_to(path, cx);
+        }
+        self.save_to(self.path.clone().unwrap(), cx);
     }
 
     fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let first_save = self.path.is_none();
+        let source = self.path.clone();
         self.saving = true;
         self.status = i18n::t!("status.saving").into();
         let snapshot = self.buffer.snapshot();
         let revision = snapshot.revision;
         let saved_rope = snapshot.rope.clone();
         let baseline = self.external.baseline.clone();
-        let checkpoint = self.comment_checkpoint();
+        let mut checkpoint = self.comment_checkpoint();
         let task = cx.background_executor().spawn(async move {
-            if first_save && checkpoint.is_some() {
+            let same_file = file_paths::same_save_target(source.as_deref(), &path)?;
+            if !same_file && (checkpoint.is_some() || comments::supports_path(&path)) {
                 comments::check_new_destination(&path)?;
             }
-            if let Some(baseline) = baseline {
+            if !same_file && let Some(comments) = &mut checkpoint {
+                comments.reset_disk_baseline();
+            }
+            if same_file && let Some(baseline) = baseline {
                 match Buffer::open(&path) {
                     Ok(disk) if disk.rope() != &baseline => {
                         return Err(std::io::Error::other(i18n::Message::new(
@@ -1163,7 +1194,7 @@ impl Editor {
             text::save(&snapshot, &path)?;
             let comments =
                 checkpoint.map_or(Ok(None), |comments| comments.save(&path, &snapshot.rope));
-            Ok((path, comments))
+            Ok((path, comments, same_file))
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -1171,16 +1202,17 @@ impl Editor {
                 .update(cx, |editor, cx| {
                     editor.saving = false;
                     match result {
-                        Ok((_, Err(error))) if first_save => {
+                        Ok((_, Err(error), false)) => {
                             // The Markdown copy exists, but this tab still owns
                             // unpublished comments. Preserve it for recovery/retry.
                             editor.accept_comment_checkpoint(Err(error), cx);
                         }
-                        Ok((path, comments)) => {
+                        Ok((path, comments, _)) => {
                             editor.path = Some(path);
                             editor.saved_revision = revision;
                             editor.external.baseline = Some(saved_rope);
                             editor.external.missing = false;
+                            editor.external.pending = None;
                             editor.status = i18n::t!("status.saved").into();
                             editor.accept_comment_checkpoint(comments, cx);
                             cx.emit(EditorEvent::Saved);

@@ -1,17 +1,31 @@
 //! Zed-style title-bar menus: one trigger when closed, a row of categories
 //! and one keyboard-navigable dropdown when open.
 use super::*;
-use commands::{Category, Command, Item};
+use commands::{Category, Command, Item, MenuAction};
 use gpui::prelude::*;
 
 pub(super) struct AppMenu {
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
+    panels: Vec<MenuPanel>,
+    _blur: Subscription,
+    _activation: Subscription,
+}
+
+struct MenuPanel {
     category: Category,
     selected: Option<usize>,
     scroll: ScrollHandle,
-    _blur: Subscription,
-    _activation: Subscription,
+}
+
+impl MenuPanel {
+    fn new(category: Category) -> Self {
+        Self {
+            category,
+            selected: None,
+            scroll: ScrollHandle::new(),
+        }
+    }
 }
 
 impl Workspace {
@@ -77,9 +91,7 @@ impl Workspace {
                 workspace.app_menu = Some(AppMenu {
                     focus,
                     return_focus,
-                    category: Category::File,
-                    selected: None,
-                    scroll: ScrollHandle::new(),
+                    panels: vec![MenuPanel::new(Category::File)],
                     _blur: blur,
                     _activation: activation,
                 });
@@ -119,25 +131,53 @@ impl Workspace {
     }
 
     fn select_app_menu_category(&mut self, category: Category, cx: &mut Context<Self>) {
-        if let Some(menu) = &mut self.app_menu
-            && menu.category != category
-        {
-            menu.category = category;
-            menu.selected = None;
-            menu.scroll = ScrollHandle::new();
+        if let Some(menu) = &mut self.app_menu {
+            menu.panels = vec![MenuPanel::new(category)];
             cx.notify();
         }
     }
 
-    fn activate_app_menu_command(
+    fn select_menu_row(
         &mut self,
-        command: Command,
+        depth: usize,
+        index: usize,
+        child: Option<Category>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = &mut self.app_menu else {
+            return;
+        };
+        let Some(panel) = menu.panels.get(depth) else {
+            return;
+        };
+        if panel.selected == Some(index) && menu.panels.get(depth + 1).map(|p| p.category) == child
+        {
+            return;
+        }
+        menu.panels.truncate(depth + 1);
+        menu.panels[depth].selected = Some(index);
+        if let Some(child) = child {
+            menu.panels.push(MenuPanel::new(child));
+        }
+        cx.notify();
+    }
+
+    fn activate_menu_row(
+        &mut self,
+        depth: usize,
+        index: usize,
+        action: MenuAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if command.enabled(self, cx) {
-            self.dismiss_app_menu(window, cx);
-            self.run_app_menu_command(command, window, cx);
+        if action.enabled(self, cx) {
+            match action {
+                MenuAction::Submenu(child) => self.select_menu_row(depth, index, Some(child), cx),
+                MenuAction::Run(command) => {
+                    self.dismiss_app_menu(window, cx);
+                    self.run_app_menu_command(command, window, cx);
+                }
+            }
         }
     }
 
@@ -157,36 +197,57 @@ impl Workspace {
         {
             return;
         }
+        let depth = menu.panels.len() - 1;
+        let panel = &menu.panels[depth];
+        let selected_item = || {
+            panel.selected.and_then(|i| {
+                panel
+                    .category
+                    .items(self)
+                    .into_iter()
+                    .nth(i)
+                    .map(|item| (i, item))
+            })
+        };
         match event.keystroke.key.as_str() {
+            "escape" | "left" if depth > 0 => {
+                self.app_menu.as_mut().unwrap().panels.pop();
+                cx.notify();
+            }
+            "right" => {
+                if let Some((i, item)) = selected_item()
+                    && item.action.submenu().is_some()
+                {
+                    self.activate_menu_row(depth, i, item.action, window, cx);
+                } else if depth == 0 {
+                    self.select_app_menu_category(panel.category.adjacent(false), cx);
+                }
+            }
             "escape" | "tab" => self.dismiss_app_menu(window, cx),
-            "left" | "right" => {
-                let category = menu.category.adjacent(event.keystroke.key == "left");
-                self.select_app_menu_category(category, cx);
+            "left" => {
+                self.select_app_menu_category(panel.category.adjacent(true), cx);
             }
             "up" | "down" => {
-                let items = menu.category.items(self);
+                let items = panel.category.items(self);
                 let len = items.len();
                 let up = event.keystroke.key == "up";
                 let step = if up { len - 1 } else { 1 };
-                let first = menu
+                let first = panel
                     .selected
                     .map_or(if up { len - 1 } else { 0 }, |index| (index + step) % len);
                 let selected = (0..len)
                     .map(|offset| (first + offset * step) % len)
-                    .find(|&index| items[index].command.enabled(self, cx));
-                let menu = self.app_menu.as_mut().unwrap();
-                menu.selected = selected;
+                    .find(|&index| items[index].action.enabled(self, cx));
+                let panel = &mut self.app_menu.as_mut().unwrap().panels[depth];
+                panel.selected = selected;
                 if let Some(index) = selected {
-                    menu.scroll.scroll_to_item(index);
+                    panel.scroll.scroll_to_item(index);
                 }
                 cx.notify();
             }
             "enter" | "space" => {
-                if let Some(item) = menu
-                    .selected
-                    .and_then(|index| menu.category.items(self).into_iter().nth(index))
-                {
-                    self.activate_app_menu_command(item.command, window, cx);
+                if let Some((i, item)) = selected_item() {
+                    self.activate_menu_row(depth, i, item.action, window, cx);
                 }
             }
             _ => {}
@@ -231,8 +292,9 @@ impl Workspace {
                             .flex_wrap()
                             .rounded(ui::u(4.))
                             .bg(rgb(theme.title_bar))
-                            .children(Category::ALL.into_iter().map(|category| {
+                            .children(Category::TOP_LEVEL.into_iter().map(|category| {
                                 let key = category.label();
+                                let active = menu.panels[0].category == category;
                                 div()
                                     .id(key)
                                     .debug_selector(move || key.into())
@@ -244,12 +306,10 @@ impl Workspace {
                                     .rounded(ui::u(4.))
                                     .cursor_pointer()
                                     .hover(move |style| style.bg(rgb(theme.hover)))
-                                    .when(menu.category == category, |tab| {
-                                        tab.bg(rgb(theme.menu_selected))
-                                    })
+                                    .when(active, |tab| tab.bg(rgb(theme.menu_selected)))
                                     .child(i18n::t!(key))
                                     .on_hover(cx.listener(move |workspace, hovered, _, cx| {
-                                        if *hovered {
+                                        if *hovered && !active {
                                             workspace.select_app_menu_category(category, cx);
                                         }
                                     }))
@@ -257,7 +317,7 @@ impl Workspace {
                                         cx.stop_propagation();
                                         workspace.select_app_menu_category(category, cx);
                                     }))
-                                    .when(menu.category == category, |tab| {
+                                    .when(active, |tab| {
                                         tab.child(
                                             div()
                                                 .absolute()
@@ -267,6 +327,7 @@ impl Workspace {
                                                     deferred(anchored().snap_to_window().child(
                                                         self.app_menu_dropdown(
                                                             menu,
+                                                            0,
                                                             max_width,
                                                             viewport.height,
                                                             cx,
@@ -286,20 +347,27 @@ impl Workspace {
     fn app_menu_dropdown(
         &self,
         menu: &AppMenu,
+        depth: usize,
         max_width: Pixels,
         viewport_height: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = theme::theme(cx);
+        let panel = &menu.panels[depth];
+        let id = if depth > 0 {
+            "app-menu-submenu"
+        } else {
+            "app-menu-dropdown"
+        };
         div()
-            .id("app-menu-dropdown")
-            .debug_selector(|| "app-menu-dropdown".into())
+            .id(id)
+            .debug_selector(move || id.into())
             .occlude()
             .w(ui::u(300.))
             .max_w(max_width)
             .max_h(viewport_height * 0.64)
             .overflow_y_scroll()
-            .track_scroll(&menu.scroll)
+            .track_scroll(&panel.scroll)
             .p(ui::u(4.))
             .rounded(ui::u(6.))
             .shadow_md()
@@ -307,28 +375,56 @@ impl Workspace {
             .border_1()
             .border_color(rgb(theme.border))
             .children(
-                menu.category
+                panel
+                    .category
                     .items(self)
                     .into_iter()
                     .enumerate()
-                    .map(|(index, item)| self.app_menu_row(menu, index, item, cx)),
+                    .map(|(index, item)| {
+                        let expanded =
+                            panel.selected == Some(index) && depth + 1 < menu.panels.len();
+                        self.app_menu_row(panel, depth, index, item, cx)
+                            .when(expanded, |row| {
+                                row.relative().child(
+                                    div().absolute().left(relative(1.)).top_0().child(
+                                        deferred(anchored().snap_to_window().child(
+                                            self.app_menu_dropdown(
+                                                menu,
+                                                depth + 1,
+                                                max_width,
+                                                viewport_height,
+                                                cx,
+                                            ),
+                                        ))
+                                        .with_priority(4),
+                                    ),
+                                )
+                            })
+                    }),
             )
     }
 
     fn app_menu_row(
         &self,
-        menu: &AppMenu,
+        panel: &MenuPanel,
+        depth: usize,
         index: usize,
         item: Item,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = theme::theme(cx);
-        let enabled = item.command.enabled(self, cx);
-        let checked = item.command.checked(self, cx);
-        let icon = item.command.menu_icon();
+        let enabled = item.action.enabled(self, cx);
+        let (checked, icon) = match &item.action {
+            MenuAction::Run(c) => (c.checked(self, cx), c.menu_icon()),
+            MenuAction::Submenu(_) => (false, None),
+        };
         let selector = format!("app-menu-item-{}", item.id);
         let shortcut = item.shortcut(cx);
-        let command = item.command;
+        let submenu = item.action.submenu();
+        let label = item.label.to_string();
+        let path_tip =
+            matches!(item.action, MenuAction::Run(Command::OpenRecent(..))).then(|| label.clone());
+        let action = item.action;
         div()
             .when(item.separator, |group| {
                 group.child(div().h(px(1.)).my(ui::u(3.)).bg(rgb(theme.border_variant)))
@@ -337,6 +433,9 @@ impl Workspace {
                 div()
                     .id(("app-menu-row", index))
                     .debug_selector(move || selector.clone())
+                    .when_some(path_tip, |row, path| {
+                        row.tooltip(move |_, cx| ui::text_tooltip(path.clone(), cx))
+                    })
                     .h(ui::u(25.))
                     .px(ui::u(5.))
                     .rounded(ui::u(3.))
@@ -347,12 +446,21 @@ impl Workspace {
                     .when(enabled, |row| {
                         row.cursor_pointer()
                             .hover(move |style| style.bg(rgb(theme.menu_selected)))
-                            .when(menu.selected == Some(index), |row| {
+                            .when(panel.selected == Some(index), |row| {
                                 row.bg(rgb(theme.menu_selected))
                             })
+                            .on_mouse_move(cx.listener(move |workspace, _, _, cx| {
+                                workspace.select_menu_row(depth, index, submenu, cx);
+                            }))
                             .on_click(cx.listener(move |workspace, _, window, cx| {
                                 cx.stop_propagation();
-                                workspace.activate_app_menu_command(command.clone(), window, cx);
+                                workspace.activate_menu_row(
+                                    depth,
+                                    index,
+                                    action.clone(),
+                                    window,
+                                    cx,
+                                );
                             }))
                     })
                     .child(
@@ -367,14 +475,9 @@ impl Workspace {
                             })
                             .when(icon.is_none() && checked, |slot| slot.child("✓")),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .child(item.label.to_string()),
-                    )
+                    .child(div().min_w_0().flex_1().truncate().child(label))
                     .when(icon.is_some() && checked, |row| row.child("✓"))
+                    .when(submenu.is_some(), |row| row.child("›"))
                     .when_some(shortcut, |row, shortcut| {
                         row.child(
                             div()
@@ -450,6 +553,90 @@ mod tests {
     }
 
     #[gpui::test]
+    fn recent_submenu_groups_reopen_and_clear_without_closing_tabs(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recent.md");
+        std::fs::write(&path, "note").unwrap();
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![], window, cx));
+        let groups = |w: &Workspace| {
+            Category::Recent
+                .items(w)
+                .into_iter()
+                .map(|item| item.separator)
+                .collect::<Vec<_>>()
+        };
+        workspace.update_in(visual, |w, window, cx| {
+            assert_eq!(groups(w), [false, true]);
+            w.open_path(path.clone(), window, cx);
+            assert_eq!(groups(w), [false, true, true]);
+            w.open_path(dir.path().into(), window, cx);
+            assert_eq!(groups(w), [false, true, true, true]);
+        });
+        visual.run_until_parked();
+        workspace.update_in(visual, |w, window, cx| w.close_tab(w.active, window, cx));
+        click(visual, "title-app-icon");
+        let trigger = visual
+            .debug_bounds("app-menu-item-app_menu.open_recent")
+            .unwrap();
+        visual.simulate_mouse_move(trigger.center(), None, Default::default());
+        assert!(visual.debug_bounds("app-menu-submenu").is_some());
+        visual.simulate_keystrokes("left");
+        assert!(visual.debug_bounds("app-menu-submenu").is_none());
+        visual.simulate_keystrokes("right down enter");
+        visual.run_until_parked();
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.tabs.len(), 1);
+            assert_eq!(
+                w.tabs[0].path(cx),
+                Some(path.canonicalize().unwrap().as_path())
+            );
+            assert!(w.closed_files.is_empty());
+            assert_eq!(w.recent_files.len(), 1);
+        });
+        click(visual, "title-app-icon");
+        click(visual, "app-menu-item-app_menu.open_recent");
+        click(visual, "app-menu-item-app_menu.clear_recent");
+        workspace.read_with(visual, |w, _| {
+            assert_eq!(groups(w), [false, true]);
+            assert_eq!(w.tabs.len(), 1);
+            assert_eq!(w.folders.roots.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn save_as_changes_the_active_file_only_after_success(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("first.txt");
+        let copy = dir.path().join("copy.txt");
+        std::fs::write(&source, "original").unwrap();
+        std::fs::write(&copy, "previous destination").unwrap();
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![source.clone()], window, cx));
+        visual.run_until_parked();
+        visual.simulate_keystrokes("ctrl-end");
+        visual.simulate_input(" edited");
+        for dest in [None, Some(copy.clone())] {
+            click(visual, "title-app-icon");
+            click(visual, "app-menu-item-app_menu.save_as");
+            visual.simulate_new_path_selection(|_| dest.clone());
+            visual.run_until_parked();
+            workspace.read_with(visual, |w, cx| {
+                let doc = w.active_menu_document().unwrap().read(cx);
+                assert_eq!(
+                    doc.path().unwrap().canonicalize().unwrap(),
+                    dest.as_ref().unwrap_or(&source).canonicalize().unwrap()
+                );
+                assert_eq!(doc.is_dirty(), dest.is_none());
+            });
+        }
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "original");
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "original edited");
+    }
+
+    #[gpui::test]
     fn export_command_is_available_only_for_markdown(cx: &mut TestAppContext) {
         use crate::commands::Command::ExportPdf;
         cx.update(theme::init);
@@ -487,7 +674,7 @@ mod tests {
         assert_eq!(file.left(), bar.left());
         assert_eq!(dropdown.left(), file.left());
         assert!(dropdown.top() >= title.bottom());
-        for category in Category::ALL {
+        for category in Category::TOP_LEVEL {
             assert!(visual.debug_bounds(category.label()).is_some());
         }
         for selector in [
@@ -579,11 +766,11 @@ mod tests {
             visual.debug_bounds("app_menu.file").unwrap().left()
         );
         workspace.read_with(visual, |workspace, _| {
-            let menu = workspace.app_menu.as_ref().unwrap();
+            let menu = &workspace.app_menu.as_ref().unwrap().panels[0];
             assert!(menu.category == Category::File);
             let items = menu.category.items(workspace);
-            // After Quit and Settings, skip disabled save/close items to Open Folder.
-            assert_eq!(items[menu.selected.unwrap()].id, "workspace.open_folder");
+            // After Quit and Settings, skip disabled document commands.
+            assert_eq!(items[menu.selected.unwrap()].id, "app_menu.open_recent");
         });
         visual.simulate_keystrokes("down down down enter");
         assert!(visual.debug_bounds("app-menu").is_none());

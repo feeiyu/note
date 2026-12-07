@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/i18n", "crates/release_channel", "crates/text", "crates/note_comments", "crates/language", "crates/theme", "crates/settings", "crates/settings_ui", "crates/ui", "crates/mermaid", "crates/media", "crates/pdf_export", "crates/drawing", "crates/drawing_ui", "crates/vim", "crates/editor", "crates/onboarding", "crates/workspace", "crates/note"]
+members = ["crates/file_paths", "crates/i18n", "crates/release_channel", "crates/text", "crates/note_comments", "crates/language", "crates/theme", "crates/settings", "crates/settings_ui", "crates/ui", "crates/mermaid", "crates/media", "crates/pdf_export", "crates/drawing", "crates/drawing_ui", "crates/vim", "crates/editor", "crates/onboarding", "crates/workspace", "crates/note"]
 default-members = ["crates/note"]
 resolver = "2"
 
@@ -9,6 +9,7 @@ license = "Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
+file_paths = { path = "crates/file_paths" }
 i18n = { path = "crates/i18n" }
 release_channel = { path = "crates/release_channel" }
 text = { path = "crates/text" }
