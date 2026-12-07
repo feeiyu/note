@@ -85,7 +85,7 @@ impl FileErrors {
                 .cloned()
                 .unwrap_or_else(|| error.to_string().into());
             i18n::Message::new("project_search.file_error")
-                .arg("path", path.display().to_string())
+                .arg("path", i18n::display_path(path))
                 .arg("error", message)
         });
     }

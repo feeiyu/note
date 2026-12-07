@@ -196,13 +196,13 @@ pub fn load_image_pixels(path: &Path) -> Result<(image::RgbaImage, (u32, u32)), 
     use std::io::Read;
     let read_error = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::NotFound => {
-            Message::new("media.not_found").arg("path", path.display().to_string())
+            Message::new("media.not_found").arg("path", i18n::display_path(path))
         }
         std::io::ErrorKind::PermissionDenied => {
-            Message::new("media.permission").arg("path", path.display().to_string())
+            Message::new("media.permission").arg("path", i18n::display_path(path))
         }
         _ => Message::new("media.read_failed")
-            .arg("path", path.display().to_string())
+            .arg("path", i18n::display_path(path))
             .arg("error", error.to_string()),
     };
     if !std::fs::metadata(path).map_err(&read_error)?.is_file() {

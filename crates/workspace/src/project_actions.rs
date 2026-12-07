@@ -124,7 +124,7 @@ impl Operation {
                         result.map_err(|e| {
                             std::io::Error::other(
                                 i18n::Message::new("comments.partial_remove")
-                                    .arg("path", sidecar.display().to_string())
+                                    .arg("path", i18n::display_path(sidecar))
                                     .arg("error", e.to_string()),
                             )
                         })?;
@@ -287,8 +287,7 @@ fn comment_companion(document: &Path) -> std::io::Result<Option<PathBuf>> {
     match path.symlink_metadata() {
         Ok(m) if m.is_file() => Ok(Some(path)),
         Ok(_) => Err(std::io::Error::other(
-            i18n::Message::new("comments.invalid_companion")
-                .arg("path", path.display().to_string()),
+            i18n::Message::new("comments.invalid_companion").arg("path", i18n::display_path(path)),
         )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -306,7 +305,7 @@ fn move_with_comments(from: &Path, to: &Path) -> std::io::Result<()> {
             Ok(_) => {
                 return Err(std::io::Error::other(
                     i18n::Message::new("comments.target_exists")
-                        .arg("path", target.display().to_string()),
+                        .arg("path", i18n::display_path(target)),
                 ));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -328,7 +327,7 @@ fn move_with_comments(from: &Path, to: &Path) -> std::io::Result<()> {
         move_no_replace(&target, &source).map_err(|rollback| {
             std::io::Error::other(
                 i18n::Message::new("comments.partial_move")
-                    .arg("path", target.display().to_string())
+                    .arg("path", i18n::display_path(&target))
                     .arg("error", rollback.to_string()),
             )
         })?;
@@ -542,7 +541,7 @@ impl Workspace {
         if let Some(path) = &self.folders.selected
             && let Some(relative) = relative_entry_path(path, &self.folders.roots)
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(relative.display().to_string()));
+            cx.write_to_clipboard(ClipboardItem::new_string(i18n::display_path(relative)));
         }
     }
 
@@ -553,7 +552,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(path) = &self.folders.selected {
-            cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+            cx.write_to_clipboard(ClipboardItem::new_string(i18n::display_path(path)));
         }
     }
 
@@ -638,12 +637,16 @@ impl Workspace {
             let sidecar = note_comments::storage::path_for(&path);
             detail.push_str(&i18n::t!(
                 "comments.remove_detail",
-                path = sidecar.display()
+                path = i18n::display_path(sidecar)
             ));
         }
         let prompt = window.prompt(
             PromptLevel::Warning,
-            &i18n::t!("files.confirm", action = label, path = path.display()),
+            &i18n::t!(
+                "files.confirm",
+                action = label,
+                path = i18n::display_path(&path)
+            ),
             Some(&detail),
             &[i18n::t!("common.cancel"), label],
             cx,
@@ -1403,7 +1406,7 @@ mod tests {
             visual.update(|_, cx| {
                 assert_eq!(
                     cx.read_from_clipboard().unwrap().text().unwrap(),
-                    expected.display().to_string()
+                    i18n::display_path(expected)
                 );
             });
         }

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+i18n.workspace = true
 serde = { version = "1", features = ["derive"] }
 # Native fractional scene coordinates must survive official JSON round-trips.
 serde_json = { version = "1", features = ["float_roundtrip"] }

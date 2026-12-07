@@ -53,7 +53,9 @@ pub(super) struct Auxiliary {
     #[serde(default)]
     pub onboarding_completed: Option<bool>,
     #[serde(default)]
-    pub recent_folders: Vec<PathBuf>,
+    pub recent_folders: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    pub recent_files: Vec<PathBuf>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

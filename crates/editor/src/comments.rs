@@ -30,8 +30,7 @@ pub(super) fn check_new_destination(path: &std::path::Path) -> io::Result<()> {
     let companion = storage::path_for(path);
     match companion.symlink_metadata() {
         Ok(_) => Err(io::Error::other(
-            i18n::Message::new("comments.target_exists")
-                .arg("path", companion.display().to_string()),
+            i18n::Message::new("comments.target_exists").arg("path", i18n::display_path(companion)),
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -135,7 +134,9 @@ enum SidecarState {
     Unavailable,
     Ready,
     Writing,
-    WritingThenSave,
+    WritingThenSave {
+        save_as: bool,
+    },
 }
 
 #[derive(Default)]
@@ -175,6 +176,10 @@ pub struct CommentSnapshot {
 type Saved = (Arc<Review>, Baseline);
 
 impl CommentSnapshot {
+    pub(super) fn reset_disk_baseline(&mut self) {
+        self.baseline = None;
+    }
+
     fn checkpoint(&self, rope: &Rope) -> io::Result<Review> {
         let mut next = self.file.as_ref().clone();
         next.checkpoint(rope, &self.locations)?;
@@ -226,15 +231,15 @@ impl Comments {
     pub(super) fn writing(&self) -> bool {
         matches!(
             self.state,
-            SidecarState::Writing | SidecarState::WritingThenSave
+            SidecarState::Writing | SidecarState::WritingThenSave { .. }
         )
     }
 
-    pub(super) fn defer_document_save(&mut self) -> bool {
+    pub(super) fn defer_document_save(&mut self, save_as: bool) -> bool {
         if !self.writing() {
             return false;
         }
-        self.state = SidecarState::WritingThenSave;
+        self.state = SidecarState::WritingThenSave { save_as };
         true
     }
 
@@ -823,9 +828,8 @@ impl Editor {
             let result = task.await;
             entity
                 .update(cx, |editor, cx| {
-                    let save_document =
-                        std::mem::replace(&mut editor.comments.state, SidecarState::Ready)
-                            == SidecarState::WritingThenSave;
+                    let previous =
+                        std::mem::replace(&mut editor.comments.state, SidecarState::Ready);
                     match result {
                         Ok((file, baseline, rebound, posted)) => {
                             if let Some(id) = removed {
@@ -871,8 +875,8 @@ impl Editor {
                             editor.comment_error(err, cx);
                         }
                     }
-                    if save_document {
-                        editor.save(cx);
+                    if let SidecarState::WritingThenSave { save_as } = previous {
+                        editor.save_document(save_as, cx);
                     } else {
                         editor.refresh_comments(cx);
                     }

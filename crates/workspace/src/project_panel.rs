@@ -515,7 +515,7 @@ impl Workspace {
                             workspace.folders.error = None;
                             let resume_search = keep_search && workspace.project_search_visible();
                             for path in paths {
-                                workspace.add_folder(super::workspace::canonical_path(path), cx);
+                                workspace.add_folder(path, cx);
                             }
                             if resume_search {
                                 workspace.show_project_search(
@@ -544,7 +544,10 @@ impl Workspace {
     }
 
     pub(super) fn add_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let path = super::workspace::canonical_path(path);
+        self.add_resolved_folder(super::workspace::canonical_path(path), cx);
+    }
+
+    pub(super) fn add_resolved_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.remember_folder(path.clone());
         self.open_project_panel();
         if !self.folders.roots.contains(&path) {
@@ -591,7 +594,7 @@ impl Workspace {
                         Err(error) => {
                             workspace.folders.expand_pending.remove(&path);
                             workspace.show_project_error(
-                                i18n::Message::new("files.read_directory_failed").arg("path", path.display().to_string()).arg("error", error.to_string()), cx);
+                                i18n::Message::new("files.read_directory_failed").arg("path", i18n::display_path(&path)).arg("error", error.to_string()), cx);
                             match previous {
                                 Some(Directory::Loading(_, Some(entries))) => Directory::Loaded(entries),
                                 _ => Directory::Failed,
@@ -744,10 +747,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let expanded = self.folders.expanded.contains(path);
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy();
+        let name = i18n::display_path(path.file_name().unwrap_or(path.as_os_str()));
         let icon = entry_icon(path, is_dir, expanded);
         let creating = self
             .folders
@@ -755,7 +755,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|edit| edit.is_creation());
         let selected = !creating && self.folders.selected.as_ref() == Some(path);
-        let tooltip = path.to_string_lossy().into_owned();
+        let tooltip = i18n::display_path(path);
         let target = path.clone();
         let context_target = path.clone();
         let drop_target = path.clone();
@@ -810,7 +810,7 @@ impl Workspace {
                         .line_height(ui::u(NAME_LINE_HEIGHT))
                         .debug_selector(move || format!("directory-label-{row_index}"))
                         .truncate()
-                        .child(name.into_owned())
+                        .child(name)
                         .into_any_element()
                 })
                 .when(self.folders.menu.is_none() && !renaming, |row| {
@@ -832,9 +832,7 @@ impl Workspace {
                 .when(!renaming && !self.folders.roots.contains(path), |row| {
                     row.on_drag(
                         super::project_actions::DraggedEntry(path.clone()),
-                        |entry, _, _, cx| {
-                            cx.new(|_| PathTip(entry.0.to_string_lossy().into_owned()))
-                        },
+                        |entry, _, _, cx| cx.new(|_| PathTip(i18n::display_path(&entry.0))),
                     )
                 })
                 .when(is_dir, |row| {

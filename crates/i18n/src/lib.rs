@@ -5,6 +5,47 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+/// Format a filesystem path for people, not for subsequent filesystem access.
+pub fn display_path(path: impl AsRef<std::path::Path>) -> String {
+    let path = path.as_ref().to_string_lossy();
+    #[cfg(windows)]
+    if let Some(display) = windows_display_path(&path) {
+        return display;
+    }
+    path.into_owned()
+}
+
+#[cfg(any(windows, test))]
+fn windows_display_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    // Other namespaces (e.g. Volume{GUID}) have no ordinary drive spelling.
+    let bytes = rest.as_bytes();
+    (bytes.first()?.is_ascii_alphabetic() && rest.get(1..3) == Some(r":\")).then(|| rest.to_owned())
+}
+
+#[test]
+fn windows_display_paths_preserve_the_drive_or_network_share() {
+    assert_eq!(
+        windows_display_path(r"\\?\C:\笔记\a.md").as_deref(),
+        Some(r"C:\笔记\a.md")
+    );
+    assert_eq!(
+        windows_display_path(r"\\?\UNC\server\share\a").as_deref(),
+        Some(r"\\server\share\a")
+    );
+    for path in [
+        r"C:\a",
+        r"\\server\share",
+        r"\\?\Volume{abc}\a",
+        r"\\.\pipe\name",
+    ] {
+        assert!(windows_display_path(path).is_none());
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
     #[default]

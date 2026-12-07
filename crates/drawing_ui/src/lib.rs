@@ -59,6 +59,7 @@ pub fn init_shortcuts(cx: &mut App) {
 }
 
 pub enum DrawingEvent {
+    FileLoaded,
     Close,
     New,
     Cycle(isize),
@@ -278,6 +279,7 @@ impl DrawingEditor {
                                 this.document = Document::new(loaded.scene);
                                 this.container = loaded.container;
                                 this.external.baseline = Some(bytes);
+                                cx.emit(DrawingEvent::FileLoaded);
                             }
                             Err(error) => {
                                 this.load_failed = true;
@@ -462,11 +464,7 @@ impl DrawingEditor {
     }
 
     fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let same_path = self.path.as_ref() == Some(&path);
-        if self.is_busy() || (same_path && self.external.pending.is_some()) {
-            if same_path && self.external.pending.is_some() {
-                cx.emit(DrawingEvent::ExternalChange);
-            }
+        if self.is_busy() {
             return;
         }
         self.saving = true;
@@ -474,9 +472,20 @@ impl DrawingEditor {
         let snapshot = self.document.snapshot();
         let copy = snapshot.clone();
         let destination = path.clone();
+        let source = self.path.clone();
+        let pending = self.external.pending.is_some();
         let baseline = self.external.baseline.clone();
         let container = self.container.clone();
         let task = cx.background_executor().spawn(async move {
+            let same_path = file_paths::same_save_target(source.as_deref(), &destination).map_err(
+                |source| drawing::Error::Io {
+                    path: destination.clone(),
+                    source,
+                },
+            )?;
+            if same_path && pending {
+                return Ok(None);
+            }
             // Save As is an explicit destination choice; capture its current
             // bytes too, so a later change during the write is still detected.
             let baseline = if same_path {
@@ -492,6 +501,7 @@ impl DrawingEditor {
                 Limits::default(),
                 baseline.as_deref().map(Vec::as_slice),
             )
+            .map(Some)
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -499,7 +509,8 @@ impl DrawingEditor {
                 .update(cx, |this, cx| {
                     this.saving = false;
                     match result {
-                        Ok(bytes) => {
+                        Ok(None) => cx.emit(DrawingEvent::ExternalChange),
+                        Ok(Some(bytes)) => {
                             let bytes = std::sync::Arc::new(bytes);
                             this.path = Some(path.clone());
                             this.document.mark_saved(&snapshot);

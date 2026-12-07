@@ -106,7 +106,7 @@ impl Workspace {
             parts.push(
                 root.file_name()
                     .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| root.display().to_string()),
+                    .unwrap_or_else(|| i18n::display_path(root)),
             );
         }
         parts.push("Note".into());

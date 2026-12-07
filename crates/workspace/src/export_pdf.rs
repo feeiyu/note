@@ -46,7 +46,7 @@ impl Workspace {
                         Ok(Some(path)) => (
                             PromptLevel::Info,
                             i18n::t!("pdf.exported"),
-                            path.display().to_string(),
+                            i18n::display_path(path),
                         ),
                         Err(error) => (
                             PromptLevel::Warning,

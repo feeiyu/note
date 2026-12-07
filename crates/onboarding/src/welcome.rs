@@ -94,8 +94,8 @@ pub(super) fn render(recent_folders: &[PathBuf], cx: &App, handler: &Handler) ->
                                 let label = path
                                     .file_name()
                                     .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| path.display().to_string());
-                                let tooltip = path.display().to_string();
+                                    .unwrap_or_else(|| i18n::display_path(path));
+                                let tooltip = i18n::display_path(path);
                                 row(
                                     format!("welcome-recent-{index}"),
                                     label,

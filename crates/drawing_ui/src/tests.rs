@@ -660,6 +660,32 @@ fn save_failure_is_retryable_and_save_as_does_not_move_path_on_failure(cx: &mut 
 }
 
 #[gpui::test]
+fn save_as_alias_checks_the_original_disk_contents(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drawing.excalidraw");
+    let (editor, visual) = open(cx);
+    editor.update(visual, |e, cx| e.save_to(path.clone(), cx));
+    visual.run_until_parked();
+    draw(visual, "rectangle", [100., 100.], [200., 200.]);
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let alias = sub.join("..").join("drawing.excalidraw");
+    std::fs::write(&path, "changed externally").unwrap();
+    editor.update_in(visual, |e, window, cx| e.save(true, window, cx));
+    visual.simulate_new_path_selection(|_| Some(alias));
+    visual.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "changed externally"
+    );
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.path(), Some(path.as_path()));
+        assert!(e.is_dirty());
+        assert!(e.error.is_some());
+    });
+}
+
+#[gpui::test]
 fn unsupported_file_cannot_be_edited_or_overwritten(cx: &mut TestAppContext) {
     cx.update(theme::init);
     let directory = tempfile::tempdir().unwrap();

@@ -598,6 +598,77 @@ fn recent_folders_are_ordered_deduplicated_and_survive_restart(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn clearing_recent_history_survives_restore_of_open_files_and_roots(cx: &mut TestAppContext) {
+    use crate::commands::Command;
+    cx.update(theme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("session.sqlite");
+    let file = dir.path().join("note.md");
+    std::fs::write(&file, "note").unwrap();
+    let paths = vec![file.clone(), dir.path().to_owned()];
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::with_session(paths, Ok(db.clone()), window, cx));
+    visual.run_until_parked();
+    close_session(workspace, visual);
+    let (workspace, visual) = cx
+        .add_window_view(|window, cx| Workspace::with_session(vec![], Ok(db.clone()), window, cx));
+    workspace.update_in(visual, |w, window, cx| {
+        assert_eq!(w.recent_files, [file.canonicalize().unwrap()]);
+        assert_eq!(w.recent_folders, [dir.path().canonicalize().unwrap()]);
+        w.run_app_menu_command(Command::ClearRecent, window, cx);
+    });
+    close_session(workspace, visual);
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::with_session(vec![], Ok(db), window, cx));
+    workspace.read_with(visual, |w, _| {
+        assert_eq!(w.tabs.len(), 1);
+        assert_eq!(w.folders.roots.len(), 1);
+        assert!(w.recent_files.is_empty() && w.recent_folders.is_empty());
+    });
+    close_session(workspace, visual);
+}
+
+#[gpui::test]
+fn reopen_closed_retries_missing_and_unreadable_files_until_loaded(cx: &mut TestAppContext) {
+    use crate::commands::Command;
+    cx.update(theme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("offline.md");
+    std::fs::write(&path, "original").unwrap();
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(vec![path.clone()], window, cx));
+    visual.run_until_parked();
+    workspace.update_in(visual, |w, window, cx| w.close_tab(w.active, window, cx));
+    let reopen = |visual: &mut VisualTestContext| {
+        workspace.update_in(visual, |w, window, cx| {
+            w.run_app_menu_command(Command::ReopenClosed, window, cx)
+        });
+        visual.run_until_parked();
+    };
+    std::fs::remove_file(&path).unwrap();
+    reopen(visual);
+    workspace.read_with(visual, |w, _| {
+        assert!(w.tabs.is_empty());
+        assert_eq!(w.closed_files.len(), 1);
+    });
+    // Metadata now succeeds but the editor cannot decode the file.
+    std::fs::write(&path, [0xff]).unwrap();
+    reopen(visual);
+    let id = workspace.read_with(visual, |w, _| {
+        assert_eq!(w.closed_files.len(), 1);
+        w.active
+    });
+    std::fs::write(&path, "online again").unwrap();
+    reopen(visual);
+    workspace.read_with(visual, |w, cx| {
+        assert!(w.closed_files.is_empty());
+        assert_eq!(w.tabs.len(), 1);
+        assert_eq!(w.active, id);
+        assert!(w.tabs[0].editor.read(cx).path().is_some());
+    });
+}
+
+#[gpui::test]
 fn unavailable_recent_folder_keeps_welcome_and_reports_the_error(cx: &mut TestAppContext) {
     cx.update(theme::init);
     let directory = tempfile::tempdir().unwrap();

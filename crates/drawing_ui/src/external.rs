@@ -37,6 +37,12 @@ fn read_update(path: &Path, baseline: Option<&[u8]>) -> Result<Option<DiskUpdate
 }
 
 impl DrawingEditor {
+    pub fn retry_open(&mut self, cx: &mut Context<Self>) {
+        if self.load_failed {
+            self.refresh_from_disk(cx);
+        }
+    }
+
     pub(crate) fn refresh_pending_disk_read(&mut self, cx: &mut Context<Self>) {
         if self.external.requested {
             self.refresh_from_disk(cx);
@@ -122,7 +128,9 @@ impl DrawingEditor {
                     self.external.baseline = bytes.clone();
                     self.external.pending = None;
                     self.set_selection(HashSet::new());
-                    self.load_failed = false;
+                    if std::mem::take(&mut self.load_failed) {
+                        cx.emit(DrawingEvent::FileLoaded);
+                    }
                     self.error = None;
                     return;
                 }
@@ -153,7 +161,9 @@ impl DrawingEditor {
                         Ok(_) => {
                             self.document.mark_saved(&self.document.snapshot());
                             self.set_selection(HashSet::new());
-                            self.load_failed = false;
+                            if std::mem::take(&mut self.load_failed) {
+                                cx.emit(DrawingEvent::FileLoaded);
+                            }
                         }
                         Err(error) => {
                             self.error = Some(error.to_string());

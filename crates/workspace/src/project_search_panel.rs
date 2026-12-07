@@ -921,18 +921,15 @@ impl Workspace {
                 match item {
                     Row::File(index) => {
                         let file = &results.files[index];
-                        let name = file
-                            .label
-                            .file_name()
-                            .unwrap_or(file.label.as_os_str())
-                            .to_string_lossy()
-                            .into_owned();
+                        let name = i18n::display_path(
+                            file.label.file_name().unwrap_or(file.label.as_os_str()),
+                        );
                         let parent = file
                             .label
                             .parent()
-                            .map(|path| path.display().to_string())
+                            .map(i18n::display_path)
                             .unwrap_or_default();
-                        let full_path = file.path.display().to_string();
+                        let full_path = i18n::display_path(&file.path);
                         let icon = if ready.collapsed.contains(&index) {
                             Icon::ChevronRight
                         } else {

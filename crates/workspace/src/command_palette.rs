@@ -1,6 +1,6 @@
 //! A one-shot picker over the same commands as the application menu.
 use super::*;
-use crate::commands::{Category, Command, Item};
+use crate::commands::{Category, Command, Item, MenuAction};
 use gpui::prelude::*;
 use std::ops::Range;
 
@@ -81,6 +81,21 @@ impl Label {
 }
 
 impl Candidate {
+    fn collect(category: Category, workspace: &Workspace, cx: &App, into: &mut Vec<Self>) {
+        for item in category.items(workspace) {
+            if !item.action.enabled(workspace, cx) {
+                continue;
+            }
+            match item.action {
+                MenuAction::Submenu(child) => Self::collect(child, workspace, cx, into),
+                MenuAction::Run(Command::ShowPalette) => {}
+                MenuAction::Run(_) => {
+                    into.push(Self::new(category, item, i18n::__current_locale()))
+                }
+            }
+        }
+    }
+
     fn new(category: Category, item: Item, locale: i18n::Locale) -> Self {
         let primary = Label::new(locale, category, &item);
         let english = (locale != i18n::Locale::English)
@@ -246,20 +261,10 @@ impl Workspace {
                 workspace.dismiss_command_palette(window, cx);
             }
         });
-        let locale = i18n::__current_locale();
-        let candidates = Category::ALL
-            .into_iter()
-            .flat_map(|category| {
-                category
-                    .items(self)
-                    .into_iter()
-                    .map(move |item| (category, item))
-            })
-            .filter(|(_, item)| {
-                !matches!(item.command, Command::ShowPalette) && item.command.enabled(self, cx)
-            })
-            .map(|(category, item)| Candidate::new(category, item, locale))
-            .collect();
+        let mut candidates = Vec::new();
+        for category in Category::TOP_LEVEL {
+            Candidate::collect(category, self, cx, &mut candidates);
+        }
         let mut palette = Palette {
             input,
             return_focus,
@@ -295,12 +300,15 @@ impl Workspace {
             return;
         };
         let item = &palette.candidates[candidate].item;
-        if !item.command.enabled(self, cx) {
+        let MenuAction::Run(command) = &item.action else {
+            return;
+        };
+        if !command.enabled(self, cx) {
             return;
         }
-        let command = item.command.clone();
-        // Recent folder entries use positional IDs; they must not rank a different path later.
-        if !matches!(command, Command::OpenRecent(_)) {
+        let command = command.clone();
+        // History entries use positional IDs; they must not rank a different path later.
+        if !matches!(command, Command::OpenRecent(..)) {
             self.recent_commands.retain(|id| id != &item.id);
             self.recent_commands.insert(0, item.id.clone());
             self.recent_commands.truncate(12);
