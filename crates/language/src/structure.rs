@@ -324,7 +324,7 @@ impl BlockIndex {
                 )
                 && matches!(parent, Some("document" | "block_quote"))
             {
-                let lines = flow_lines(source, node, depth);
+                let lines = block_lines(source, node, depth);
                 if kind == "paragraph" {
                     if depth == 0 {
                         index.index_paragraph(source, lines, scope, math_rows, image_rows);
@@ -352,7 +352,7 @@ impl BlockIndex {
                     if let Some(depth) = depth {
                         index
                             .flow
-                            .open_quote(depth, flow_lines(source, node, depth - 1));
+                            .open_quote(depth, block_lines(source, node, depth - 1));
                     }
                     quotes.push((node.id(), depth));
                 }
@@ -589,7 +589,7 @@ impl BlockIndex {
     }
 }
 
-fn flow_lines(
+pub(super) fn block_lines(
     snapshot: &Snapshot,
     node: tree_sitter::Node<'_>,
     quote_depth: usize,
@@ -602,7 +602,9 @@ fn flow_lines(
             let quote_end = if quote_depth == 0 {
                 0
             } else {
-                BlockPrefix::parse(&line_window(snapshot, end.row, 0))
+                let source = line_window(snapshot, end.row, 0);
+                BlockPrefix::parse(&source)
+                    .in_quote(&source, quote_depth)
                     .quote_markers
                     .iter()
                     .take(quote_depth)

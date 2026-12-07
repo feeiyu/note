@@ -22,7 +22,7 @@ pub(super) fn body(snapshot: &Snapshot, document: Option<&Path>) -> Result<Array
         asset_bytes: 0,
         event_count: 0,
     };
-    let options = Options::ENABLE_STRIKETHROUGH
+    let options = language::INLINE_STYLE_OPTIONS
         | Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES

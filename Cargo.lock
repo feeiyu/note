@@ -3917,7 +3917,7 @@ name = "language"
 version = "0.0.1"
 dependencies = [
  "codebook-tree-sitter-latex",
- "pulldown-cmark",
+ "pulldown-cmark 0.13.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4365,7 +4365,7 @@ dependencies = [
  "libm",
  "manatee",
  "merman-core",
- "pulldown-cmark",
+ "pulldown-cmark 0.13.4",
  "quick-xml 0.41.0",
  "roughr-merman",
  "roxmltree 0.21.1",
@@ -5183,7 +5183,7 @@ dependencies = [
  "language",
  "media",
  "mermaid",
- "pulldown-cmark",
+ "pulldown-cmark 0.13.1",
  "tempfile",
  "text",
  "typst",
@@ -5559,9 +5559,8 @@ dependencies = [
 
 [[package]]
 name = "pulldown-cmark"
-version = "0.13.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9f068eba8e7071c5f9511831b44f32c740d5adf574e990f946ddb53db2f314e"
+version = "0.13.1"
+source = "git+https://github.com/pulldown-cmark/pulldown-cmark?rev=a9dc6d93641238c5256e6e7a6a6ed072483c6e5e#a9dc6d93641238c5256e6e7a6a6ed072483c6e5e"
 dependencies = [
  "bitflags 2.13.2",
  "getopts",
@@ -5571,10 +5570,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9f068eba8e7071c5f9511831b44f32c740d5adf574e990f946ddb53db2f314e"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "pulldown-cmark-escape"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
+source = "git+https://github.com/pulldown-cmark/pulldown-cmark?rev=a9dc6d93641238c5256e6e7a6a6ed072483c6e5e#a9dc6d93641238c5256e6e7a6a6ed072483c6e5e"
 
 [[package]]
 name = "pulp"

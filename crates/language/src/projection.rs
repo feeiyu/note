@@ -389,7 +389,7 @@ impl Projection {
         active: bool,
         on_text: impl FnMut(&Range<usize>),
     ) -> Self {
-        let prefix = BlockPrefix::parse(source);
+        let prefix = BlockPrefix::parse(source).in_quote(source, context.quote_depth);
         let mut result = Self::with_quote(source, &prefix, context);
         result.indent = prefix.indent;
         result.prefix_end = prefix.content_start;
@@ -693,7 +693,7 @@ impl Projection {
         let mut overlays = Vec::new();
         let mut html = Vec::new();
         let callback = |link: pulldown_cmark::BrokenLink<'_>| definitions.link(&link.reference);
-        let mut options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
+        let mut options = crate::INLINE_STYLE_OPTIONS | Options::ENABLE_FOOTNOTES;
         if body_start.is_some() {
             options |= Options::ENABLE_TASKLISTS;
         }
@@ -1067,7 +1067,7 @@ impl Projection {
         let mut remove = vec![false; source.len()];
         let mut insert: std::collections::BTreeMap<usize, Vec<(usize, String)>> =
             std::collections::BTreeMap::new();
-        let events = Parser::new_ext(&wrapped, Options::ENABLE_STRIKETHROUGH)
+        let events = Parser::new_ext(&wrapped, crate::INLINE_STYLE_OPTIONS)
             .into_offset_iter()
             .collect();
         for (event, full) in highlight::events(&wrapped, events) {

@@ -3278,9 +3278,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn bare_separator_in_a_quote_renders_like_a_spaced_separator(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let measure = |cx: &mut TestAppContext, separator| {
+            let source = format!("> **hello**\n{separator}\n> - item");
+            let (editor, visual) =
+                cx.add_window_view(|_, cx| Editor::with_contents(None, &source, cx));
+            visual.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(400.)));
+                    editor
+                        .measure_surface(bounds, window, cx)
+                        .into_iter()
+                        .map(|r| {
+                            (
+                                r.row,
+                                r.projection.rich.text.clone(),
+                                r.projection.quote_depth,
+                                r.origin,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+        };
+        assert_eq!(measure(cx, ">"), measure(cx, "> "));
+    }
+
+    #[gpui::test]
     fn empty_quote_rows_keep_borders_caret_and_enter_exit(cx: &mut TestAppContext) {
         cx.update(theme::init);
-        let source = "> first\n> \n> \n> \n> > nested\n> > \n> > \n> > \n> > last\n";
+        let source = "> first\n> \n> \n> \n> > nested\n> >\n> >\n> > \n> > last\n";
         let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
         visual.update(|window, cx| {
             editor.update(cx, |editor, cx| {
@@ -3322,7 +3350,7 @@ mod tests {
                         .projection
                         .rich
                         .text,
-                    "> > "
+                    "> >"
                 );
                 editor.source_mode = false;
                 let end = editor.line_end(6);

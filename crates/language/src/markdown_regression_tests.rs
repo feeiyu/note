@@ -199,10 +199,12 @@ fn chained_list_markers_render_each_level_and_map_back_to_source() {
 }
 
 #[test]
-fn spaced_empty_quote_rows_keep_depth_and_caret_mapping() {
+fn empty_quote_rows_keep_depth_and_caret_mapping() {
     for eol in ["\n", "\r\n"] {
         for (source, row, depth, remaining) in [
             ("> first\n> \n> last", 1, 1, ""),
+            ("> **hello**\n>\n> - item", 1, 1, ""),
+            ("> > first\n> >\n> > last", 1, 2, "> "),
             ("> \n> first", 0, 1, ""),
             ("> first\n> ", 1, 1, ""),
             ("> first\n> \n", 1, 1, ""),
@@ -238,10 +240,9 @@ fn spaced_empty_quote_rows_keep_depth_and_caret_mapping() {
 }
 
 #[test]
-fn unspaced_quote_markers_stay_literal_even_inside_existing_quotes() {
+fn unspaced_quote_openers_and_nonempty_unspaced_text_stay_literal() {
     for eol in ["\n", "\r\n"] {
         for (line, text, depth) in [
-            (">", ">", 0),
             (">\t", ">\t", 0),
             (">text", ">text", 0),
             ("> >", ">", 1),
@@ -365,6 +366,44 @@ fn references_resolve_outside_the_current_line_and_definitions_stay_visible() {
     let p = Projection::inline_with_definitions("**[table][ref]**", &definitions);
     assert_eq!(p.rich.text, "table");
     assert_eq!(p.links.len(), 1);
+}
+
+#[test]
+fn chinese_list_labels_ending_in_punctuation_are_bold_without_a_space() {
+    for (label, rest) in [
+        (
+            "选中单元格：",
+            "从一个单元格拖到另一个单元格，即可选中一片矩形区域。",
+        ),
+        (
+            "选中整行或整列：",
+            "点击行或列的灰色手柄。按住 Shift 可以扩大选区。",
+        ),
+    ] {
+        let body = format!("**{label}**{rest}");
+        let list = format!("- {body}");
+        let rows = project_document(&list);
+        let cell = Projection::inline(&body);
+        let preview = inline_preview(&body);
+        for rich in [&rows[0].rich, &cell.rich, &preview] {
+            assert_eq!(rich.text, format!("{label}{rest}"));
+            let bold: Vec<_> = rich
+                .spans
+                .iter()
+                .filter(|s| s.style == Style::Bold)
+                .map(|s| &rich.text[s.bytes.clone()])
+                .collect();
+            assert_eq!(bold, [label]);
+        }
+        assert_eq!(rows[0].display_to_source(0), "- **".len());
+        assert_eq!(
+            Projection::clear_formats(&body, 2..2 + label.len()),
+            format!("{label}{rest}")
+        );
+    }
+    let literal = Projection::markdown("`**标签：**正文`", false);
+    assert_eq!(literal.rich.text, "**标签：**正文");
+    assert!(!literal.rich.spans.iter().any(|s| s.style == Style::Bold));
 }
 
 #[test]

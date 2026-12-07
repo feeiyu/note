@@ -153,10 +153,7 @@ fn list_indent_with_syntax(
         if current.kind() == "list_item"
             && current.start_position() == tree_sitter::Point::new(row, marker.range.start)
         {
-            let position = current.end_position();
-            let ending = BlockPrefix::parse(&line_window(effective, position.row, 0));
-            let container = ending.quote_markers.last().map_or(0, |r| r.end);
-            last = Some(position.row + usize::from(position.column > container));
+            last = Some(structure::block_lines(effective, current, prefix.quote_markers.len()).end);
             break;
         }
         node = current.parent();
@@ -271,6 +268,27 @@ mod tests {
         let plan = list_indent_with_syntax(&snapshot, child, false, syntax).unwrap();
         assert_eq!(plan.rows, child..child + 1);
         assert_eq!(plan.columns, 2);
+    }
+
+    #[test]
+    fn nested_item_extent_includes_children_but_not_the_next_sibling() {
+        for quote in ["", "> "] {
+            let source = [
+                "- parent",
+                "  - first",
+                "  - middle",
+                "    - child",
+                "  - last",
+            ]
+            .map(|line| format!("{quote}{line}"))
+            .join("\n");
+            let snapshot = text::Buffer::new(text::Rope::from_str(&source)).snapshot();
+            for (outdent, columns) in [(false, 2), (true, -2)] {
+                let plan = list_indent(&snapshot, 2, outdent).unwrap();
+                assert_eq!(plan.rows, 2..4);
+                assert_eq!(plan.columns, columns);
+            }
+        }
     }
 
     #[test]

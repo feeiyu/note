@@ -510,9 +510,17 @@ impl Editor {
         cx.notify();
     }
 
-    /// When a source position lies in hidden markup, place insertion at the
-    /// corresponding visible caret, rather than before a heading/list marker.
+    /// Map to a visible caret, including the separate stop on a list marker.
     pub(crate) fn rendered_caret(&self, position: usize) -> usize {
+        self.map_rendered_caret(position, false)
+    }
+
+    /// Vim's first-nonblank insertion starts in the body, not on a list marker.
+    pub(super) fn rendered_line_insert_start(&self, first_nonblank: usize) -> usize {
+        self.map_rendered_caret(first_nonblank, true)
+    }
+
+    fn map_rendered_caret(&self, position: usize, line_insert_start: bool) -> usize {
         if let Some(range) = self.code_language_range() {
             return position.clamp(range.start, range.end);
         }
@@ -556,14 +564,18 @@ impl Editor {
             // A closing fence has no painted row. At EOF use the last body
             // caret; otherwise place the caret in the following visible line.
             return if row + 1 < rope.len_lines() {
-                self.rendered_caret(rope.line_to_char(row + 1))
+                self.map_rendered_caret(rope.line_to_char(row + 1), line_insert_start)
             } else {
                 self.visual_edge(row.saturating_sub(1), true)
             };
         }
-        let local = rope.char_to_byte(position).saturating_sub(start);
-        if projection.bullet.is_some() && projection.bullet_start == Some(local) {
-            return position;
+        let mut local = rope.char_to_byte(position).saturating_sub(start);
+        if projection.bullet.is_some() {
+            if line_insert_start {
+                local = local.max(projection.prefix_end);
+            } else if projection.bullet_start == Some(local) {
+                return position;
+            }
         }
         rope.byte_to_char(start + projection.display_to_source(projection.source_to_display(local)))
     }
@@ -1466,17 +1478,20 @@ impl Editor {
         let snapshot = self.buffer.snapshot();
         let row = snapshot.rope.char_to_line(self.cursor);
         let source = line_window(&snapshot, row, 0);
-        let prefix = BlockPrefix::parse(&source);
-        let Some(marker) = prefix.quote_markers.last() else {
-            return false;
-        };
         if self.cursor != self.line_end(row)
-            || prefix.blank_quote_depth(&source).is_none()
             || snapshot.rope.line(row).len_chars() > language::ROW_CHARS
+            || !source.contains('>')
         {
             return false;
         }
         let context = self.edit_block_context(&snapshot, row);
+        let prefix = BlockPrefix::parse(&source).in_quote(&source, context.quote_depth);
+        let Some(marker) = prefix.quote_markers.last() else {
+            return false;
+        };
+        if prefix.blank_quote_depth(&source).is_none() {
+            return false;
+        }
         let depth = prefix.quote_markers.len();
         let Some(opening) = context.flow.quote_start else {
             return false;
@@ -1496,7 +1511,7 @@ impl Editor {
             && self.hidden_block_separator(&snapshot, row - 1)
         {
             let previous = line_window(&snapshot, row - 1, 0);
-            let prefix = BlockPrefix::parse(&previous);
+            let prefix = BlockPrefix::parse(&previous).in_quote(&previous, depth);
             let marker = &prefix.quote_markers[depth - 1];
             (
                 snapshot.rope.line_to_char(row - 1) + previous[..marker.start].chars().count(),

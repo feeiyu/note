@@ -248,6 +248,20 @@ impl BlockPrefix {
             .then_some(self.quote_markers.len())
     }
 
+    pub(super) fn ends_in_bare_quote(&self, source: &str) -> bool {
+        source[self.quote_prefix(source).len()..].trim_start_matches([' ', '\t']) == ">"
+    }
+
+    /// A final `>` needs no space to separate blocks in an existing quote.
+    /// Only consume it at a confirmed depth: a newly typed opener stays visible.
+    pub fn in_quote(mut self, source: &str, depth: usize) -> Self {
+        if depth == self.quote_markers.len() + 1 && self.ends_in_bare_quote(source) {
+            self.quote_markers.push(source.len() - 1..source.len());
+            self.content_start = source.len();
+        }
+        self
+    }
+
     pub(super) fn quote_depth_at(&self, column: usize) -> Option<usize> {
         self.quote_markers
             .iter()
@@ -385,7 +399,7 @@ pub struct LineEdit {
 }
 
 pub fn newline_edit(source: &str, cursor: usize, context: &BlockContext, eol: &str) -> LineEdit {
-    let prefix = BlockPrefix::parse(source);
+    let prefix = BlockPrefix::parse(source).in_quote(source, context.quote_depth);
     if context.fence == Some(FenceRole::Open)
         && !context.closed_fence
         && let Some(fence) = FenceMarker::parse(source)

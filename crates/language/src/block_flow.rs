@@ -481,7 +481,7 @@ fn is_unindented_blank(snapshot: &Snapshot, row: usize, quote_depth: usize) -> b
     }
     let line = Cow::from(line);
     let source = line.trim_end_matches(['\r', '\n']);
-    let prefix = BlockPrefix::parse(source);
+    let prefix = BlockPrefix::parse(source).in_quote(source, quote_depth);
     prefix.quote_prefix(source).len() == source.len()
 }
 
@@ -503,7 +503,13 @@ pub fn blank_row_depth(snapshot: &Snapshot, row: usize) -> Option<usize> {
         None => Some(0),
         Some(b'>') => {
             let source = Cow::from(line);
-            BlockPrefix::parse(&source).blank_quote_depth(&source)
+            let source = source.trim_end_matches(['\r', '\n']);
+            let prefix = BlockPrefix::parse(source);
+            if prefix.ends_in_bare_quote(source) {
+                Some(prefix.quote_markers.len() + 1)
+            } else {
+                prefix.blank_quote_depth(source)
+            }
         }
         _ => None,
     }
@@ -544,7 +550,7 @@ mod tests {
             None,
             None,
             None,
-            None,
+            Some(1),
             None,
             Some(0),
         ];

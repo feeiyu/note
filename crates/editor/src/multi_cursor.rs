@@ -489,13 +489,19 @@ impl Editor {
                         ..e
                     };
                 }
-                e.collapse(
-                    if position == InsertPosition::First || self.code_language.is_some() {
-                        self.rendered_caret(head)
-                    } else {
-                        head
-                    },
-                )
+                // Normal `a` advances one source grapheme. That can land
+                // inside a rendered marker (e.g. between `-` and its space).
+                // Visual `A` already has the selection's exclusive end.
+                let head = if position == InsertPosition::First {
+                    self.rendered_line_insert_start(head)
+                } else if (position == InsertPosition::After && !self.vim.is_visual())
+                    || self.code_language.is_some()
+                {
+                    self.rendered_caret(head)
+                } else {
+                    head
+                };
+                e.collapse(head)
             })
             .collect();
         self.vim.set_mode(Some(Mode::Insert));
@@ -800,7 +806,7 @@ impl Editor {
                 continue;
             }
             let position = if edge == InsertPosition::First {
-                self.rendered_caret(raw)
+                self.rendered_line_insert_start(raw)
             } else {
                 raw
             };

@@ -1373,6 +1373,7 @@ fn block_context_raw<'a>(
         block.closed_fence = false;
         fence = None;
     }
+    let prefix = prefix.in_quote(&source, block.quote_depth);
     if source[prefix.content_start..].starts_with('>') {
         block.quote_depth = prefix.quote_markers.len();
     }
@@ -1576,11 +1577,12 @@ fn resolve_table_context(
     }
 }
 
+/// Inline styling must agree across editing, preview and export.
+pub const INLINE_STYLE_OPTIONS: Options =
+    Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_CJK_FRIENDLY_EMPHASIS);
+
 pub fn inline_preview(source: &str) -> RichLine {
-    let parser = InlineParser::new_ext(
-        source,
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
-    );
+    let parser = InlineParser::new_ext(source, INLINE_STYLE_OPTIONS | Options::ENABLE_TASKLISTS);
     if source.contains("==") {
         let events = highlight::events(source, parser.into_offset_iter().collect());
         preview_events(events.map(|(e, _)| e))

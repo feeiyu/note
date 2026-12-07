@@ -2,6 +2,64 @@ use crate::Editor;
 use gpui::TestAppContext;
 
 #[gpui::test]
+fn vim_first_insert_preserves_rendered_list_prefix(cx: &mut TestAppContext) {
+    use crate::{basic_shortcut_tests::focused_editor, vim::Mode};
+    cx.update(theme::init);
+    for (source, source_mode, keys, expected) in [
+        ("- item", false, "shift-i w", "- witem"),
+        ("  12. 中文", false, "shift-i w", "  12. w中文"),
+        ("> - [x] todo", false, "shift-i w", "> - [x] wtodo"),
+        ("- - item", false, "shift-i w", "- - witem"),
+        ("- ", false, "shift-i w", "- w"),
+        ("- item", true, "shift-i w", "w- item"),
+        (
+            "- one\n- two",
+            false,
+            "shift-v k g shift-i w",
+            "- wone\n- wtwo",
+        ),
+    ] {
+        let (editor, visual) = focused_editor(cx, source, |e| {
+            e.source_mode = source_mode;
+            e.vim.set_mode(Some(Mode::Normal));
+            e.cursor = source.chars().count() - 1;
+            e.anchor = e.cursor;
+        });
+        visual.simulate_keystrokes(keys);
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), expected, "{source:?}");
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+fn vim_append_after_rendered_list_marker(cx: &mut TestAppContext) {
+    use crate::{basic_shortcut_tests::focused_editor, vim::Mode};
+    cx.update(theme::init);
+    for (source, marker, source_mode, expected) in [
+        ("- item", 0, false, "- bitem"),
+        ("> *   item", 2, false, "> *   bitem"),
+        ("12. 中文", 0, false, "12. b中文"),
+        ("- [ ] todo", 0, false, "- [ ] btodo"),
+        ("- ", 0, false, "- b"),
+        ("- item", 0, true, "-b item"),
+    ] {
+        let (editor, visual) = focused_editor(cx, source, |e| {
+            e.source_mode = source_mode;
+            e.vim.set_mode(Some(Mode::Normal));
+            e.cursor = marker;
+            e.anchor = marker;
+        });
+        visual.simulate_keystrokes("a b");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), expected, "{source:?}");
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
 fn list_soft_break_and_vim_open_align_and_join_the_item_body(cx: &mut TestAppContext) {
     use crate::{basic_shortcut_tests::focused_editor, vim::Mode};
     cx.update(theme::init);
@@ -903,6 +961,12 @@ fn tab_nests_a_list_item_under_the_previous_sibling_and_undoes(cx: &mut TestAppC
     for (source, cursor, expected, shift) in [
         ("- hello\n- abc", 13, "- hello\n  - abc", 2),
         ("- 中文\n- abc", 10, "- 中文\n  - abc", 2),
+        (
+            "- item1\n  - subitem1\n  - subitem2\n  - subitem3",
+            25,
+            "- item1\n  - subitem1\n    - subitem2\n  - subitem3",
+            2,
+        ),
         (
             "- hello\n- abc\n  - child\n- last",
             13,
