@@ -42,6 +42,8 @@ icons! {
     Close => "close",
     Code => "code",
     PreviewCode => "preview_code",
+    Calendar => "calendar",
+    Tag => "tag",
     Copy => "copy",
     Maximize => "maximize",
     Plus => "plus",

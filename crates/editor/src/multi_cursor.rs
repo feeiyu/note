@@ -704,6 +704,9 @@ impl Editor {
     }
 
     pub(super) fn editable_cursor_block(&self, snapshot: &text::Snapshot, row: usize) -> bool {
+        if self.collapsed_properties_at(snapshot, row).is_some() {
+            return false;
+        }
         let context = self.edit_block_context(snapshot, row);
         if context.unverified
             || self.hides_block_separator(row, &context)

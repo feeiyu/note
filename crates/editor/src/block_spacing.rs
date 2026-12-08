@@ -22,6 +22,7 @@ impl Editor {
         context.block_separator()
             && self.uses_block_spacing()
             && self.editing_formula_at(row).is_none()
+            && !self.editing_properties_at(row)
     }
 
     pub(super) fn cached_separator(&self, snapshot: &text::Snapshot, row: usize) -> Option<bool> {

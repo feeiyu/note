@@ -13,6 +13,7 @@ mod empty_document_hint;
 mod external;
 mod folding;
 mod formatting;
+mod front_matter;
 mod highlight;
 mod image_paste;
 mod images;
@@ -156,6 +157,8 @@ pub struct Editor {
     mermaid: ::media::MermaidCache,
     formulae: ::media::FormulaCache,
     preview_edit: Option<media::PreviewEdit>,
+    properties: front_matter::Cache,
+    property_draft: Option<front_matter::Draft>,
     retired_images: ::media::RetiredImages,
     images: ::media::ImageCache,
     drawings: drawing::DrawingCache,
@@ -343,6 +346,8 @@ impl Editor {
             mermaid: ::media::MermaidCache::default(),
             formulae: ::media::FormulaCache::default(),
             preview_edit: None,
+            properties: Default::default(),
+            property_draft: None,
             retired_images: ::media::RetiredImages::default(),
             images: ::media::ImageCache::default(),
             drawings: Default::default(),
@@ -461,6 +466,7 @@ impl Editor {
 
     /// End transient interactions when the containing workspace switches tabs.
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
+        self.property_draft = None;
         self.discard_mermaid_inspector();
         self.dismiss_comment_navigation();
         self.context_menu = None;
@@ -479,9 +485,15 @@ impl Editor {
             let mut row = self.top;
             while row < end {
                 let preview_end = self
-                    .mermaid_at(row)
-                    .filter(|diagram| self.preview_edit_mode_at(diagram.lines.start).is_none())
-                    .map(|diagram| diagram.lines.end)
+                    .collapsed_properties_at(&snapshot, row)
+                    .map(|p| p.lines.end)
+                    .or_else(|| {
+                        self.mermaid_at(row)
+                            .filter(|diagram| {
+                                self.preview_edit_mode_at(diagram.lines.start).is_none()
+                            })
+                            .map(|diagram| diagram.lines.end)
+                    })
                     .or_else(|| {
                         // Coverage is an upper bound, not a paint decision. During an
                         // edit rebase, the caret can still refer to the previous rope.

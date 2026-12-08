@@ -3921,6 +3921,7 @@ dependencies = [
  "pulldown-cmark 0.13.1",
  "serde",
  "serde_json",
+ "serde_yaml",
  "tempfile",
  "text",
  "tree-sitter",

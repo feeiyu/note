@@ -14,6 +14,7 @@ mod code_tests;
 mod compact;
 mod definitions;
 mod display_math;
+pub mod front_matter;
 mod highlight;
 mod image;
 pub use definitions::{Definitions, Footnote};

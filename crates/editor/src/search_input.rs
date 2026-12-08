@@ -55,6 +55,13 @@ impl SearchInput {
         self
     }
 
+    pub(super) fn set_placeholder_key(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        if self.placeholder_key != Some(key) {
+            self.placeholder_key = Some(key);
+            cx.notify();
+        }
+    }
+
     /// Center a compact standalone field without changing caret/hit-test geometry.
     pub fn centered(mut self, font_size: f32) -> Self {
         self.centered = true;
@@ -221,12 +228,12 @@ impl SearchInput {
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let command = key.modifiers.control || key.modifiers.platform;
+        if self.marked.is_some() && matches!(key.key.as_str(), "enter" | "escape") {
+            // A composition keystroke is not a submit/cancel gesture.
+            cx.stop_propagation();
+            return;
+        }
         if self.multiline.is_some() {
-            if self.marked.is_some() && matches!(key.key.as_str(), "enter" | "escape") {
-                // A composition keystroke is not a submit/cancel gesture.
-                cx.stop_propagation();
-                return;
-            }
             if key.key == "enter" && !command && !key.modifiers.alt {
                 self.replace(self.selection(), "\n", cx);
                 cx.stop_propagation();
@@ -274,7 +281,9 @@ impl SearchInput {
                 }
             }
             "left" | "right" | "home" | "end" | "up" | "down"
-                if !matches!(key.key.as_str(), "up" | "down") || platform =>
+                if !matches!(key.key.as_str(), "up" | "down")
+                    || platform
+                    || (self.multiline.is_none() && key.modifiers.shift) =>
             {
                 self.cursor = match key.key.as_str() {
                     "home" | "up" => 0,
@@ -476,9 +485,19 @@ impl Render for SearchInput {
                         let byte = layout
                             .closest_index_for_x(event.position.x - this.origin.x)
                             .min(this.text.len_bytes());
-                        this.cursor = this.text.byte_to_char(byte);
-                        if !event.modifiers.shift {
-                            this.anchor = this.cursor;
+                        match event.click_count {
+                            2 => {
+                                let range = text::word_range(&this.text.to_string(), byte);
+                                this.anchor = this.text.byte_to_char(range.start);
+                                this.cursor = this.text.byte_to_char(range.end);
+                            }
+                            3.. => this.select_all(cx),
+                            _ => {
+                                this.cursor = this.text.byte_to_char(byte);
+                                if !event.modifiers.shift {
+                                    this.anchor = this.cursor;
+                                }
+                            }
                         }
                     }
                     cx.stop_propagation();
@@ -673,6 +692,48 @@ mod tests {
         input.read_with(visual, |field, _| {
             assert_eq!(field.text, "a🦀\nbetween\r\n你")
         });
+    }
+
+    #[gpui::test]
+    fn single_line_pointer_and_vertical_selection(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (input, v) = cx.add_window_view(|w, cx| {
+            let mut input = SearchInput::standalone("", cx);
+            input.set("标签 one two", cx);
+            w.focus(&input.focus, cx);
+            input
+        });
+        let size = size(px(210.), px(28.));
+        v.simulate_resize(size);
+        v.draw(point(px(0.), px(0.)), size, |_, _| {
+            input.clone().into_any_element()
+        });
+        let p = input.read_with(v, |f, _| {
+            f.origin
+                + point(
+                    f.layout.as_ref().unwrap().x_for_index("标签 o".len()),
+                    px(5.),
+                )
+        });
+        for (click_count, expected) in [(2, 3..6), (3, 0..10)] {
+            v.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                click_count,
+                position: p,
+                ..Default::default()
+            });
+            v.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                click_count,
+                position: p,
+                ..Default::default()
+            });
+            input.read_with(v, |f, _| assert_eq!(f.selection(), expected));
+        }
+        v.simulate_keystrokes("home right right shift-down");
+        input.read_with(v, |f, _| assert_eq!(f.selection(), 2..10));
+        v.simulate_keystrokes("shift-up");
+        input.read_with(v, |f, _| assert_eq!(f.selection(), 0..2));
     }
 
     #[gpui::test]

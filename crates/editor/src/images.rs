@@ -206,6 +206,9 @@ impl Editor {
 
     pub(crate) fn image_at(&self, row: usize) -> Option<ImageEmbed> {
         let snapshot = self.buffer.snapshot();
+        if self.editing_properties_at(row) {
+            return None;
+        }
         if snapshot.rope.line(row).len_chars() > language::ROW_CHARS {
             return None;
         }

@@ -323,7 +323,7 @@ impl Editor {
         } else {
             self.display_math_at(&snapshot, row).is_some()
         };
-        if !self.is_markdown() || formula_source {
+        if !self.is_markdown() || formula_source || self.editing_properties_at(row) {
             let mut projection = Projection::plain(&source, false);
             projection.expand_tabs(self.tab_width);
             return (start, projection);
@@ -1531,6 +1531,10 @@ impl Editor {
     }
 
     pub(super) fn insert_newline_inner(&mut self, cx: &mut Context<Self>) {
+        if self.editing_properties_at(self.buffer.rope().char_to_line(self.cursor)) {
+            self.replace(self.selection(), self.vim_eol(), cx);
+            return;
+        }
         if !self.is_markdown() {
             self.insert_text(self.vim_eol(), cx);
             return;

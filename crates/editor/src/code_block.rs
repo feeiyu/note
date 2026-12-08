@@ -772,6 +772,7 @@ impl Editor {
             diagram: None,
             image: None,
             toc: None,
+            properties: None,
             formula: None,
             formula_source: false,
             code_last: false,

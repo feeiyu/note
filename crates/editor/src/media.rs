@@ -36,6 +36,7 @@ pub(super) enum PreviewBlock {
     Mermaid(Range<usize>),
     Formula(FormulaEdit),
     Toc(Range<usize>),
+    Properties(Range<usize>),
 }
 
 impl PreviewBlock {
@@ -48,9 +49,11 @@ impl PreviewBlock {
 
     fn lines(&self) -> &Range<usize> {
         match self {
-            Self::Image(lines) | Self::Drawing(lines) | Self::Mermaid(lines) | Self::Toc(lines) => {
-                lines
-            }
+            Self::Image(lines)
+            | Self::Drawing(lines)
+            | Self::Mermaid(lines)
+            | Self::Toc(lines)
+            | Self::Properties(lines) => lines,
             Self::Formula(edit) => &edit.block.lines,
         }
     }
@@ -61,7 +64,7 @@ impl PreviewBlock {
             Self::Drawing(_) => Some(PreviewKind::Drawing),
             Self::Mermaid(_) => Some(PreviewKind::Mermaid),
             Self::Formula(_) => Some(PreviewKind::Formula),
-            Self::Toc(_) => None,
+            Self::Toc(_) | Self::Properties(_) => None,
         }
     }
 }
@@ -136,6 +139,9 @@ impl Editor {
         if self.preview_edit_mode_at(row).is_some() {
             return None;
         }
+        if let Some(p) = self.collapsed_properties_at(&self.buffer.snapshot(), row) {
+            return Some(0..rope.line_to_char(p.lines.end));
+        }
         if let Some(diagram) = self.mermaid_at(row)
             && diagram.bytes.contains(&rope.char_to_byte(position))
         {
@@ -200,6 +206,13 @@ impl Editor {
     }
 
     pub(crate) fn surface_cursor(&self, pointer: Point<Pixels>) -> CursorStyle {
+        if let Some(action) = self.properties_hit(pointer) {
+            return if matches!(action, crate::front_matter::Action::Select) {
+                CursorStyle::Arrow
+            } else {
+                CursorStyle::PointingHand
+            };
+        }
         if self.table_drag.is_some() {
             return CursorStyle::ClosedHand;
         }
@@ -280,7 +293,7 @@ impl Editor {
         self.scrollbar_drag = None;
     }
 
-    fn finish_preview_edit(&mut self) {
+    pub(super) fn finish_preview_edit(&mut self) {
         let Some(edit) = self.preview_edit.take() else {
             return;
         };
@@ -318,6 +331,7 @@ impl Editor {
         if let Some(active) = &mut self.preview_edit {
             let keep = match &mut active.block {
                 PreviewBlock::Image(lines)
+                | PreviewBlock::Properties(lines)
                 | PreviewBlock::Drawing(lines)
                 | PreviewBlock::Mermaid(lines) => rebase_preview_lines(lines, edit),
                 PreviewBlock::Toc(lines) => rebase_preview_lines(lines, edit) && lines.len() == 1,
@@ -336,7 +350,7 @@ impl Editor {
         }
     }
 
-    fn can_edit_preview(&self) -> bool {
+    pub(super) fn can_edit_preview(&self) -> bool {
         !self.source_mode
             && !self.loading
             && !self.waiting_for_first_analysis
@@ -405,6 +419,19 @@ impl Editor {
             return false;
         }
         let selection = self.selection();
+        if let Some(p) = self.collapsed_properties_at(&snapshot, row) {
+            if trigger == PreviewEditTrigger::Caret || !selection.is_empty() {
+                return false;
+            }
+            if enabled {
+                self.begin_preview_edit(
+                    PreviewBlock::Properties(p.lines.clone()),
+                    snapshot.rope.line_to_byte(1),
+                    cx,
+                );
+            }
+            return true;
+        }
         let toc = self.is_toc_preview(row);
         if toc && trigger == PreviewEditTrigger::Caret {
             return false; // Selecting a TOC never exposes its marker.
@@ -553,7 +580,12 @@ impl Editor {
         self.place_preview_caret(self.buffer.rope().byte_to_char(byte), true, cx);
     }
 
-    fn place_preview_caret(&mut self, position: usize, reveal: bool, cx: &mut Context<Self>) {
+    pub(super) fn place_preview_caret(
+        &mut self,
+        position: usize,
+        reveal: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_multi_cursor();
         self.cursor = position;
         self.anchor = position;

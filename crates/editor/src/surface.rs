@@ -115,6 +115,7 @@ pub(crate) struct PaintedRow {
     pub diagram: Option<crate::mermaid::DiagramPaint>,
     pub image: Option<crate::images::ImagePaint>,
     pub(super) toc: Option<Box<crate::toc::Toc>>,
+    pub(super) properties: Option<Box<crate::front_matter::Card>>,
     pub formula: Option<Box<crate::display_math::FormulaPaint>>,
     /// This row was laid out as literal LaTeX, not as a Markdown block.
     pub formula_source: bool,
@@ -264,6 +265,7 @@ impl PaintedRow {
             .is_some_and(|formula| formula.collapsed())
             || self.image.as_ref().is_some_and(|image| image.collapsed)
             || self.toc.is_some()
+            || self.properties.is_some()
             || self
                 .diagram
                 .as_ref()
@@ -792,7 +794,12 @@ impl Editor {
             budget -= 1;
             let formula = self.display_math_at(&snapshot, row);
             let formula_source = formula.is_some();
-            let spacing = if formula.is_some_and(|f| row > f.lines.start) {
+            let properties = self.collapsed_properties_at(&snapshot, row);
+            let yaml_source = self.editing_properties_at(row);
+            let spacing = if properties.is_some()
+                || yaml_source
+                || formula.is_some_and(|f| row > f.lines.start)
+            {
                 Some(Default::default())
             } else {
                 self.block_spacing(&snapshot, row, column, active_setext, cx)
@@ -805,7 +812,20 @@ impl Editor {
             };
             if !self.source_mode {
                 let origin = point(bounds.left() + left, y + spacing.leading);
-                let mut formula_preview = if row >= checked_formula_until
+                let card = properties.map(|p| {
+                    Box::new(crate::front_matter::Card::layout(
+                        p,
+                        origin,
+                        width,
+                        self.property_draft.as_ref().map(|d| d.target),
+                        theme,
+                        window,
+                        cx,
+                    ))
+                });
+                let mut formula_preview = if card.is_none()
+                    && !yaml_source
+                    && row >= checked_formula_until
                     && let Some(formula) = formula.cloned()
                 {
                     checked_formula_until = formula.lines.end;
@@ -819,7 +839,7 @@ impl Editor {
                 {
                     formula_footer = formula_preview.take();
                 }
-                if formula_source {
+                if formula_source || yaml_source || card.is_some() {
                     mermaid = None;
                 } else if !mermaid
                     .as_ref()
@@ -853,6 +873,10 @@ impl Editor {
                         formula_preview
                             .as_ref()
                             .map(|preview| (preview.lines.clone(), preview.bounds))
+                    })
+                    .or_else(|| {
+                        card.as_ref()
+                            .map(|c| (c.properties.lines.clone(), c.bounds))
                     });
                 if let Some((lines, bounds)) = collapsed {
                     let height = bounds.size.height;
@@ -896,6 +920,7 @@ impl Editor {
                         diagram: diagram_preview,
                         image: None,
                         toc: None,
+                        properties: card,
                         formula: formula_preview.map(Box::new),
                         formula_source: false,
                         code_last: false,
@@ -934,7 +959,7 @@ impl Editor {
                             .max(0.);
                     }
                 }
-                if let Some(info) = table.as_ref().filter(|_| !formula_source) {
+                if let Some(info) = table.as_ref().filter(|_| !formula_source && !yaml_source) {
                     if row == info.delimiter_row() {
                         self.record_height(row, 0, 0., 1);
                         row += 1;
@@ -984,6 +1009,7 @@ impl Editor {
                                 diagram: None,
                                 image: None,
                                 toc: None,
+                                properties: None,
                                 formula: None,
                                 formula_source: false,
                                 code_last: false,
@@ -1017,6 +1043,7 @@ impl Editor {
                 && !projection.rich.block.unverified
                 && !projection.rich.block.in_fence
                 && !formula_source
+                && !yaml_source
                 && snapshot.rope.line(row).len_chars() <= ROW_CHARS
             {
                 language::ImageEmbed::from_line(&source)
@@ -1036,7 +1063,7 @@ impl Editor {
             let source_end = source_byte + language::line_window(&snapshot, row, column).len();
             let mut row_typography = self.typography.clone();
             let style = self.typography.document;
-            if formula_source {
+            if formula_source || yaml_source {
                 row_typography.buffer_font_family = self.typography.code_font_family.clone();
                 row_typography.buffer_font_size = self.typography.code_font_size;
             }
@@ -1323,6 +1350,7 @@ impl Editor {
                 diagram,
                 image,
                 toc,
+                properties: None,
                 formula,
                 formula_source,
                 code_last,
@@ -1724,6 +1752,18 @@ impl Editor {
                 if item.language.is_some() {
                     window
                         .paint_quad(fill(item.bounds, rgb(theme.code_block)).corner_radii(px(4.)));
+                }
+                if let Some(card) = &item.properties {
+                    card.paint(
+                        self.media_preview_selected(
+                            0,
+                            self.line_end(card.properties.lines.end - 1),
+                        ),
+                        theme,
+                        window,
+                        cx,
+                    );
+                    continue;
                 }
                 if let Some(toc) = &item.toc {
                     toc.paint(
@@ -2233,6 +2273,12 @@ impl Editor {
                             window,
                             cx,
                         ));
+                        controls.extend(editor.prepaint_property_draft(
+                            &surface.rows,
+                            bounds,
+                            window,
+                            cx,
+                        ));
                         controls
                     });
                     (surface, controls)
@@ -2268,6 +2314,9 @@ impl Editor {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.property_draft.take().is_some() {
+            cx.notify();
+        }
         self.dragging = false;
         self.selection_drag = None;
         self.scrollbar_drag = None;
@@ -2332,7 +2381,10 @@ impl Editor {
         if self.code_language.take().is_some() {
             self.reset_search_results();
         }
-        if self.media_mouse_down(event, window, cx) || self.formula_mouse_down(event, window, cx) {
+        if self.properties_mouse_down(event, window, cx)
+            || self.media_mouse_down(event, window, cx)
+            || self.formula_mouse_down(event, window, cx)
+        {
             return;
         }
         self.context_menu = None;
@@ -2586,7 +2638,8 @@ impl Render for Editor {
                                                     );
                                                     if !editor.outline.is_empty()
                                                         || editor.painted.iter().any(|row| {
-                                                            row.diagram.is_some()
+                                                            row.properties.is_some()
+                                                                || row.diagram.is_some()
                                                                 || row.image.is_some()
                                                                 || row.projection.rich.code
                                                         })
@@ -2629,7 +2682,8 @@ impl Render for Editor {
                                                     );
                                                     if !editor.outline.is_empty()
                                                         || editor.painted.iter().any(|row| {
-                                                            row.diagram.is_some()
+                                                            row.properties.is_some()
+                                                                || row.diagram.is_some()
                                                                 || row.image.is_some()
                                                                 || row
                                                                     .code_copy_bounds(

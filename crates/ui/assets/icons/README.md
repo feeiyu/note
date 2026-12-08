@@ -54,7 +54,8 @@ same registry as element-based controls.
 
 ## File type icons
 
-`file_text`, `file_javascript`, `file_cpp` and the workspace `search` icon are
+`calendar` and `tag` for YAML properties, `file_text`, `file_javascript`,
+`file_cpp` and the workspace `search` icon are
 original Note designs under the project's Apache-2.0 license. They use the
 same 24-unit viewBox, 2-unit stroke and theme-provided color as the functional icons.
 

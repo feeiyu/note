@@ -322,7 +322,11 @@ impl Editor {
 
     pub(crate) fn table_at(&self, row: usize) -> Option<TableInfo> {
         let snapshot = self.buffer.snapshot();
-        if self.source_mode || self.display_math_at(&snapshot, row).is_some() {
+        if self.source_mode
+            || self.editing_properties_at(row)
+            || self.collapsed_properties_at(&snapshot, row).is_some()
+            || self.display_math_at(&snapshot, row).is_some()
+        {
             return None;
         }
         if let Some(table) = self.display_table_at(&snapshot, row) {
