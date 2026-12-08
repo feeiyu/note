@@ -4,7 +4,8 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageChops, ImageDraw
 
-from mermaid_smoke import block_bounds, control_delta, controls_hidden, diagram_pixels, hover_controls
+from mermaid_smoke import (block_bounds, control_delta, controls_hidden, diagram_pixels,
+                           hover_controls, selected_preview)
 
 
 class MermaidSmokeTests(unittest.TestCase):
@@ -13,7 +14,7 @@ class MermaidSmokeTests(unittest.TestCase):
         draw = ImageDraw.Draw(image)
         left, top = origin
         right = width - 80
-        background = (237, 240, 245) if light else (30, 34, 41)
+        background = (246, 248, 250) if light else (30, 34, 41)
         draw.rectangle((left, top, right - 1, top + 179), fill=background)
         # A hovered preview control must not count as diagram content.
         if mode == "preview":
@@ -54,14 +55,25 @@ class MermaidSmokeTests(unittest.TestCase):
         image, bounds = self.panel(light=True)
         left, top, _, _ = bounds
         ImageDraw.Draw(image).rectangle(
-            (left + 140, top + 60, left + 189, top + 99), fill=(207, 218, 233))
+            (left + 140, top + 60, left + 189, top + 99), fill=(210, 227, 245))
         self.assertEqual(diagram_pixels(image), 0)
-        self.assertEqual(diagram_pixels(image, (36, 93, 168)), 2000)
+        self.assertEqual(diagram_pixels(image, light=True), 2000)
 
     def test_no_panel_does_not_match(self):
         image = Image.new("RGB", (900, 920), (40, 44, 51))
         self.assertIsNone(block_bounds(image))
         self.assertEqual(diagram_pixels(image), 0)
+
+    def test_selection_requires_outline_and_unchanged_bitmap(self):
+        before, bounds = self.panel()
+        left, top, right, bottom = bounds
+        selected = before.copy()
+        self.assertFalse(selected_preview(before, selected, bounds))
+        ImageDraw.Draw(selected).rounded_rectangle(
+            (left, top, right - 1, bottom - 1), radius=8, outline=(116, 173, 232))
+        self.assertTrue(selected_preview(before, selected, bounds))
+        selected.putpixel(((left + right) // 2, top + 12), (116, 173, 232))
+        self.assertFalse(selected_preview(before, selected, bounds))
 
     def toolbar_frames(self):
         bounds = (20, 20, 260, 140)

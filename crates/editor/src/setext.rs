@@ -133,10 +133,7 @@ mod tests {
             let worker = LanguageWorker::new();
             worker.request(
                 snapshot.clone(),
-                Viewport {
-                    lines: 0..snapshot.rope.len_lines(),
-                    column: 0,
-                },
+                Viewport::new(0..snapshot.rope.len_lines(), 0),
                 None,
                 true,
             );

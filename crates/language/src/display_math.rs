@@ -21,20 +21,22 @@ pub struct DisplayMath {
 pub struct DisplayMathIndex(Vec<DisplayMath>);
 
 impl DisplayMathIndex {
+    pub(super) fn in_viewport(&self, viewport: &crate::Viewport) -> Self {
+        let mut result = Self::default();
+        for range in viewport.ranges() {
+            let first = self.0.partition_point(|math| math.lines.end <= range.start);
+            let after = self.0.partition_point(|math| math.lines.start < range.end);
+            result.0.extend_from_slice(&self.0[first..after]);
+        }
+        result.0.dedup_by_key(|math| math.lines.start);
+        result
+    }
+
     pub fn at(&self, row: usize) -> Option<&DisplayMath> {
         let after = self.0.partition_point(|math| math.lines.start <= row);
         self.0[..after]
             .last()
             .filter(|math| math.lines.contains(&row))
-    }
-
-    pub(super) fn in_rows(&self, rows: &Range<usize>) -> Self {
-        if rows.is_empty() {
-            return Self::default();
-        }
-        let first = self.0.partition_point(|math| math.lines.end <= rows.start);
-        let after = self.0.partition_point(|math| math.lines.start < rows.end);
-        Self(self.0[first..after].to_vec())
     }
 
     pub(super) fn insert(&mut self, math: DisplayMath) {
@@ -269,7 +271,9 @@ mod tests {
         assert!(local.formulae().0.is_empty());
         let document =
             EffectiveStructure::build(&snapshot, &tree, Scope::Document, &mut || false).unwrap();
-        let viewport = document.formulae().in_rows(&(3..4));
+        let viewport = document
+            .formulae()
+            .in_viewport(&crate::Viewport::new(3..4, 0));
         assert_eq!(viewport.0.len(), 1);
         assert_eq!(viewport.at(3).unwrap().lines, 2..5);
         assert!(viewport.at(0).is_none() && viewport.at(6).is_none());

@@ -172,7 +172,9 @@ def session(text, images, additional=(), duplicate=False, *, environment=None):
                     time.sleep(0.05)
                 time.sleep(0.7)
                 ui = Session(windows[0], document, images)
-                ui.click(420, 54)
+                # open_path already focuses the requested editor. Clicking a
+                # fixed position can activate another tab before the test starts.
+                ui.focus()
                 yield ui
             finally:
                 app.terminate()

@@ -54,10 +54,7 @@ fn main() {
     let mut previews = Vec::new();
     for n in 0..12 {
         let row = buffer.rope().len_lines() * (n % 3) / 4;
-        let viewport = Viewport {
-            lines: row..(row + 40).min(buffer.rope().len_lines()),
-            column: 0,
-        };
+        let viewport = Viewport::new(row..(row + 40).min(buffer.rope().len_lines()), 0);
         let started = Instant::now();
         worker.request(buffer.snapshot(), viewport.clone(), None, false);
         loop {

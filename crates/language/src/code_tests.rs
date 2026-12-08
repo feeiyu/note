@@ -324,10 +324,7 @@ fn every_added_language_has_effective_highlights_in_fenced_rows() {
         let rendered = render_rows(
             &tree,
             &snapshot,
-            &Viewport {
-                lines: 1..case.source.lines().count() + 1,
-                column: 0,
-            },
+            &Viewport::new(1..case.source.lines().count() + 1, 0),
             &mut highlighter,
         );
         assert!(rendered.iter().all(|r| r.code));
@@ -365,10 +362,7 @@ fn every_added_language_has_effective_highlights_in_fenced_rows() {
             let scrolled = render_rows(
                 &tree,
                 &snapshot,
-                &Viewport {
-                    lines: index + 1..index + 2,
-                    column: 0,
-                },
+                &Viewport::new(index + 1..index + 2, 0),
                 &mut highlighter,
             );
             let styles = |r: &RichLine| {
@@ -438,10 +432,7 @@ fn multiline_strings_comments_and_embedded_languages_keep_context() {
         let source = format!("````{language}\n{source}````\n");
         let rendered = rows(
             &source,
-            Viewport {
-                lines: 0..source.lines().count(),
-                column: 0,
-            },
+            Viewport::new(0..source.lines().count(), 0),
             &mut Highlighter::new(),
         );
         let (row, byte) = rendered
@@ -468,14 +459,7 @@ fn large_and_unknown_blocks_stay_plain_and_do_not_load_grammars() {
     ] {
         let source = format!("```{language}\n{body}\n```\n");
         let mut highlighter = Highlighter::new();
-        let rendered = rows(
-            &source,
-            Viewport {
-                lines: 1..2,
-                column: 0,
-            },
-            &mut highlighter,
-        );
+        let rendered = rows(&source, Viewport::new(1..2, 0), &mut highlighter);
         assert!(rendered[0].code);
         assert!(rendered[0].spans.is_empty());
         assert!(highlighter.grammars.is_empty());
@@ -499,14 +483,7 @@ fn vue_explicit_languages_override_defaults_including_unsupported_ones() {
         for attribute in [format!("\"{lang}\""), lang.to_owned()] {
             let source = format!("```vue\n<{tag} lang={attribute}>\n{body}\n</{tag}>\n```\n");
             let mut highlighter = Highlighter::new();
-            let rendered = rows(
-                &source,
-                Viewport {
-                    lines: 2..3,
-                    column: 0,
-                },
-                &mut highlighter,
-            );
+            let rendered = rows(&source, Viewport::new(2..3, 0), &mut highlighter);
             if let Some(language) = expected_language {
                 assert!(highlighter.grammars.contains_key(language));
                 assert!(rendered[0].spans.iter().any(|s| s.style != Style::Text));

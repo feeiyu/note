@@ -705,10 +705,7 @@ mod tests {
             let rows = render_rows(
                 &tree,
                 &s,
-                &Viewport {
-                    lines: 0..s.rope.len_lines(),
-                    column: 0,
-                },
+                &Viewport::new(0..s.rope.len_lines(), 0),
                 &mut highlighter,
             );
             for heading in effective.outline.iter() {
@@ -790,10 +787,7 @@ mod tests {
                 render_rows(
                     &tree,
                     &s,
-                    &Viewport {
-                        lines: row..row + 30,
-                        column: 0,
-                    },
+                    &Viewport::new(row..row + 30, 0),
                     &mut highlighter,
                 );
                 assert!(Arc::ptr_eq(

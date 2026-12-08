@@ -107,7 +107,7 @@ impl Editor {
                 if self.display_analysis(snapshot).is_some_and(|analysis| {
                     !analysis.provisional
                         && analysis.revision == snapshot.revision
-                        && analysis.viewport.lines.contains(&row)
+                        && analysis.row(row).is_some()
                 }) {
                     return None;
                 }

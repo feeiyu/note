@@ -409,10 +409,7 @@ mod tests {
                 e.analysis = Some(Analysis {
                     revision: snapshot.revision,
                     display_revision: snapshot.revision,
-                    viewport: Viewport {
-                        lines: lines.clone(),
-                        column: 0,
-                    },
+                    viewport: Viewport::new(lines.clone(), 0),
                     provisional: false,
                     outline: Arc::new(Vec::new()),
                     formulae: Default::default(),

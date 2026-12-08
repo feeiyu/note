@@ -478,13 +478,20 @@ impl Editor {
         cx.notify();
     }
 
-    fn viewport(&self) -> Viewport {
+    fn visible_source_lines(&self) -> Range<usize> {
         let snapshot = self.buffer.snapshot();
         let len = snapshot.rope.len_lines();
         let mut end = (self.top + self.visible_rows).min(len);
         if !self.source_mode {
             let mut row = self.top;
             while row < end {
+                if let Some(hidden) = self.hidden_section(row) {
+                    // Layout skips a folded body without spending a display row.
+                    let next = hidden.end.min(len);
+                    end = end.saturating_add(next - row).min(len);
+                    row = next;
+                    continue;
+                }
                 let preview_end = self
                     .collapsed_properties_at(&snapshot, row)
                     .map(|p| p.lines.end)
@@ -512,24 +519,31 @@ impl Editor {
                 }
             }
         }
-        Viewport {
-            lines: self.top..end,
-            column: self.column,
+        self.top..end
+    }
+
+    fn viewport(&self) -> Viewport {
+        self.source_viewport(self.visible_source_lines())
+    }
+
+    fn source_viewport(&self, lines: Range<usize>) -> Viewport {
+        if self.source_mode || self.folded_sections.is_empty() {
+            Viewport::new(lines, self.column)
+        } else {
+            Viewport::with_folds(lines, self.column, &self.folded_sections)
         }
     }
 
     fn analysis_viewport(&self) -> Viewport {
-        let viewport = self.viewport();
+        let lines = self.visible_source_lines();
         let page = self.visible_rows.max(1);
         // Page-aligned overscan retains rows above the screen and prefetches
         // below it. Small scrolls neither evict their highlights nor enqueue a
         // different request on every frame.
-        Viewport {
-            lines: (viewport.lines.start / page * page).saturating_sub(page)
-                ..(viewport.lines.end.div_ceil(page) * page + page)
-                    .min(self.buffer.rope().len_lines()),
-            column: viewport.column,
-        }
+        self.source_viewport(
+            (lines.start / page * page).saturating_sub(page)
+                ..(lines.end.div_ceil(page) * page + page).min(self.buffer.rope().len_lines()),
+        )
     }
 
     /// Only query display data for the snapshot being edited or painted.
@@ -559,9 +573,7 @@ impl Editor {
     fn analysis_covers_viewport(&self, analysis: &Analysis) -> bool {
         let viewport = self.viewport();
         analysis.display_revision == self.buffer.snapshot().revision
-            && analysis.viewport.column == viewport.column
-            && analysis.viewport.lines.start <= viewport.lines.start
-            && analysis.viewport.lines.end >= viewport.lines.end
+            && analysis.viewport.covers(&viewport)
     }
 
     fn accept_display_analysis(&mut self, mut result: Analysis) -> bool {
