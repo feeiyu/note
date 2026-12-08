@@ -3,10 +3,12 @@ use gpui::RenderImage;
 use i18n::Message;
 use image::ImageFormat;
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock, Mutex},
+    time::Duration,
 };
+use url::Url;
 
 pub const MAX_IMAGE_FILE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -37,30 +39,103 @@ pub struct LoadedImage {
     pub natural: (u32, u32),
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum ImageSource {
+    Local(PathBuf),
+    Remote(Url),
+}
+
+impl ImageSource {
+    fn resolve(destination: &str, document: Option<&Path>) -> Result<Self, Message> {
+        if let Some((scheme, _)) = destination.split_once("://")
+            && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        {
+            let mut url = Url::parse(destination).map_err(|_| Message::new("media.invalid_url"))?;
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err(Message::new("media.invalid_url"));
+            }
+            // Fragments are not part of an HTTP request; query strings are.
+            url.set_fragment(None);
+            Ok(Self::Remote(url))
+        } else {
+            resolve_image(destination, document).map(Self::Local)
+        }
+    }
+}
+
 struct Entry {
-    path: PathBuf,
+    source: ImageSource,
     token: Arc<()>,
     result: Option<Result<LoadedImage, Message>>,
 }
 
-/// A bounded, viewport-driven local image cache. At most one job is active.
+/// Encoded responses outlive decoded previews. Scrolling can evict a GPU
+/// image without discarding its download or retrying a broken link.
+type Response = Result<Arc<[u8]>, Message>;
+
+#[derive(Default)]
+struct Downloads {
+    recent: VecDeque<(Url, Response)>,
+    bytes: usize,
+}
+
+impl Downloads {
+    fn get(&mut self, url: &Url) -> Option<Response> {
+        let index = self.recent.iter().position(|(key, _)| key == url)?;
+        let entry = self.recent.remove(index)?;
+        let result = entry.1.clone();
+        self.recent.push_back(entry);
+        Some(result)
+    }
+
+    fn insert(&mut self, url: Url, response: Response) {
+        let len = |r: &Response| r.as_ref().map_or(0, |b| b.len());
+        self.bytes += len(&response);
+        self.recent.push_back((url, response));
+        while self.bytes > 64 * 1024 * 1024 || self.recent.len() > 512 {
+            self.bytes -= len(&self.recent.pop_front().unwrap().1);
+        }
+    }
+}
+
+/// A bounded, viewport-driven image cache. At most one job is active.
 #[derive(Default)]
 pub struct ImageCache {
+    downloads: Arc<Mutex<Downloads>>,
     entries: Vec<Entry>,
-    visible: HashSet<PathBuf>,
+    visible: HashSet<ImageSource>,
     running: Option<Arc<()>>,
 }
 
 /// Opaque ticket tied to a particular cache entry, not just a reusable path.
 #[derive(Clone)]
 pub struct ImageJob {
-    path: PathBuf,
+    downloads: Arc<Mutex<Downloads>>,
+    source: ImageSource,
     token: Arc<()>,
 }
 
 impl ImageJob {
     pub fn run(&self) -> Result<LoadedImage, Message> {
-        load_image(&self.path)
+        match &self.source {
+            ImageSource::Local(path) => load_image(path),
+            ImageSource::Remote(url) => {
+                let cached = self.downloads.lock().unwrap().get(url);
+                let bytes = match cached {
+                    Some(result) => result?,
+                    None => {
+                        let result = download_image(url).map(Arc::<[u8]>::from);
+                        self.downloads
+                            .lock()
+                            .unwrap()
+                            .insert(url.clone(), result.clone());
+                        result?
+                    }
+                };
+                let (pixels, natural) = decode_pixels(&bytes)?;
+                Ok(render_image(pixels, natural))
+            }
+        }
     }
 }
 
@@ -76,14 +151,14 @@ impl ImageCache {
         document: Option<&Path>,
         retired: &mut RetiredImages,
     ) -> Result<Option<LoadedImage>, Message> {
-        let path = resolve_image(destination, document)?;
-        self.visible.insert(path.clone());
-        if !self.entries.iter().any(|entry| entry.path == path) {
+        let source = ImageSource::resolve(destination, document)?;
+        self.visible.insert(source.clone());
+        if !self.entries.iter().any(|entry| entry.source == source) {
             if self.entries.len() >= 16 {
                 if let Some(index) = self
                     .entries
                     .iter()
-                    .position(|entry| !self.visible.contains(&entry.path))
+                    .position(|entry| !self.visible.contains(&entry.source))
                 {
                     let old = self.entries.remove(index);
                     if let Some(Ok(image)) = old.result {
@@ -94,14 +169,14 @@ impl ImageCache {
                 }
             }
             self.entries.push(Entry {
-                path: path.clone(),
+                source: source.clone(),
                 token: Arc::new(()),
                 result: None,
             });
         }
         self.entries
             .iter()
-            .find(|entry| entry.path == path)
+            .find(|entry| entry.source == source)
             .and_then(|entry| entry.result.clone())
             .transpose()
     }
@@ -113,10 +188,11 @@ impl ImageCache {
         let entry = self
             .entries
             .iter()
-            .find(|entry| entry.result.is_none() && self.visible.contains(&entry.path))?;
+            .find(|entry| entry.result.is_none() && self.visible.contains(&entry.source))?;
         self.running = Some(entry.token.clone());
         Some(ImageJob {
-            path: entry.path.clone(),
+            downloads: self.downloads.clone(),
+            source: entry.source.clone(),
             token: entry.token.clone(),
         })
     }
@@ -151,6 +227,7 @@ impl ImageCache {
     }
 
     pub fn clear(&mut self, retired: &mut RetiredImages) {
+        self.downloads = Default::default();
         for entry in self.entries.drain(..) {
             if let Some(Ok(image)) = entry.result {
                 retired.retire(image.image);
@@ -162,10 +239,14 @@ impl ImageCache {
     }
 }
 
+/// Local-only resolution for disk-backed assets, including drawings and print.
 pub fn resolve_image(destination: &str, document: Option<&Path>) -> Result<PathBuf, Message> {
-    // No network requests, data URLs or file URL interpretation in this phase.
-    if destination.contains("://") || destination.starts_with("data:") {
-        return Err(Message::new("media.remote"));
+    if destination.contains("://")
+        || destination
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+    {
+        return Err(Message::new("media.not_file_path"));
     }
     let path = Path::new(destination);
     if path.is_absolute() {
@@ -179,15 +260,43 @@ pub fn resolve_image(destination: &str, document: Option<&Path>) -> Result<PathB
 
 /// Load and downsample off the UI thread, preserving the natural dimensions.
 pub fn load_image(path: &Path) -> Result<LoadedImage, Message> {
-    let (mut pixels, natural) = load_image_pixels(path)?;
+    let (pixels, natural) = load_image_pixels(path)?;
+    Ok(render_image(pixels, natural))
+}
+
+fn render_image(mut pixels: image::RgbaImage, natural: (u32, u32)) -> LoadedImage {
     // RenderImage expects unpremultiplied BGRA, not image's RGBA.
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Ok(LoadedImage {
+    LoadedImage {
         image: Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
         natural,
-    })
+    }
+}
+
+fn download_image(url: &Url) -> Result<Vec<u8>, Message> {
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+        ureq::Agent::config_builder()
+            .max_redirects(5)
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .into()
+    });
+    AGENT
+        .get(url.as_str())
+        .call()
+        .and_then(|mut response| {
+            response
+                .body_mut()
+                .with_config()
+                .limit(MAX_IMAGE_FILE_BYTES as u64)
+                .read_to_vec()
+        })
+        .map_err(|error| match error {
+            ureq::Error::BodyExceedsLimit(_) => Message::new("media.too_large"),
+            _ => Message::new("media.download_failed").arg("error", error.to_string()),
+        })
 }
 
 /// Bounded, straight RGBA pixels and natural dimensions. PDF and screen
@@ -217,14 +326,18 @@ pub fn load_image_pixels(path: &Path) -> Result<(image::RgbaImage, (u32, u32)), 
     file.take(MAX_IMAGE_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(&read_error)?;
-    let (decoded, natural) = if std::str::from_utf8(&bytes).is_ok_and(|text| {
+    decode_pixels(&bytes)
+}
+
+fn decode_pixels(bytes: &[u8]) -> Result<(image::RgbaImage, (u32, u32)), Message> {
+    let (decoded, natural) = if std::str::from_utf8(bytes).is_ok_and(|text| {
         text.trim_start_matches('\u{feff}')
             .trim_start()
             .starts_with('<')
     }) {
-        decode_svg(&bytes)?
+        decode_svg(bytes)?
     } else {
-        let (decoded, _) = decode_image(&bytes)?;
+        let (decoded, _) = decode_image(bytes)?;
         let natural = (decoded.width(), decoded.height());
         (decoded, natural)
     };

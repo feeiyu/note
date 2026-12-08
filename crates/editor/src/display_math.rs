@@ -517,7 +517,7 @@ mod tests {
         editor.read_with(visual, |e, _| {
             for (row, count) in [(2, 2), (6, 1), (8, 0)] {
                 let painted = e.painted.iter().find(|p| p.row == row).unwrap();
-                assert_eq!(painted.layout.inline_formula_count(), count, "row {row}");
+                assert_eq!(painted.layout.inline_preview_count(), count, "row {row}");
                 for range in painted.projection.inline_math.iter().take(count) {
                     let start = painted.projection.source_to_display(range.start);
                     let end = start + range.len();
@@ -537,10 +537,10 @@ mod tests {
         editor.read_with(visual, |e, _| {
             let cell = e.painted.iter().find(|p| p.row == 6).unwrap();
             assert!(
-                cell.inline_formula_at_byte(e.buffer.rope().char_to_byte(e.cursor))
+                cell.inline_preview_at_byte(e.buffer.rope().char_to_byte(e.cursor))
                     .is_some()
             );
-            assert!(e.inline_math_edit().is_none());
+            assert!(e.inline_edit().is_none());
         });
         editor.update(visual, |e, cx| {
             assert!(e.edit_preview_at_caret(settings::PreviewEditTrigger::Enter, cx))
@@ -548,7 +548,7 @@ mod tests {
         draw(visual);
         editor.read_with(visual, |e, _| {
             let cell = e.painted.iter().find(|p| p.row == 6).unwrap();
-            assert_eq!(cell.layout.inline_formula_count(), 0);
+            assert_eq!(cell.layout.inline_preview_count(), 0);
             assert!(cell.projection.rich.text.contains(r"$\frac{a}{b}$"));
             assert_eq!(e.buffer.rope().to_string(), source);
         });

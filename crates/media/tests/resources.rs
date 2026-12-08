@@ -79,6 +79,120 @@ fn paths_are_relative_to_document_not_process() {
     assert!(resolve_image("data:image/png;base64,AA", None).is_err());
 }
 
+/// Serve one image request without relying on a public host or a local file extension.
+fn serve_image(status: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}/asset?size=32", listener.local_addr().unwrap());
+    let status = status.to_owned();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut headers = BufReader::new(&socket).lines().map(Result::unwrap);
+        let request = headers.next().unwrap();
+        for header in headers {
+            if header.is_empty() {
+                break;
+            }
+        }
+        // No Content-Length: the reader must enforce its own byte limit.
+        write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\n\r\n").unwrap();
+        let _ = socket.write_all(&body);
+        request
+    });
+    (url, server)
+}
+
+#[test]
+fn remote_preview_downloads_the_query_once_and_reuses_the_decoded_image() {
+    let (url, server) = serve_image("200 OK", picture(image::ImageFormat::Png));
+    let mut cache = media::ImageCache::default();
+    let mut retired = media::RetiredImages::default();
+    assert!(cache.request(&url, None, &mut retired).unwrap().is_none());
+    let job = cache.next_job().unwrap();
+    let image = job.run().unwrap();
+    assert_eq!(image.natural, (32, 16));
+    assert_eq!(server.join().unwrap(), "GET /asset?size=32 HTTP/1.1");
+    let id = image.image.id;
+    assert!(cache.finish(job, Ok(image), &mut retired));
+    assert_eq!(
+        cache
+            .request(&format!("{url}#preview"), None, &mut retired)
+            .unwrap()
+            .unwrap()
+            .image
+            .id,
+        id
+    );
+    assert!(cache.next_job().is_none());
+
+    // Scroll far enough to evict the decoded preview. The one-shot HTTP
+    // server has already exited: a second download cannot succeed.
+    cache.begin_frame();
+    for index in 0..16 {
+        cache
+            .request(&format!("https://example.org/{index}"), None, &mut retired)
+            .unwrap();
+    }
+    cache.begin_frame();
+    assert!(cache.request(&url, None, &mut retired).unwrap().is_none());
+    let job = cache.next_job().unwrap();
+    let decoded_again = job.run().unwrap();
+    assert_ne!(decoded_again.image.id, id);
+    assert_eq!(decoded_again.natural, (32, 16));
+}
+
+#[test]
+fn remote_errors_reject_http_failures_invalid_images_and_unbounded_bodies() {
+    for (status, bytes, expected) in [
+        ("404 Not Found", picture(image::ImageFormat::Png), None),
+        (
+            "200 OK",
+            b"<html>not an image</html>".to_vec(),
+            Some("media.decode_failed"),
+        ),
+        (
+            "200 OK",
+            vec![0; MAX_IMAGE_FILE_BYTES + 1],
+            Some("media.too_large"),
+        ),
+    ] {
+        let (url, server) = serve_image(status, bytes);
+        let mut cache = media::ImageCache::default();
+        cache
+            .request(&url, None, &mut media::RetiredImages::default())
+            .unwrap();
+        let err = cache.next_job().unwrap().run().err().unwrap();
+        match expected {
+            Some(key) => assert_eq!(err.to_string(), i18n::Message::new(key).to_string()),
+            None => assert!(err.to_string().contains("404")),
+        }
+        assert_eq!(server.join().unwrap(), "GET /asset?size=32 HTTP/1.1");
+    }
+}
+
+#[test]
+fn only_http_and_https_are_remote_preview_sources() {
+    let mut cache = media::ImageCache::default();
+    let mut retired = media::RetiredImages::default();
+    for dest in [
+        "ftp://example.com/pic",
+        "file:///tmp/image",
+        "data:image/png;base64,AA",
+        "https://",
+        "https://user:pass@example.com/a",
+    ] {
+        assert!(cache.request(dest, None, &mut retired).is_err());
+    }
+    assert!(cache.next_job().is_none());
+    assert!(
+        cache
+            .request("HTTPS://example.com/image", None, &mut retired)
+            .unwrap()
+            .is_none()
+    );
+    assert!(cache.next_job().is_some());
+}
+
 #[test]
 fn attachment_formats_unique_names_and_cleanup() {
     let directory = tempfile::tempdir().unwrap();

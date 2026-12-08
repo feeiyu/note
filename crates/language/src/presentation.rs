@@ -376,7 +376,9 @@ impl Analysis {
                             .all(|b| b == first || matches!(b, b' ' | b'\t'))
                         && underline.bytes().filter(|&b| b == first).count() >= 3
                 });
-                let image = crate::ImageEmbed::from_line(&source).is_some();
+                let image = self.row(row).is_some_and(|r| {
+                    crate::ImageEmbed::with_definitions(&source, &r.block.definitions).is_some()
+                });
                 let block_start = (underline.is_empty(), heading, setext, starts_rule, image);
                 (quote_depth, alert, indent, list, nested, block_start)
             })

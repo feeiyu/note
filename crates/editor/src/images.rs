@@ -213,12 +213,17 @@ impl Editor {
             return None;
         }
         let source = language::line_window(&snapshot, row, 0);
-        let embed = ImageEmbed::from_line(&source)?;
+        if !source.trim_start().starts_with("![") {
+            return None;
+        }
         if self.input_formula_at(&snapshot, row).is_some() {
             return None;
         }
         let context = self.edit_block_context(&snapshot, row);
-        (!context.unverified && !context.in_fence).then_some(embed)
+        if context.unverified || context.in_fence {
+            return None;
+        }
+        ImageEmbed::with_definitions(&source, &context.definitions)
     }
 
     pub(crate) fn in_image_preview(&self, position: usize) -> bool {

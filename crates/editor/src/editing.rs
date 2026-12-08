@@ -413,7 +413,7 @@ impl Editor {
             && !context.in_fence
             && column == 0
             && line.len_chars() <= language::ROW_CHARS
-            && language::ImageEmbed::from_line(&source).is_some();
+            && language::ImageEmbed::with_definitions(&source, &context.definitions).is_some();
         let mut projection = if self.source_mode
             || (self.preview_edit_mode_at(row).is_some() && !context.in_fence)
         {
@@ -456,6 +456,9 @@ impl Editor {
         }
         if code && !projection.fence {
             projection.expand_tabs(self.tab_width);
+        }
+        if image_source {
+            projection.rich.block = context;
         }
         if code
             && !projection.fence
@@ -577,7 +580,22 @@ impl Editor {
                 return position;
             }
         }
-        rope.byte_to_char(start + projection.display_to_source(projection.source_to_display(local)))
+        let mapped = rope.byte_to_char(
+            start + projection.display_to_source(projection.source_to_display(local)),
+        );
+        // Text boundaries have left affinity: the end of ![alt](url) can
+        // map back to the end of `alt`. A rendered object has its own caret
+        // stops; don't move an outside caret back inside the preview.
+        if mapped != position
+            && let Some(range) = self.inline_preview_range(mapped)
+        {
+            return if position >= range.end {
+                range.end
+            } else {
+                range.start
+            };
+        }
+        mapped
     }
 
     /// An adjacent pair of fences paints a virtual body on the opening row.

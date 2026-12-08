@@ -6,7 +6,7 @@ this crate adapts its results to GPUI images and manages their cache lifetime.
 
 | Module | Responsibility |
 | --- | --- |
-| `images` | Local path resolution, bounded decoding/downsampling, visible-image cache and load tickets |
+| `images` | Local path resolution and HTTP(S) preview downloads, bounded decoding/downsampling, visible-image cache and load tickets |
 | `mermaid` | Content/theme-keyed cache, last-good previews, edit rebasing and render tickets |
 | `formula` | RaTeX display math, self-contained SVG rasterization, and a visible-only cache keyed by source, font size and ink color |
 | `attachment` | Validated, uniquely named temporary attachments; drop cancels, commit retains |
@@ -33,7 +33,10 @@ clearing followed by readmission cannot accept an old result into the new entry.
 Late/duplicate completions cannot clear a newer job's slot. Successful orphan
 results also pass through image retirement.
 
-The image cache retains at most 16 entries; Mermaid retains 8 entries and 8
+The image cache retains at most 16 decoded previews. A separate per-document
+download cache keeps encoded responses and failures (64 MiB, 512 URLs, least
+recently used first), so evicting a preview does not itself repeat HTTP I/O.
+Mermaid retains 8 entries and 8
 location mappings. Each cache has at most one dispatched job, including across
 clears. Mermaid keeps its 150ms debounce. Existing file, decode, raster and
 renderer limits are preserved.

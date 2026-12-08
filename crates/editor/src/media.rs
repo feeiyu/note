@@ -76,29 +76,29 @@ pub(super) enum PreviewEdit {
         block: PreviewBlock,
         mode: PreviewEditMode,
     },
-    /// Absolute source bytes, including both dollar signs.
-    InlineMath(Range<usize>),
+    /// Absolute source bytes of the entire inline construct, including delimiters.
+    Inline(Range<usize>),
 }
 
 impl PreviewEdit {
     pub(super) fn block(&self) -> Option<&PreviewBlock> {
         match self {
             Self::Block { block, .. } => Some(block),
-            Self::InlineMath(_) => None,
+            Self::Inline(_) => None,
         }
     }
 
     fn start_row(&self, rope: &Rope) -> usize {
         match self {
             Self::Block { block, .. } => block.lines().start,
-            Self::InlineMath(bytes) => rope.byte_to_line(bytes.start),
+            Self::Inline(bytes) => rope.byte_to_line(bytes.start),
         }
     }
 
     fn contains(&self, rope: &Rope, cursor: usize) -> bool {
         match self {
             Self::Block { block, .. } => block.lines().contains(&rope.char_to_line(cursor)),
-            Self::InlineMath(bytes) => bytes.contains(&rope.char_to_byte(cursor)),
+            Self::Inline(bytes) => bytes.contains(&rope.char_to_byte(cursor)),
         }
     }
 }
@@ -323,19 +323,19 @@ impl Editor {
         }
     }
 
-    pub(super) fn inline_math_edit(&self) -> Option<&Range<usize>> {
+    pub(super) fn inline_edit(&self) -> Option<&Range<usize>> {
         match self.preview_edit.as_ref()? {
-            PreviewEdit::InlineMath(bytes) => Some(bytes),
+            PreviewEdit::Inline(bytes) => Some(bytes),
             _ => None,
         }
     }
 
     pub(super) fn inline_edit_start(&self, base: usize) -> Option<usize> {
-        self.inline_math_edit()?.start.checked_sub(base)
+        self.inline_edit()?.start.checked_sub(base)
     }
 
-    pub(super) fn finish_inline_math_edit(&mut self) -> bool {
-        if self.inline_math_edit().is_none() {
+    pub(super) fn finish_inline_edit(&mut self) -> bool {
+        if self.inline_edit().is_none() {
             return false;
         }
         self.finish_preview_edit();
@@ -388,8 +388,8 @@ impl Editor {
         self.formulae.begin_frame();
         if let Some(active) = &mut self.preview_edit {
             let keep = match active {
-                PreviewEdit::InlineMath(range) => {
-                    crate::inline_math::rebase_inline_bytes(range, edit)
+                PreviewEdit::Inline(range) => {
+                    crate::inline_preview::rebase_inline_bytes(range, edit)
                 }
                 PreviewEdit::Block { block, .. } => match block {
                     PreviewBlock::Image(lines)
@@ -508,8 +508,15 @@ impl Editor {
                 return false;
             }
             if enabled {
-                let caret = self.buffer.rope().byte_to_char(range.start + 1);
-                self.start_preview_session(PreviewEdit::InlineMath(range));
+                let start = snapshot.rope.byte_to_char(range.start);
+                // Place the caret inside the opener: `$` for math, `![` for images.
+                let caret = start
+                    + if snapshot.rope.char(start) == '!' {
+                        2
+                    } else {
+                        1
+                    };
+                self.start_preview_session(PreviewEdit::Inline(range));
                 self.place_preview_caret(caret, true, cx);
                 if trigger != PreviewEditTrigger::VimI && self.vim.mode() == Some(vim::Mode::Normal)
                 {
@@ -752,7 +759,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn inline_formulas_select_without_a_text_cursor_and_require_explicit_edit(
+    fn inline_previews_select_without_a_text_cursor_and_require_explicit_edit(
         cx: &mut TestAppContext,
     ) {
         let directory = tempfile::tempdir().unwrap();
@@ -761,22 +768,38 @@ mod tests {
             settings::init_at(directory.path().join("settings.json"), cx);
             settings::update(cx, |s| s.preview_edit.triggers.caret = true);
         });
-        let source = "正文 $x^2$。\n\n| 表格 |\n| --- |\n| 结果 $x^2$。 |";
-        for (row, normal, key) in [
-            (0, true, "i"),
-            (0, false, "double"),
-            (4, false, "enter"),
-            (4, true, "double"),
+        image::RgbImage::new(40, 40)
+            .save(directory.path().join("tiny.png"))
+            .unwrap();
+        let source = "正文 $x^2$。\n\n| 表格 |\n| --- |\n| 结果 $x^2$。 |\n| 图 ![猫][pic] 和 ![](tiny.png) |\n\n[pic]: tiny.png";
+        for (row, normal, key, literal, opener) in [
+            (0, true, "i", "$x^2$", 1),
+            (0, false, "double", "$x^2$", 1),
+            (4, false, "enter", "$x^2$", 1),
+            (4, true, "double", "$x^2$", 1),
+            (5, false, "enter", "![猫][pic]", 2),
+            (5, false, "double", "![](tiny.png)", 2),
+            (5, true, "i", "![猫][pic]", 2),
         ] {
             let (editor, visual) = rendered_editor(cx, source);
             editor.update(visual, |e, _| {
+                e.path = Some(directory.path().join("note.md"));
                 e.vim.set_mode(normal.then_some(Mode::Normal))
             });
             draw(visual);
+            editor.update(visual, |e, cx| e.poll_images(cx));
+            visual.run_until_parked();
+            draw(visual);
             let (position, byte) = editor.read_with(visual, |e, _| {
                 let r = e.painted.iter().find(|p| p.row == row).unwrap();
-                let (math, bounds) = r.layout.formula_bounds(r.origin).next().unwrap();
-                (bounds.center(), r.source_byte + math.start)
+                let (range, bounds) = r
+                    .layout
+                    .inline_preview_bounds(r.origin)
+                    .find(|(range, _)| {
+                        &source[r.source_byte + range.start..r.source_byte + range.end] == literal
+                    })
+                    .unwrap();
+                (bounds.center(), r.source_byte + range.start)
             });
             let click = |visual: &mut VisualTestContext, click_count| {
                 visual.simulate_event(MouseDownEvent {
@@ -798,8 +821,11 @@ mod tests {
                 let e = editor.read(cx);
                 let target = e.cursor_targets.focused(window).unwrap();
                 assert!(target.position.is_none() && target.block_content.is_none());
-                assert!(e.inline_math_edit().is_none());
-                assert_eq!(e.inline_preview_bytes(e.cursor), Some(byte..byte + 5));
+                assert!(e.inline_edit().is_none());
+                assert_eq!(
+                    e.inline_preview_bytes(e.cursor),
+                    Some(byte..byte + literal.len())
+                );
             });
             if !normal {
                 visual.simulate_input("z");
@@ -814,23 +840,30 @@ mod tests {
                 draw(visual);
             }
             editor.read_with(visual, |e, _| {
-                assert_eq!(e.inline_math_edit(), Some(&(byte..byte + 5)));
+                assert_eq!(e.inline_edit(), Some(&(byte..byte + literal.len())));
                 assert!(e.vim.accepts_text());
-                assert_eq!(e.buffer.rope().char_to_byte(e.cursor), byte + 1);
+                assert_eq!(e.buffer.rope().char_to_byte(e.cursor), byte + opener);
+                let cell = e.painted.iter().find(|p| p.row == row).unwrap();
+                assert!(cell.projection.rich.text.contains(literal));
+                assert_eq!(cell.layout.inline_preview_count(), usize::from(row == 5));
             });
             visual.simulate_input("2");
             draw(visual);
             editor.read_with(visual, |e, _| {
-                assert_eq!(e.inline_math_edit(), Some(&(byte..byte + 6)))
+                assert_eq!(e.inline_edit(), Some(&(byte..byte + literal.len() + 1)))
             });
             visual.simulate_keystrokes("escape");
             draw(visual);
             editor.read_with(visual, |e, _| {
-                assert!(e.inline_math_edit().is_none());
+                assert!(e.inline_edit().is_none());
                 assert_eq!(
                     e.buffer.rope().to_string(),
-                    format!("{}2{}", &source[..byte + 1], &source[byte + 1..])
+                    format!("{}2{}", &source[..byte + opener], &source[byte + opener..])
                 );
+                let cell = e.painted.iter().find(|p| p.row == row).unwrap();
+                if row == 5 {
+                    assert_eq!(cell.layout.inline_preview_count(), 2);
+                }
             });
         }
     }
@@ -852,7 +885,7 @@ mod tests {
                     card.bounds.origin + point(px(16.), px(12.))
                 } else if row == 4 {
                     item.layout
-                        .formula_bounds(item.origin)
+                        .inline_preview_bounds(item.origin)
                         .next()
                         .unwrap()
                         .1
@@ -866,7 +899,7 @@ mod tests {
             visual.simulate_keystrokes("enter");
             draw(visual);
             editor.update(visual, |e, _| {
-                assert_eq!(e.inline_math_edit().is_some(), row == 4);
+                assert_eq!(e.inline_edit().is_some(), row == 4);
                 assert_eq!(e.editing_properties_at(1), row == 0);
                 assert_eq!(e.editing_formula_at(6).is_some(), row == 6);
                 if row == 0 {
@@ -876,7 +909,7 @@ mod tests {
                 }
                 if row != 4 {
                     assert!(
-                        !e.finish_inline_math_edit(),
+                        !e.finish_inline_edit(),
                         "inline-only Escape must leave a block edit alone"
                     );
                     assert!(e.preview_edit.is_some());
@@ -884,6 +917,59 @@ mod tests {
                 assert_eq!(e.buffer.rope().to_string(), source);
             });
         }
+    }
+
+    #[gpui::test]
+    fn vim_right_leaves_rendered_table_images(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbImage::new(40, 40)
+            .save(dir.path().join("tiny.png"))
+            .unwrap();
+        let source = "| 图 | 说明 |\n|---|---|\n| ![小图](tiny.png) | 下一格 |\n| 前![小图][pic]后 | 尾 |\n\n[pic]: tiny.png";
+        let (editor, visual) = rendered_editor(cx, source);
+        editor.update(visual, |e, _| {
+            e.path = Some(dir.path().join("note.md"));
+            e.vim.set_mode(Some(Mode::Normal));
+        });
+        draw(visual);
+        editor.update(visual, |e, cx| e.poll_images(cx));
+        visual.run_until_parked();
+        draw(visual);
+        for (row, literal) in [(2, "![小图](tiny.png)"), (3, "![小图][pic]")] {
+            let center = editor.read_with(visual, |e, _| {
+                let cell = e.painted.iter().find(|p| p.row == row).unwrap();
+                cell.layout
+                    .inline_preview_bounds(cell.origin)
+                    .next()
+                    .unwrap()
+                    .1
+                    .center()
+            });
+            let end = source[..source.find(literal).unwrap() + literal.len()]
+                .chars()
+                .count();
+            for key in ["l", "right"] {
+                visual.simulate_click(center, Default::default());
+                draw(visual);
+                visual.simulate_keystrokes(key);
+                draw(visual);
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(e.cursor, end, "{literal}: {key}");
+                    assert!(!e.in_media_preview(e.cursor));
+                    assert_eq!(e.vim.mode(), Some(Mode::Normal));
+                });
+                if row == 2 {
+                    visual.simulate_keystrokes(key);
+                    editor.read_with(visual, |e, _| {
+                        assert_eq!(e.buffer.rope().char(e.cursor), '下');
+                    });
+                }
+            }
+        }
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), source)
+        });
     }
 
     #[gpui::test]
@@ -895,7 +981,12 @@ mod tests {
                 let (row, (r, bounds)) = e
                     .painted
                     .iter()
-                    .find_map(|p| p.layout.formula_bounds(p.origin).next().map(|f| (p, f)))
+                    .find_map(|p| {
+                        p.layout
+                            .inline_preview_bounds(p.origin)
+                            .next()
+                            .map(|f| (p, f))
+                    })
                     .unwrap();
                 let start = e.buffer.rope().byte_to_char(row.source_byte + r.start);
                 (
@@ -973,7 +1064,7 @@ mod tests {
                                 expected,
                                 "{source}: {mode:?}"
                             );
-                            assert!(e.inline_math_edit().is_none());
+                            assert!(e.inline_edit().is_none());
                         });
                     }
                 }

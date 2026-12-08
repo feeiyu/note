@@ -1,10 +1,10 @@
 //! Inline previews use the same geometry for selection, hit testing and paint.
-//! The caret selects a ready formula; only an explicit action exposes its source.
+//! The caret selects a ready formula or image; an explicit action edits its source.
 use super::*;
 use crate::surface::PaintedRow;
 
 impl PaintedRow {
-    pub(super) fn inline_formula_at_byte(
+    pub(super) fn inline_preview_at_byte(
         &self,
         byte: usize,
     ) -> Option<(Range<usize>, Bounds<Pixels>)> {
@@ -13,7 +13,7 @@ impl PaintedRow {
             return None;
         }
         self.layout
-            .formula_bounds(self.origin)
+            .inline_preview_bounds(self.origin)
             .find_map(|(r, bounds)| {
                 r.contains(&local)
                     .then(|| (self.source_byte + r.start..self.source_byte + r.end, bounds))
@@ -41,7 +41,7 @@ impl Editor {
             *first = range.start;
         }
         if let Some(range) = self.inline_preview_range(*last) {
-            *last = range.end - 1; // closing ASCII '$'
+            *last = range.end - 1;
         }
     }
 
@@ -52,10 +52,10 @@ impl Editor {
         let byte = self.buffer.rope().char_to_byte(position);
         self.painted
             .iter()
-            .find_map(|row| row.inline_formula_at_byte(byte).map(|(range, _)| range))
+            .find_map(|row| row.inline_preview_at_byte(byte).map(|(range, _)| range))
     }
 
-    pub(super) fn inline_formula_mouse_down(
+    pub(super) fn inline_preview_mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
@@ -69,10 +69,12 @@ impl Editor {
             .iter()
             .filter(|r| r.bounds.contains(&event.position))
             .find_map(|row| {
-                row.layout.formula_bounds(row.origin).find_map(|(r, b)| {
-                    b.contains(&event.position)
-                        .then_some(row.source_byte + r.start)
-                })
+                row.layout
+                    .inline_preview_bounds(row.origin)
+                    .find_map(|(r, b)| {
+                        b.contains(&event.position)
+                            .then_some(row.source_byte + r.start)
+                    })
             })
         else {
             return false;
@@ -96,7 +98,7 @@ pub(super) fn rebase_inline_bytes(range: &mut Range<usize>, edit: &text::InputEd
     if edit.old_end_byte <= range.start {
         *range = range.start.saturating_add_signed(delta)..range.end.saturating_add_signed(delta);
     } else if edit.start_byte >= range.end {
-        // The active formula is before the edit.
+        // The active preview is before the edit.
     } else if edit.start_byte > range.start
         && edit.old_end_byte < range.end
         && edit.new_end_position.row == edit.start_position.row

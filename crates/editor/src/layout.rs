@@ -1,6 +1,6 @@
 //! One layout is the source of truth for painting, soft-wrap navigation,
 //! selection rectangles, mouse hit testing and IME candidate geometry.
-mod formula;
+mod inline_media;
 mod wrap;
 
 #[cfg(test)]
@@ -42,7 +42,7 @@ pub(crate) struct TextLayout {
     inline_code_background: Hsla,
     inline_code_border: Hsla,
     inline: Option<InlineLayout>,
-    formulas: Vec<formula::InlineFormula>,
+    rasters: Vec<inline_media::InlineRaster>,
 }
 
 enum InlineLayout {
@@ -546,7 +546,7 @@ impl TextLayout {
             inline_code_background: rgb(theme.syntax.inline_code_background).into(),
             inline_code_border: rgb(theme.border).into(),
             inline: pending,
-            formulas: Vec::new(),
+            rasters: Vec::new(),
             align,
         }
     }
@@ -1111,7 +1111,7 @@ impl TextLayout {
             }
             return;
         }
-        self.paint_formulas(origin, window);
+        self.paint_inline_media(origin, window);
         // Paint the normal text outside the highlighted rectangles, and the
         // same shaped glyphs with new decorations inside them. Clipping, rather
         // than shaping fragments, also preserves glyphs spanning the boundary.
@@ -1196,7 +1196,7 @@ impl TextLayout {
             }
             return;
         }
-        self.paint_formulas(origin, window);
+        self.paint_inline_media(origin, window);
         let mut origin = origin;
         for line in &self.lines {
             let bounds = Some(Bounds::new(

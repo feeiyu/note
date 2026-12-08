@@ -176,6 +176,9 @@ pub struct Projection {
     /// Source ranges including both delimiters. Keep ordinary text and its
     /// byte mapping until the renderer has a successful inline preview.
     pub inline_math: Vec<Range<usize>>,
+    /// Table image spans and their resolved destinations. Source ranges remain
+    /// stable when revealing an adjacent inline construct shifts display bytes.
+    pub cell_images: Vec<(Range<usize>, String)>,
     formats: Vec<Range<usize>>,
 }
 
@@ -553,11 +556,21 @@ impl Projection {
 
     /// Reveal the outer inline construct touching the caret, keeping all other
     /// text rendered and preserving source coordinates for editing.
-    pub fn reveal_inline(mut self, source: &str, cursor: usize) -> Self {
+    pub fn reveal_inline(self, source: &str, cursor: usize) -> Self {
         // A typeset formula is a selectable object. Moving the caret onto
         // it must not expose either its delimiters or an enclosing format.
         if self.inline_math.iter().any(|r| r.contains(&cursor)) {
             return self;
+        }
+        // A cell image is its own focus target even inside a link. Keep its
+        // source mapping for editing failed images; a ready raster occupies
+        // this entire span until its explicit edit session starts.
+        if let Some(range) = self
+            .cell_images
+            .iter()
+            .find_map(|(range, _)| range.contains(&cursor).then(|| range.clone()))
+        {
+            return self.reveal_source_range(source, range);
         }
         let Some(range) = self
             .formats
@@ -568,6 +581,13 @@ impl Projection {
         else {
             return self;
         };
+        self.reveal_source_range(source, range)
+    }
+
+    /// Render this exact source span literally, retaining the source mapping
+    /// and inline media on either side. The editor owns the active edit range
+    /// so temporarily incomplete syntax remains editable as text.
+    pub fn reveal_source_range(mut self, source: &str, range: Range<usize>) -> Self {
         let old = self.clone();
         let start = old.source_to_display(range.start);
         let end = old.source_to_display(range.end);
@@ -743,8 +763,16 @@ impl Projection {
                     return false;
                 }
                 Event::Start(tag) => {
+                    if body_start.is_none()
+                        && let Tag::Image { dest_url, .. } = &tag
+                        && !dest_url.is_empty()
+                        && range.start >= literal_block_end
+                    {
+                        self.cell_images.push((range.clone(), dest_url.to_string()));
+                        self.formats.push(range.clone());
+                    }
                     if matches!(tag, Tag::Image { .. } | Tag::CodeBlock(_)) {
-                        literal_block_end = range.end;
+                        literal_block_end = literal_block_end.max(range.end);
                     }
                     let style = match tag {
                         Tag::Strong => Style::Bold,
@@ -760,7 +788,18 @@ impl Projection {
                     }
                     styles.push(style);
                 }
-                Event::End(_) if styles.len() > 1 => {
+                Event::End(end) if styles.len() > 1 => {
+                    // Even ![](url) needs a glyph to carry its width, click
+                    // target and source mapping when the image is ready.
+                    if end == TagEnd::Image
+                        && self.cell_images.last().is_some_and(|(r, _)| *r == range)
+                        && self
+                            .glyphs
+                            .last()
+                            .is_none_or(|g| g.source.end <= range.start)
+                    {
+                        self.append("\u{fffc}", range, source, Style::Text);
+                    }
                     styles.pop();
                 }
                 Event::Text(text) => {

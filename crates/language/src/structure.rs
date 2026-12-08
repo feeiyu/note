@@ -110,6 +110,7 @@ impl EffectiveStructure {
         let mut source = None;
         let mut math_rows = Vec::new();
         let mut image_rows = Vec::new();
+        let definitions = Arc::new(Definitions::from_rope(&snapshot.rope));
         let mut item_bodies = ItemBodies::default();
         let mut items = Vec::new();
         for (row, line) in snapshot.rope.lines().enumerate() {
@@ -122,7 +123,8 @@ impl EffectiveStructure {
             if DisplayMath::possible_on_line(text) {
                 math_rows.push(row);
             }
-            if line_chars <= ROW_CHARS && text.trim_start().starts_with("![") {
+            if line_chars <= ROW_CHARS && ImageEmbed::with_definitions(text, &definitions).is_some()
+            {
                 image_rows.push(row);
             }
             let prefix = BlockPrefix::parse(text);
@@ -174,7 +176,6 @@ impl EffectiveStructure {
             return None;
         }
         let outline = Arc::new(collect_outline(outline_tree, outline_source));
-        let definitions = Arc::new(Definitions::from_rope(&snapshot.rope));
         if cancelled() {
             return None;
         }
@@ -398,9 +399,7 @@ impl BlockIndex {
             .iter()
             .take_while(|&&row| row < lines.end)
         {
-            if ImageEmbed::from_line(&line_window(source, row, 0)).is_some() {
-                media.push((row..row + 1, BlockKind::Image));
-            }
+            media.push((row..row + 1, BlockKind::Image));
         }
         media.sort_unstable_by_key(|(lines, _)| lines.start);
         let mut start = lines.start;

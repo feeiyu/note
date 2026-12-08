@@ -17,7 +17,7 @@ mod front_matter;
 mod highlight;
 mod image_paste;
 mod images;
-mod inline_math;
+mod inline_preview;
 mod input;
 #[cfg(test)]
 mod input_tests;
@@ -831,8 +831,8 @@ impl Editor {
         self.formulae.begin_frame();
         for edit in edits {
             // Block sessions track rows, which stay fixed in a stable batch.
-            if let Some(media::PreviewEdit::InlineMath(bytes)) = &mut self.preview_edit
-                && !inline_math::rebase_inline_bytes(bytes, edit)
+            if let Some(media::PreviewEdit::Inline(bytes)) = &mut self.preview_edit
+                && !inline_preview::rebase_inline_bytes(bytes, edit)
             {
                 self.preview_edit = None;
             }

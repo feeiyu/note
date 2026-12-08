@@ -431,7 +431,7 @@ impl Editor {
     ) {
         let previous = self.vim.mode();
         if mode == Some(Mode::Normal) {
-            self.finish_inline_math_edit();
+            self.finish_inline_edit();
         }
         self.vim.set_mode(mode);
         let rope = self.buffer.rope();
@@ -733,7 +733,7 @@ impl Editor {
         }
         if !context.in_fence && snapshot.rope.line(row).len_chars() <= language::ROW_CHARS {
             let line = std::borrow::Cow::from(snapshot.rope.line(row));
-            if language::ImageEmbed::from_line(line.trim_end_matches(['\r', '\n'])).is_some() {
+            if language::ImageEmbed::with_definitions(&line, &context.definitions).is_some() {
                 return false;
             }
         }

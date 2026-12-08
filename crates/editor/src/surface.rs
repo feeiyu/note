@@ -342,7 +342,7 @@ impl PaintedRow {
     pub(super) fn cursor_index_at(&self, point: Point<Pixels>, block: bool) -> usize {
         if let Some((range, bounds)) = self
             .layout
-            .formula_bounds(self.origin)
+            .inline_preview_bounds(self.origin)
             .find(|(_, b)| b.contains(&point))
         {
             return self.source_byte
@@ -1064,7 +1064,7 @@ impl Editor {
                 && !yaml_source
                 && snapshot.rope.line(row).len_chars() <= ROW_CHARS
             {
-                language::ImageEmbed::from_line(&source)
+                language::ImageEmbed::with_definitions(&source, &projection.rich.block.definitions)
             } else {
                 None
             };
@@ -1236,11 +1236,12 @@ impl Editor {
                 );
             }
             let editing = self.inline_edit_start(source_byte);
-            layout.place_inline_math(
+            layout.place_inline_media(
                 &projection,
                 &mut self.formulae,
                 row_theme.editor_text,
                 editing,
+                |_| None,
                 window,
             );
             let edit_mode = self.preview_edit_mode_at(row);
@@ -1656,7 +1657,7 @@ impl Editor {
             (width, BlockContent::Text(text.into()))
         };
         let caret_geometry = |item: &PaintedRow, byte, window: &mut Window| {
-            if item.inline_formula_at_byte(byte).is_some() {
+            if item.inline_preview_at_byte(byte).is_some() {
                 return None;
             }
             let clip = if item.table.is_some() || item.language.is_some() {
@@ -2169,7 +2170,7 @@ impl Editor {
                         }
                         if selection.is_empty()
                             && Some(index) == caret_item
-                            && let Some((_, bounds)) = item.inline_formula_at_byte(caret_byte)
+                            && let Some((_, bounds)) = item.inline_preview_at_byte(caret_byte)
                         {
                             window.paint_quad(
                                 formula_selection_outline(bounds, theme).corner_radii(px(2.)),
@@ -2420,7 +2421,7 @@ impl Editor {
         if self.properties_mouse_down(event, window, cx)
             || self.media_mouse_down(event, window, cx)
             || self.formula_mouse_down(event, window, cx)
-            || self.inline_formula_mouse_down(event, window, cx)
+            || self.inline_preview_mouse_down(event, window, cx)
         {
             return;
         }

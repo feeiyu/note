@@ -1,34 +1,45 @@
 use super::*;
-use ::media::{FormulaCache, FormulaImage, FormulaView};
+use ::media::{FormulaCache, FormulaView, LoadedImage};
 use language::Projection;
 
-pub(super) struct InlineFormula {
+pub(super) struct InlineRaster {
     byte: usize,
     source: Range<usize>,
     size: Size<Pixels>,
     /// Offset from the middle of the visual row to the top of the formula.
     offset: Pixels,
-    image: FormulaImage,
+    image: Arc<RenderImage>,
+}
+
+struct Ready {
+    display: Range<usize>,
+    source: Range<usize>,
+    natural: (f32, f32),
+    baseline: Option<f32>,
+    image: Arc<RenderImage>,
 }
 
 impl TextLayout {
     #[cfg(test)]
-    pub(crate) fn inline_formula_count(&self) -> usize {
-        self.formulas.len()
+    pub(crate) fn inline_preview_count(&self) -> usize {
+        self.rasters.len()
     }
 
     /// Replace the shaped glyphs of each ready expression with one blank
     /// glyph having the image's advance. Keep byte indices in the original
     /// projection so text, images, selection and hit testing wrap together.
-    pub(crate) fn place_inline_math(
+    pub(crate) fn place_inline_media(
         &mut self,
         projection: &Projection,
         cache: &mut FormulaCache,
         color: u32,
         editing_start: Option<usize>,
+        mut image_for: impl FnMut(&str) -> Option<LoadedImage>,
         window: &Window,
     ) {
-        if projection.inline_math.is_empty() || self.inline.is_some() {
+        if (projection.inline_math.is_empty() && projection.cell_images.is_empty())
+            || self.inline.is_some()
+        {
             return;
         }
         let mut ready = Vec::new();
@@ -50,8 +61,34 @@ impl TextLayout {
                 continue;
             };
             if let FormulaView::Ready(image) = cache.request_inline(tex, font, color) {
-                ready.push((start..end, range, image));
+                ready.push(Ready {
+                    display: start..end,
+                    source: range.clone(),
+                    natural: (image.width, image.height),
+                    baseline: Some(image.baseline),
+                    image: image.image,
+                });
             }
+        }
+        for (source, dest) in &projection.cell_images {
+            if Some(source.start) != editing_start
+                && let Some(image) = image_for(dest)
+            {
+                let display = projection.source_to_display(source.start)
+                    ..projection.source_to_display(source.end);
+                if !display.is_empty() {
+                    ready.push(Ready {
+                        display,
+                        source: source.clone(),
+                        natural: (image.natural.0 as f32, image.natural.1 as f32),
+                        baseline: None,
+                        image: image.image,
+                    });
+                }
+            }
+        }
+        if !projection.cell_images.is_empty() {
+            ready.sort_by_key(|r| r.display.start);
         }
         if ready.is_empty() {
             return;
@@ -73,11 +110,11 @@ impl TextLayout {
             let start = line_start;
             line_start += line.len() + 1;
             let shaped = &line.unwrapped_layout;
-            let mut math = ready
+            let mut objects = ready
                 .iter()
-                .filter(|(r, ..)| r.start >= start && r.end <= start + line.len())
+                .filter(|r| r.display.start >= start && r.display.end <= start + line.len())
                 .peekable();
-            if math.peek().is_none()
+            if objects.peek().is_none()
                 || !shaped
                     .runs
                     .iter()
@@ -102,37 +139,38 @@ impl TextLayout {
                     if byte < skip {
                         continue;
                     }
-                    while math.next_if(|(r, ..)| r.start < byte).is_some() {}
-                    let (font_id, glyph) =
-                        if let Some((r, source, image)) = math.next_if(|(r, ..)| r.start == byte) {
-                            let scale = (f32::from(self.width) / image.width)
-                                .min(480. / image.height)
-                                .min(1.);
-                            let size = size(px(image.width * scale), px(image.height * scale));
-                            let mut placeholder = blank.clone();
-                            placeholder.index = glyph.index;
-                            placeholder.position = glyph.position + point(shift, px(0.));
-                            shift +=
-                                size.width - (shaped.x_for_index(r.end - start) - glyph.position.x);
-                            skip = r.end;
-                            let offset =
-                                (shaped.ascent - shaped.descent) / 2. - px(image.baseline * scale);
-                            self.line_height = self
-                                .line_height
-                                .max(2. * f32::from((-offset).max(offset + size.height)));
-                            self.formulas.push(InlineFormula {
-                                byte,
-                                source: (*source).clone(),
-                                size,
-                                offset,
-                                image: image.clone(),
-                            });
-                            (space.runs[0].font_id, placeholder)
-                        } else {
-                            let mut glyph = glyph.clone();
-                            glyph.position.x += shift;
-                            (run.font_id, glyph)
-                        };
+                    while objects.next_if(|r| r.display.start < byte).is_some() {}
+                    let (font_id, glyph) = if let Some(object) =
+                        objects.next_if(|r| r.display.start == byte)
+                    {
+                        let (width, height) = object.natural;
+                        let scale = (f32::from(self.width) / width).min(480. / height).min(1.);
+                        let size = size(px(width * scale), px(height * scale));
+                        let mut placeholder = blank.clone();
+                        placeholder.index = glyph.index;
+                        placeholder.position = glyph.position + point(shift, px(0.));
+                        shift += size.width
+                            - (shaped.x_for_index(object.display.end - start) - glyph.position.x);
+                        skip = object.display.end;
+                        let offset = object.baseline.map_or(-size.height / 2., |baseline| {
+                            (shaped.ascent - shaped.descent) / 2. - px(baseline * scale)
+                        });
+                        self.line_height = self
+                            .line_height
+                            .max(2. * f32::from((-offset).max(offset + size.height)));
+                        self.rasters.push(InlineRaster {
+                            byte,
+                            source: object.source.clone(),
+                            size,
+                            offset,
+                            image: object.image.clone(),
+                        });
+                        (space.runs[0].font_id, placeholder)
+                    } else {
+                        let mut glyph = glyph.clone();
+                        glyph.position.x += shift;
+                        (run.font_id, glyph)
+                    };
                     if adjusted.runs.last().is_none_or(|r| r.font_id != font_id) {
                         adjusted.runs.push(ShapedRun {
                             font_id,
@@ -153,38 +191,37 @@ impl TextLayout {
         self.visuals = Self::visual_lines(&self.lines, self.width, self.align);
     }
 
-    fn positioned_formulas(
+    fn positioned_rasters(
         &self,
         origin: Point<Pixels>,
-    ) -> impl Iterator<Item = (&InlineFormula, Bounds<Pixels>)> {
-        self.formulas.iter().map(move |formula| {
-            let top = self.position(formula.byte)
-                + point(px(0.), px(self.line_height / 2.) + formula.offset);
-            (formula, Bounds::new(origin + top, formula.size))
+    ) -> impl Iterator<Item = (&InlineRaster, Bounds<Pixels>)> {
+        self.rasters.iter().map(move |r| {
+            let top = self.position(r.byte) + point(px(0.), px(self.line_height / 2.) + r.offset);
+            (r, Bounds::new(origin + top, r.size))
         })
     }
 
-    pub(crate) fn formula_bounds(
+    pub(crate) fn inline_preview_bounds(
         &self,
         origin: Point<Pixels>,
     ) -> impl Iterator<Item = (&Range<usize>, Bounds<Pixels>)> {
-        self.positioned_formulas(origin).map(|(f, mut bounds)| {
-            // Only enlarge the focus outline and hit box, not the TeX
+        self.positioned_rasters(origin).map(|(r, mut bounds)| {
+            // Only enlarge the focus outline and hit box, not the
             // image or the surrounding text's baseline/line height.
             bounds.origin.y -= px(1.);
             bounds.size.height += px(2.);
-            (&f.source, bounds)
+            (&r.source, bounds)
         })
     }
 
-    pub(super) fn paint_formulas(&self, origin: Point<Pixels>, window: &mut Window) {
-        for (formula, bounds) in self.positioned_formulas(origin) {
+    pub(super) fn paint_inline_media(&self, origin: Point<Pixels>, window: &mut Window) {
+        for (r, bounds) in self.positioned_rasters(origin) {
             window
                 .paint_image(
                     bounds,
                     bounds,
                     Corners::default(),
-                    formula.image.image.clone(),
+                    r.image.clone(),
                     0,
                     false,
                 )

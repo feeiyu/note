@@ -41,6 +41,10 @@ impl ImageEmbed {
     }
 
     pub fn from_line(source: &str) -> Option<Self> {
+        Self::with_definitions(source, &crate::Definitions::default())
+    }
+
+    pub fn with_definitions(source: &str, definitions: &crate::Definitions) -> Option<Self> {
         let source = source.trim();
         if source.starts_with("![[") {
             return Self::obsidian(source);
@@ -48,22 +52,27 @@ impl ImageEmbed {
         if !source.starts_with("![") || source.contains(['\n', '\r']) {
             return None;
         }
-        Parser::new(source)
-            .into_offset_iter()
-            .find_map(|(event, range)| {
-                if let Event::Start(Tag::Image { dest_url, .. }) = event
-                    && range == (0..source.len())
-                    && !dest_url.is_empty()
-                {
-                    Some(Self {
-                        destination: dest_url.into_string(),
-                        width: None,
-                        height: None,
-                    })
-                } else {
-                    None
-                }
-            })
+        let resolve = |link: pulldown_cmark::BrokenLink<'_>| definitions.link(&link.reference);
+        Parser::new_with_broken_link_callback(
+            source,
+            pulldown_cmark::Options::empty(),
+            Some(resolve),
+        )
+        .into_offset_iter()
+        .find_map(|(event, range)| {
+            if let Event::Start(Tag::Image { dest_url, .. }) = event
+                && range == (0..source.len())
+                && !dest_url.is_empty()
+            {
+                Some(Self {
+                    destination: dest_url.into_string(),
+                    width: None,
+                    height: None,
+                })
+            } else {
+                None
+            }
+        })
     }
 
     /// Width-only embeds preserve aspect ratio. Explicit width and height
@@ -112,6 +121,32 @@ mod tests {
                 .destination,
             "my image.png"
         );
+    }
+
+    #[test]
+    fn standalone_and_cell_images_share_document_reference_resolution() {
+        let definitions =
+            crate::Definitions::parse("[Cat]: https://example.com/image?size=40 \"猫\"");
+        for img in ["![照片][CAT]", "![Cat][]", "![cat]"] {
+            let embed = ImageEmbed::with_definitions(img, &definitions).unwrap();
+            assert_eq!(embed.destination, "https://example.com/image?size=40");
+            let cell = format!("前 {img} 后 `![code][Cat]` ![missing][x]");
+            let p = crate::Projection::inline_with_definitions(&cell, &definitions);
+            let [(range, dest)] = &p.cell_images[..] else {
+                panic!("expected only the resolved image")
+            };
+            assert_eq!(&cell[range.clone()], img);
+            assert_eq!(dest, &embed.destination);
+            let start = range.start;
+            let revealed = p.reveal_inline(&cell, start);
+            assert!(revealed.rich.text.contains(img));
+            assert_eq!(
+                revealed.cell_images.len(),
+                1,
+                "selection retains the preview target"
+            );
+        }
+        assert!(ImageEmbed::with_definitions("![missing][x]", &definitions).is_none());
     }
 
     #[test]

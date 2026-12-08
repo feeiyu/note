@@ -57,10 +57,13 @@ fn same_definitions(a: &Arc<language::Definitions>, b: &Arc<language::Definition
 fn project_cell_source(
     text: &str,
     reveal: Option<usize>,
+    editing: Option<Range<usize>>,
     definitions: &language::Definitions,
 ) -> Projection {
     let projection = Projection::inline_with_definitions(text, definitions);
-    if let Some(cursor) = reveal {
+    if let Some(range) = editing {
+        projection.reveal_source_range(text, range)
+    } else if let Some(cursor) = reveal {
         projection.reveal_inline(text, cursor)
     } else {
         projection
@@ -373,8 +376,15 @@ impl Editor {
         caret: usize,
     ) -> (usize, usize, Projection) {
         let (range, text, reveal) = self.cell_source(cell, caret);
-        let projection = project_cell_source(&text, reveal, &self.markdown_definitions());
+        let editing = self.cell_edit_range(range.start, text.len());
+        let projection = project_cell_source(&text, reveal, editing, &self.markdown_definitions());
         (range.start, range.end, projection)
+    }
+
+    fn cell_edit_range(&self, start: usize, len: usize) -> Option<Range<usize>> {
+        let edit = self.inline_edit()?;
+        (start <= edit.start && edit.end <= start + len)
+            .then(|| edit.start - start..edit.end - start)
     }
 
     fn cell_source(&self, cell: &TableCell, caret: usize) -> (Range<usize>, String, Option<usize>) {
@@ -467,16 +477,24 @@ impl Editor {
         theme: &theme::Theme,
     ) -> (Arc<Projection>, Arc<crate::layout::TextLayout>) {
         let definitions = self.prepare_table_cache(theme);
-        let editing = visible_start.and_then(|start| self.inline_edit_start(start));
+        let editing = visible_start.and_then(|start| self.cell_edit_range(start, key.text.len()));
         let cache = &mut self.table_widths;
         if pending.is_none()
+            && editing.is_none()
             && let Some(shape) = cache.cells.get_mut(&key)
-            && (visible_start.is_none() || shape.projection.inline_math.is_empty())
+            && (visible_start.is_none()
+                || (shape.projection.inline_math.is_empty()
+                    && shape.projection.cell_images.is_empty()))
         {
             shape.used = cache.frame;
             return (shape.projection.clone(), shape.layout.clone());
         }
-        let projection = Arc::new(project_cell_source(&key.text, key.reveal, &definitions));
+        let projection = Arc::new(project_cell_source(
+            &key.text,
+            key.reveal,
+            editing.clone(),
+            &definitions,
+        ));
         let mut typography = self.typography.clone();
         typography.document.line_height = typography
             .document
@@ -496,18 +514,26 @@ impl Editor {
         );
         // Measure columns from stable text, but request image jobs only for
         // visible cells. Never cache a transient pending/ready media layout.
-        let preview = visible_start.is_some() && !projection.inline_math.is_empty();
+        let preview = visible_start.is_some()
+            && !(projection.inline_math.is_empty() && projection.cell_images.is_empty());
         if preview {
-            layout.place_inline_math(
+            layout.place_inline_media(
                 &projection,
                 &mut self.formulae,
                 theme.editor_text,
-                editing,
+                editing.as_ref().map(|r| r.start),
+                |dest| {
+                    self.images
+                        .request(dest, self.path.as_deref(), &mut self.retired_images)
+                        .ok()
+                        .flatten()
+                },
                 window,
             );
         }
         let layout = Arc::new(layout);
         if pending.is_none()
+            && editing.is_none()
             && !preview
             && cache.cells.len() < 2048
             && cache.bytes + key.text.len() <= 2 * 1024 * 1024
@@ -722,6 +748,39 @@ mod tests {
     use gpui::{AppContext, IntoElement, TestAppContext, point, px, size};
 
     const TABLE: &str = "| **中**文 | b |\n| --- | ---: |\n| x<br>y<br>z |  |\n| last | end |";
+
+    #[gpui::test]
+    fn referenced_images_share_the_standalone_and_table_preview(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbImage::new(40, 40)
+            .save(dir.path().join("tiny.png"))
+            .unwrap();
+        cx.update(theme::init);
+        let source = "text\n\n![full][pic]\n\n| Images |\n| --- |\n| before ![cat][pic] ![](tiny.png) after |\n\n[pic]: tiny.png\n";
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            let mut editor = Editor::with_contents(None, source, cx);
+            editor.path = Some(dir.path().join("note.md"));
+            editor
+        });
+        let draw = |visual: &mut gpui::VisualTestContext| {
+            visual.draw(point(px(0.), px(0.)), size(px(1000.), px(800.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+        };
+        draw(visual);
+        editor.update(visual, |e, cx| e.poll_images(cx));
+        visual.run_until_parked();
+        draw(visual);
+        editor.read_with(visual, |e, _| {
+            let block = e.painted.iter().find(|r| r.row == 2).unwrap();
+            assert!(block.image.as_ref().unwrap().open_target().is_some());
+            let cell = e.painted.iter().find(|r| r.row == 6).unwrap();
+            assert_eq!(cell.layout.inline_preview_count(), 2);
+            assert!(cell.layout.height() >= px(40.));
+            assert!(cell.projection.rich.text.starts_with("before "));
+            assert_eq!(e.buffer.rope().to_string(), source);
+        });
+    }
 
     #[gpui::test]
     fn cell_cache_tracks_content_reveal_geometry_and_style(cx: &mut TestAppContext) {

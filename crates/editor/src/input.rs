@@ -96,7 +96,7 @@ impl Editor {
         if !self.focus.is_focused(window) {
             return;
         }
-        if key.key == "escape" && self.vim.mode().is_none() && self.finish_inline_math_edit() {
+        if key.key == "escape" && self.vim.mode().is_none() && self.finish_inline_edit() {
             cx.notify();
             cx.stop_propagation();
             return;
