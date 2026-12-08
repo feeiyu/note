@@ -684,7 +684,15 @@ impl Editor {
             // already has code/table geometry. Scrolling uses worker results,
             // never one synchronous parse per newly exposed row.
             let viewport = self.viewport();
-            let contexts = language::local_block_contexts(&snapshot, viewport.lines.clone(), 256);
+            let rows = viewport
+                .ranges()
+                .flat_map(|range| language::local_block_contexts(&snapshot, range, 256))
+                .map(|block| RichLine {
+                    code: block.in_fence && block.closed_fence,
+                    block,
+                    ..RichLine::default()
+                })
+                .collect();
             self.analysis = Some(Analysis {
                 revision: snapshot.revision,
                 display_revision: snapshot.revision,
@@ -692,14 +700,7 @@ impl Editor {
                 provisional: true,
                 outline: Arc::new(Vec::new()),
                 formulae: Default::default(),
-                rows: contexts
-                    .into_iter()
-                    .map(|block| RichLine {
-                        code: block.in_fence && block.closed_fence,
-                        block,
-                        ..RichLine::default()
-                    })
-                    .collect(),
+                rows,
                 elapsed: Duration::ZERO,
             });
         }
@@ -711,13 +712,14 @@ impl Editor {
         {
             let viewport = self.analysis_viewport();
             if let Some((revision, contexts, formulae)) =
-                worker.display_contexts(&snapshot, viewport.lines.clone())
+                worker.display_contexts(&snapshot, &viewport)
             {
                 let previous = self.analysis.take();
-                let rows = contexts
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, block)| {
+                let rows = viewport
+                    .ranges()
+                    .flatten()
+                    .zip(contexts)
+                    .map(|(number, block)| {
                         let code = block.in_fence && block.closed_fence;
                         let mut rich = previous
                             .as_ref()
@@ -725,7 +727,7 @@ impl Editor {
                                 a.display_revision == snapshot.revision
                                     && a.viewport.column == viewport.column
                             })
-                            .and_then(|a| a.row(viewport.lines.start + index))
+                            .and_then(|a| a.row(number))
                             .filter(|row| {
                                 code && row.code && row.block.fence_lines == block.fence_lines
                             })
@@ -3492,10 +3494,7 @@ mod tests {
         let (editor, visual) = cx.add_window_view(|_, cx| {
             let mut editor = Editor::with_contents(None, source, cx);
             let snapshot = editor.buffer.snapshot();
-            let viewport = Viewport {
-                lines: 0..snapshot.rope.len_lines(),
-                column: 0,
-            };
+            let viewport = Viewport::new(0..snapshot.rope.len_lines(), 0);
             let contexts = language::local_block_contexts(&snapshot, viewport.lines.clone(), 256);
             editor.analysis = Some(Analysis {
                 revision: snapshot.revision,
@@ -4187,10 +4186,7 @@ mod tests {
             editor.analysis = Some(Analysis {
                 revision: snapshot.revision,
                 display_revision: snapshot.revision,
-                viewport: Viewport {
-                    lines: 0..snapshot.rope.len_lines(),
-                    column: 0,
-                },
+                viewport: Viewport::new(0..snapshot.rope.len_lines(), 0),
                 provisional: false,
                 outline: std::sync::Arc::new(Vec::new()),
                 formulae: Default::default(),
@@ -4494,10 +4490,7 @@ mod tests {
             editor.analysis = Some(Analysis {
                 revision: snapshot.revision,
                 display_revision: snapshot.revision,
-                viewport: Viewport {
-                    lines: 0..snapshot.rope.len_lines(),
-                    column: 0,
-                },
+                viewport: Viewport::new(0..snapshot.rope.len_lines(), 0),
                 provisional: false,
                 outline: std::sync::Arc::new(Vec::new()),
                 formulae: Default::default(),
@@ -4839,10 +4832,7 @@ mod tests {
             editor.analysis = Some(Analysis {
                 revision: snapshot.revision,
                 display_revision: snapshot.revision,
-                viewport: Viewport {
-                    lines: 0..8,
-                    column: 0,
-                },
+                viewport: Viewport::new(0..8, 0),
                 provisional: true,
                 outline: Default::default(),
                 formulae: Default::default(),
@@ -4897,10 +4887,7 @@ mod tests {
             editor.analysis = Some(Analysis {
                 revision: snapshot.revision,
                 display_revision: snapshot.revision,
-                viewport: Viewport {
-                    lines: 0..6,
-                    column: 0,
-                },
+                viewport: Viewport::new(0..6, 0),
                 provisional: true,
                 outline: Default::default(),
                 formulae: Default::default(),

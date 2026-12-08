@@ -10,7 +10,7 @@ use tree_sitter::InputEdit;
 
 impl Analysis {
     pub fn row(&self, row: usize) -> Option<&RichLine> {
-        self.rows.get(row.checked_sub(self.viewport.lines.start)?)
+        self.rows.get(self.viewport.index(row)?)
     }
 
     /// An editor-created or edited formula has just been verified against its
@@ -37,7 +37,7 @@ impl Analysis {
 
     /// A row outside this cache also needs no structural rebase.
     fn refresh_plain_row(&mut self, after: &Snapshot, row: usize) -> bool {
-        if let Some(index) = row.checked_sub(self.viewport.lines.start)
+        if let Some(index) = self.viewport.index(row)
             && let Some(rich) = self.rows.get_mut(index)
         {
             if rich.code || rich.block.table.is_some() {
@@ -108,16 +108,13 @@ impl Analysis {
         };
         // All work below is proportional to cached/visible rows, not file size.
         let spans: Vec<_> = self
-            .rows
-            .iter()
-            .enumerate()
+            .viewport
+            .ranges()
+            .flatten()
+            .zip(&self.rows)
             .filter(|(_, row)| row.code)
-            .flat_map(|(index, row)| {
-                let offset = window_start(
-                    before,
-                    self.viewport.lines.start + index,
-                    self.viewport.column,
-                );
+            .flat_map(|(number, row)| {
+                let offset = window_start(before, number, self.viewport.column);
                 row.spans.iter().filter_map(move |span| {
                     let start = map_byte(offset + span.bytes.start, false);
                     let end = map_byte(offset + span.bytes.end, true);
@@ -147,10 +144,16 @@ impl Analysis {
             })
             .collect();
         let mut fallback = None;
-        let local_contexts =
-            || local_block_contexts_with_fences(after, viewport.lines.clone(), 16, contexts.iter());
-        let mut rows = Vec::with_capacity(viewport.lines.len());
-        for row in viewport.lines.clone() {
+        let local_contexts = || {
+            viewport
+                .ranges()
+                .flat_map(|range| {
+                    local_block_contexts_with_fences(after, range, 16, contexts.iter())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut rows = Vec::with_capacity(viewport.offset_before(viewport.lines.end));
+        for (index, row) in viewport.ranges().flatten().enumerate() {
             let old_row = if row < edit.start_position.row {
                 row
             } else if row > edit.new_end_position.row {
@@ -180,14 +183,14 @@ impl Analysis {
             }
             .unwrap_or_else(|| {
                 let fallback = fallback.get_or_insert_with(&local_contexts);
-                let mut block = fallback[row - viewport.lines.start].clone();
+                let mut block = fallback[index].clone();
                 discard_conflicting_fence(&mut block, &contexts);
                 block
             });
             // A reused code/table context describes the container, not the
             // boundary of this particular row. Recompute moved block edges.
             block.flow = if structural || row_delta != 0 {
-                fallback.get_or_insert_with(&local_contexts)[row - viewport.lines.start].flow
+                fallback.get_or_insert_with(&local_contexts)[index].flow
             } else {
                 self.row(old_row).map_or(block.flow, |rich| rich.block.flow)
             };
@@ -242,8 +245,7 @@ impl Analysis {
             .filter(|r| (r.code && r.block.closed_fence) || r.block.table.is_some())
             .map(|r| r.block.clone())
             .collect();
-        for (index, row) in self.rows.iter_mut().enumerate() {
-            let number = self.viewport.lines.start + index;
+        for (number, row) in self.viewport.ranges().flatten().zip(&mut self.rows) {
             if !previous.provisional
                 && let Some(old) = previous.row(number)
             {
@@ -284,7 +286,7 @@ impl Analysis {
             row.block = block;
             row.block.flow = flow;
         }
-        self.formulae = previous.formulae.in_rows(&self.viewport.lines);
+        self.formulae = previous.formulae.in_viewport(&self.viewport);
         self.formulae
             .retain(|math| formula_fits_rows(math, &self.viewport, &self.rows));
     }
@@ -387,7 +389,7 @@ impl Analysis {
 }
 
 fn formula_fits_rows(math: &DisplayMath, viewport: &Viewport, rows: &[RichLine]) -> bool {
-    let offset = |row: usize| row.saturating_sub(viewport.lines.start).min(rows.len());
+    let offset = |row: usize| viewport.offset_before(row).min(rows.len());
     let range = offset(math.lines.start)..offset(math.lines.end);
     !range.is_empty()
         && !rows[range]
@@ -539,7 +541,7 @@ mod tests {
             revision: snapshot.revision,
             display_revision: snapshot.revision,
             rows: render_indexed_rows(&tree, &snapshot, &viewport, &mut highlighter, &structure),
-            formulae: structure.formulae().in_rows(&viewport.lines),
+            formulae: structure.formulae().in_viewport(&viewport),
             viewport,
             provisional: false,
             outline: Arc::new(Vec::new()),
@@ -548,10 +550,36 @@ mod tests {
     }
 
     fn viewport(buffer: &Buffer) -> Viewport {
-        Viewport {
-            lines: 0..buffer.rope().len_lines(),
-            column: 0,
-        }
+        Viewport::new(0..buffer.rope().len_lines(), 0)
+    }
+
+    #[test]
+    fn folded_rows_preserve_source_coordinates_through_edits_and_unfolding() {
+        let mut buffer = Buffer::new(Rope::from_str(
+            "# A\n$$hidden$$\nbody\n# B\n```rust\nlet x = 42;\n```\n\n$$shown$$\n",
+        ));
+        // Nested folds may be toggled in any order.
+        let view = Viewport::with_folds(0..10, 0, &[7..8, 2..3, 1..3]);
+        let mut cache = analyze(&buffer, view.clone());
+        assert_eq!(cache.rows.len(), 7);
+        assert!(cache.row(1).is_none());
+        assert!(cache.row(7).is_none());
+        assert!(cache.formulae.at(1).is_none());
+        assert!(cache.formulae.at(8).is_some());
+        let before = buffer.snapshot();
+        let edit = buffer.replace(0..0, "intro\n");
+        let shifted = Viewport::with_folds(0..11, 0, &[8..9, 3..4, 2..4]);
+        cache.rebase_edit(&before, &buffer.snapshot(), &edit, shifted.clone());
+        assert_eq!(cache.rows.len(), 8);
+        assert!(cache.row(2).is_none());
+        let code = cache.row(6).unwrap();
+        assert_eq!(code.text, "let x = 42;");
+        assert_eq!(code.block.fence_lines, Some(5..8));
+        assert!(!code.spans.is_empty());
+        assert!(cache.formulae.at(9).is_some());
+        let unfolded = Viewport::new(0..11, 0);
+        assert!(unfolded.covers(&shifted));
+        assert!(!shifted.covers(&unfolded));
     }
 
     #[test]
@@ -615,10 +643,7 @@ mod tests {
             .repeat(4);
             for top in [90, 100, 106, 110] {
                 let mut buffer = Buffer::new(Rope::from_str(&source));
-                let view = Viewport {
-                    lines: top..buffer.rope().len_lines(),
-                    column: 0,
-                };
+                let view = Viewport::new(top..buffer.rope().len_lines(), 0);
                 let mut cache = analyze(&buffer, view.clone());
                 let before = buffer.snapshot();
                 let end = buffer.rope().len_chars();
@@ -670,10 +695,7 @@ mod tests {
             let mut buffer = Buffer::new(Rope::from_str(&source));
             let opening = buffer.rope().len_lines() - 1;
             let start = opening - 10;
-            let view = |buffer: &Buffer| Viewport {
-                lines: start..buffer.rope().len_lines(),
-                column: 0,
-            };
+            let view = |buffer: &Buffer| Viewport::new(start..buffer.rope().len_lines(), 0);
             let mut cache = analyze(&buffer, view(&buffer));
             let before = buffer.snapshot();
             let end = buffer.rope().len_chars();
@@ -712,10 +734,7 @@ mod tests {
                 "{prefix}\n\n```rust\n{}```\n",
                 "let value = 42;\n".repeat(200)
             )));
-            let view = Viewport {
-                lines: 0..12,
-                column: 0,
-            };
+            let view = Viewport::new(0..12, 0);
             let mut cache = analyze(&buffer, view.clone());
             let original_lines = buffer.rope().len_lines();
             let before = buffer.snapshot();
@@ -734,10 +753,7 @@ mod tests {
                 };
                 // Keep the same source rows covered through insertion/history;
                 // newly exposed rows have no cached highlights to preserve.
-                let view = Viewport {
-                    lines: 0..12 + buffer.rope().len_lines() - original_lines,
-                    column: 0,
-                };
+                let view = Viewport::new(0..12 + buffer.rope().len_lines() - original_lines, 0);
                 cache.rebase_edit(&before, &buffer.snapshot(), &edit, view.clone());
                 let expected = analyze(&buffer, view.clone());
                 let check = |actual: &Analysis| {
@@ -869,10 +885,7 @@ mod tests {
             "```rust\n{}```\n",
             "let value = 42;\n".repeat(400)
         )));
-        let view = Viewport {
-            lines: 100..110,
-            column: 0,
-        };
+        let view = Viewport::new(100..110, 0);
         let mut cache = analyze(&buffer, view.clone());
         assert_eq!(cache.row(100).unwrap().block.fence_lines, Some(0..402));
         let before = buffer.snapshot();

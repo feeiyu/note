@@ -1309,10 +1309,7 @@ mod tests {
                 let mut editor = Editor::with_contents(None, &source, cx);
                 let snapshot = editor.buffer.snapshot();
                 let end = snapshot.rope.len_lines();
-                let viewport = language::Viewport {
-                    lines: 0..end,
-                    column: 0,
-                };
+                let viewport = language::Viewport::new(0..end, 0);
                 editor.analysis = Some(language::Analysis {
                     revision: snapshot.revision,
                     display_revision: snapshot.revision,

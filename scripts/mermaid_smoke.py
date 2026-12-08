@@ -10,31 +10,33 @@ from PIL import ImageChops
 from native_session import isolated_environment, session
 
 
-def block_bounds(image):
+DARK_BLOCK = (30, 34, 41)
+LIGHT_BLOCK = (246, 248, 250)
+
+
+def block_bounds(image, background=DARK_BLOCK):
     """Locate the fixture's code panel, excluding window chrome and toolbar."""
     region = (image.width // 4, 60, image.width - 30, image.height - 60)
     crop = image.crop(region).convert("RGB")
-    for background in ((30, 34, 41), (237, 240, 245)):
-        channels = [channel.point(lambda value, c=c: 255 if value == c else 0)
-                    for channel, c in zip(crop.split(), background)]
-        mask = ImageChops.multiply(ImageChops.multiply(channels[0], channels[1]), channels[2])
-        bounds = mask.getbbox()
-        if bounds and bounds[2] - bounds[0] > 200 and bounds[3] - bounds[1] >= 34:
-            return tuple(value + region[index % 2] for index, value in enumerate(bounds))
+    channels = [channel.point(lambda value, c=c: 255 if value == c else 0)
+                for channel, c in zip(crop.split(), background)]
+    mask = ImageChops.multiply(ImageChops.multiply(channels[0], channels[1]), channels[2])
+    bounds = mask.getbbox()
+    if bounds and bounds[2] - bounds[0] > 200 and bounds[3] - bounds[1] >= 34:
+        return tuple(value + region[index % 2] for index, value in enumerate(bounds))
     return None
 
 
-def diagram_pixels(image, color=(0x74, 0xad, 0xe8)):
-    bounds = block_bounds(image)
+def diagram_pixels(image, *, light=False):
+    background = LIGHT_BLOCK if light else DARK_BLOCK
+    bounds = block_bounds(image, background)
     if bounds is None:
         return 0
     left, top, right, bottom = bounds
     # Merman fills nodes with 15% accent over the code background. Thin strokes
     # are resampled by the GPU and need not contain any exact accent pixels.
     # Count solid node interiors, not toolbar labels, caret or ordinary text.
-    light = color == (0x24, 0x5d, 0xa8)
-    background = (237, 240, 245) if light else (30, 34, 41)
-    accents = ((36, 93, 168), (165, 45, 61), (136, 80, 19)) if light else (
+    accents = ((9, 105, 218), (207, 34, 46), (154, 103, 0)) if light else (
         (116, 173, 232), (190, 80, 70), (191, 149, 106))
     fills = {tuple(int(a * .15 + b * .85 + .5) for a, b in zip(accent, background))
              for accent in accents}
@@ -46,6 +48,19 @@ def diagram_pixels(image, color=(0x74, 0xad, 0xe8)):
 def preview(ui):
     # Leaving the editing block, not a mode button, restores the preview.
     ui.key("ctrl+Home")
+
+
+def selected_preview(before, after, bounds):
+    """The bitmap stays put; only the rounded panel outline becomes selected."""
+    left, top, right, bottom = bounds
+    # DiagramPaint leaves 12px around the bitmap. Compare it all with hover
+    # controls hidden, without including the rounded corners in the crop.
+    bitmap = (left + 12, top + 12, right - 12, bottom - 12)
+    x, y = (left + right) // 2, (top + bottom) // 2
+    edges = ((left, y), (right - 1, y), (x, top), (x, bottom - 1))
+    return (all(before.getpixel(p) == DARK_BLOCK and after.getpixel(p) == (116, 173, 232)
+                for p in edges)
+            and ImageChops.difference(before.crop(bitmap), after.crop(bitmap)).getbbox() is None)
 
 
 def wait_picture(ui, predicate, name):
@@ -134,20 +149,22 @@ def main():
         first = ui.document
         before = wait_picture(ui, lambda im: diagram_pixels(im) > 40, "mermaid-preview")
         initial_pixels = diagram_pixels(before)
-        left, top, right, bottom = block_bounds(before)
-        body = (left, top + 34, right, bottom)
-        ui.click((left + right) // 2, (top + 34 + bottom) // 2)
-        assert ui.image().crop(body).tobytes() == before.crop(body).tobytes()
+        bounds = block_bounds(before)
+        left, top, right, bottom = bounds
+        ui.click((left + right) // 2, (top + bottom) // 2)
+        sp.run(["xdotool", "mousemove", "--window", ui.window, "100", "50"], check=True)
+        wait_picture(ui, lambda im: selected_preview(before, im, bounds), "mermaid-selected")
         code(ui)
         # Code focuses the first source line; Down reaches nodes.
         ui.key("Down", "End")
         ui.type(" --> C[Done]")
         changed = original.replace("B[End]", "B[End] --> C[Done]")
         ui.saved(lambda s: s == changed)
-        # Down skips the hidden closing fence and reaches the following blank.
-        ui.key("Down")
+        # The closing fence and block separator aren't editable display rows.
+        # Append to the following paragraph to verify that Down left the block.
+        ui.key("Down", "End")
         ui.type("outside")
-        ui.saved(lambda s: s == changed.replace("```\n\nAfter", "```\noutside\nAfter"))
+        ui.saved(lambda s: s == changed.replace("\nAfter\n", "\nAfteroutside\n"))
         for _ in "outside":
             ui.key("ctrl+z")
         ui.saved(lambda s: s == changed)
@@ -165,19 +182,19 @@ def main():
         ui.saved(lambda s: s == changed)
         wait_picture(ui, lambda im: diagram_pixels(im) > 40, "mermaid-error-recovered")
         ui.choose_theme("light")
-        wait_picture(ui, lambda im: diagram_pixels(im, (0x24, 0x5d, 0xa8)) > 40, "mermaid-light")
+        wait_picture(ui, lambda im: diagram_pixels(im, light=True) > 40, "mermaid-light")
         ui.key("ctrl+slash")
-        wait_picture(ui, lambda im: diagram_pixels(im, (0x24, 0x5d, 0xa8)) == 0, "mermaid-source-mode")
+        wait_picture(ui, lambda im: diagram_pixels(im, light=True) == 0, "mermaid-source-mode")
         ui.saved(lambda s: s == changed)
         ui.key("ctrl+slash")
-        wait_picture(ui, lambda im: diagram_pixels(im, (0x24, 0x5d, 0xa8)) > 40, "mermaid-preview-restored")
+        wait_picture(ui, lambda im: diagram_pixels(im, light=True) > 40, "mermaid-preview-restored")
         sp.run(["xdotool", "windowsize", ui.window, "900", "920"], check=True)
-        wait_picture(ui, lambda im: diagram_pixels(im, (0x24, 0x5d, 0xa8)) > 20, "mermaid-narrow")
+        wait_picture(ui, lambda im: diagram_pixels(im, light=True) > 20, "mermaid-narrow")
         ui.key("ctrl+Tab")
         ui.document = first.parent / "extra-0.md"
         ui.saved(lambda s: s == original)
-        wait_picture(ui, lambda im: diagram_pixels(im, (0x24, 0x5d, 0xa8)) > 20, "mermaid-second-tab")
-        print("PASS: hover editing, inert image clicks, caret-leave preview, error recovery, themes, resize and independent tabs")
+        wait_picture(ui, lambda im: diagram_pixels(im, light=True) > 20, "mermaid-second-tab")
+        print("PASS: hover editing, preview selection, caret-leave preview, error recovery, themes, resize and independent tabs")
 
     with session("Diagram\n\n```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\nBob-->>Alice: Hi\n```\n", args.screenshots) as ui:
         wait_picture(ui, lambda im: diagram_pixels(im) > 40, "mermaid-sequence")

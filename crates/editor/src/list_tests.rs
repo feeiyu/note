@@ -255,10 +255,7 @@ fn code_indentation_cache_keeps_paint_and_edit_fallbacks_separate(cx: &mut TestA
         e.analysis = Some(language::Analysis {
             revision: snapshot.revision,
             display_revision: snapshot.revision,
-            viewport: language::Viewport {
-                lines: 1..2,
-                column: 0,
-            },
+            viewport: language::Viewport::new(1..2, 0),
             provisional: true,
             outline: Default::default(),
             formulae: Default::default(),
@@ -648,10 +645,7 @@ fn list_edit_frames_preserve_distant_code_blocks(cx: &mut TestAppContext) {
         let worker = LanguageWorker::new();
         worker.request(
             snapshot.clone(),
-            Viewport {
-                lines: 0..snapshot.rope.len_lines(),
-                column: 0,
-            },
+            Viewport::new(0..snapshot.rope.len_lines(), 0),
             None,
             true,
         );

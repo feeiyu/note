@@ -168,10 +168,7 @@ mod tests {
         let mut b = Highlighter::new();
         // Compare every row, including skipped interiors and container edges.
         for row in (0..snapshot.rope.len_lines()).step_by(100) {
-            let viewport = Viewport {
-                lines: row..(row + 100).min(snapshot.rope.len_lines()),
-                column: 0,
-            };
+            let viewport = Viewport::new(row..(row + 100).min(snapshot.rope.len_lines()), 0);
             let full_rows = render_rows(&full, &snapshot, &viewport, &mut a);
             let compact_rows = render_rows(&compact, &snapshot, &viewport, &mut b);
             for (offset, (a, b)) in full_rows.iter().zip(&compact_rows).enumerate() {
@@ -262,10 +259,7 @@ mod tests {
         let rows = render_rows(
             &tree,
             &snapshot,
-            &Viewport {
-                lines: start + 5999..start + 6006,
-                column: 0,
-            },
+            &Viewport::new(start + 5999..start + 6006, 0),
             &mut Highlighter::new(),
         );
         assert_eq!(

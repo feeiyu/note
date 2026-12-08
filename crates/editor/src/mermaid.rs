@@ -385,6 +385,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn folding_a_long_section_displays_the_following_diagrams_without_scrolling(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::Editor;
+        use std::time::{Duration, Instant};
+
+        let source = format!(
+            "## 7. LaTeX\n{}## 8. Mermaid\n\n### 8.1 流程图\n\n```mermaid\ngraph TD\nA[开始] --> B[完成]\n```\n\n### 8.2 时序图\n\n```mermaid\nsequenceDiagram\nUser->>API: 登录\n```\n",
+            "hidden text\n".repeat(600)
+        );
+        cx.update(theme::init);
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, &source, cx));
+        visual.simulate_resize(gpui::size(px(1000.), px(1000.)));
+        editor.update(visual, |editor, cx| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while editor.outline_revision.is_none() {
+                editor.poll_analysis(cx);
+                assert!(Instant::now() < deadline, "initial document index");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            editor.toggle_section(0, cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            let ready = editor.update(visual, |editor, cx| {
+                editor.poll_analysis(cx);
+                editor.poll_mermaid(cx);
+                assert_eq!(editor.top, 0);
+                let images = editor
+                    .painted
+                    .iter()
+                    .filter_map(|r| r.diagram.as_ref()?.image());
+                images.count() == 2
+            });
+            if ready {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "both visible diagrams should be images"
+            );
+            visual.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
     fn long_preview_keeps_following_heading_in_analysis(cx: &mut gpui::TestAppContext) {
         use crate::Editor;
         use gpui::AppContext;

@@ -107,8 +107,88 @@ pub struct Heading {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Viewport {
+    /// Source bounds, including folds. Iterate `ranges()` to visit analyzed rows.
     pub lines: Range<usize>,
     pub column: usize,
+    // Sorted, disjoint hidden ranges clipped to `lines`. Display rows are
+    // packed in source order, so a fold never allocates rows for its body.
+    gaps: Vec<Range<usize>>,
+}
+
+impl Viewport {
+    pub fn new(lines: Range<usize>, column: usize) -> Self {
+        Self {
+            lines,
+            column,
+            gaps: Vec::new(),
+        }
+    }
+
+    pub fn with_folds(lines: Range<usize>, column: usize, folds: &[Range<usize>]) -> Self {
+        let mut viewport = Self::new(lines, column);
+        let mut gaps: Vec<_> = folds
+            .iter()
+            .filter_map(|fold| {
+                let gap = viewport.lines.start.max(fold.start)..viewport.lines.end.min(fold.end);
+                (!gap.is_empty()).then_some(gap)
+            })
+            .collect();
+        gaps.sort_unstable_by_key(|gap| gap.start);
+        for gap in gaps {
+            if let Some(last) = viewport.gaps.last_mut()
+                && gap.start <= last.end
+            {
+                last.end = last.end.max(gap.end);
+            } else {
+                viewport.gaps.push(gap);
+            }
+        }
+        viewport
+    }
+
+    pub fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let starts = std::iter::once(self.lines.start).chain(self.gaps.iter().map(|gap| gap.end));
+        let ends = self
+            .gaps
+            .iter()
+            .map(|gap| gap.start)
+            .chain(std::iter::once(self.lines.end));
+        starts
+            .zip(ends)
+            .filter_map(|(start, end)| (start < end).then_some(start..end))
+    }
+
+    pub fn covers(&self, other: &Self) -> bool {
+        self.column == other.column
+            && other.ranges().all(|range| {
+                self.lines.start <= range.start
+                    && self.lines.end >= range.end
+                    && self
+                        .gaps
+                        .get(self.gaps.partition_point(|gap| gap.end <= range.start))
+                        .is_none_or(|gap| gap.start >= range.end)
+            })
+    }
+
+    /// Number of packed rows before a source boundary, even if it falls in a gap.
+    fn offset_before(&self, row: usize) -> usize {
+        let end = row.min(self.lines.end);
+        end.saturating_sub(self.lines.start)
+            - self
+                .gaps
+                .iter()
+                .take_while(|gap| gap.start < end)
+                .map(|gap| end.min(gap.end) - gap.start)
+                .sum::<usize>()
+    }
+
+    fn index(&self, row: usize) -> Option<usize> {
+        if self.gaps.is_empty() {
+            return self.lines.contains(&row).then(|| row - self.lines.start);
+        }
+        (self.lines.contains(&row) && !self.gaps.iter().any(|gap| gap.contains(&row)))
+            .then(|| self.offset_before(row))
+    }
 }
 
 pub struct Analysis {
@@ -306,14 +386,18 @@ impl LanguageWorker {
     pub fn display_contexts(
         &self,
         snapshot: &Snapshot,
-        rows: Range<usize>,
+        viewport: &Viewport,
     ) -> Option<(u64, Vec<BlockContext>, DisplayMathIndex)> {
-        if rows.len() > 512 || rows.end > snapshot.rope.len_lines() {
+        if viewport.offset_before(viewport.lines.end) > 512
+            || viewport.lines.end > snapshot.rope.len_lines()
+        {
             return None;
         }
         let syntax = self.geometry(snapshot.revision)?;
-        let formulae = syntax.structure.formulae().in_rows(&rows);
-        let contexts = rows
+        let formulae = syntax.structure.formulae().in_viewport(viewport);
+        let contexts = viewport
+            .ranges()
+            .flatten()
             .map(|row| {
                 if formulae.at(row).is_some() {
                     return Some(syntax.structure.literal_context(snapshot, row));
@@ -555,6 +639,19 @@ fn local_preview_cancellable(
     highlighter: &mut Highlighter,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Option<Vec<RichLine>> {
+    if !viewport.gaps.is_empty() {
+        let mut rows = Vec::new();
+        for range in viewport.ranges() {
+            rows.extend(local_preview_cancellable(
+                snapshot,
+                &Viewport::new(range, viewport.column),
+                parser,
+                highlighter,
+                cancelled,
+            )?);
+        }
+        return Some(rows);
+    }
     let Some(window) = bounded_block_window(snapshot, &viewport.lines, 16, std::iter::empty())
     else {
         // The authoritative worker will supply geometry. Until then, don't
@@ -580,10 +677,10 @@ fn local_preview_cancellable(
     let mut rows = render_indexed_rows(
         &tree,
         &local,
-        &Viewport {
-            lines: viewport.lines.start - start..viewport.lines.end - start,
-            column: viewport.column,
-        },
+        &Viewport::new(
+            viewport.lines.start - start..viewport.lines.end - start,
+            viewport.column,
+        ),
         highlighter,
         &structure,
     );
@@ -820,7 +917,7 @@ fn run(shared: Arc<Shared>) {
                 expanded_selection(tree.as_ref().unwrap(), &outline, &request.snapshot, range);
             let _ = reply.send(selection);
         }
-        let formulae = structure.formulae().in_rows(&request.viewport.lines);
+        let formulae = structure.formulae().in_viewport(&request.viewport);
         let rows = render_indexed_rows(
             tree.as_ref().unwrap(),
             &request.snapshot,
@@ -1244,8 +1341,8 @@ fn render_indexed_rows(
 ) -> Vec<RichLine> {
     let mut table_hint = None;
     viewport
-        .lines
-        .clone()
+        .ranges()
+        .flatten()
         .map(|row| {
             let text = line_window(snapshot, row, viewport.column);
             if row >= snapshot.rope.len_lines() {
@@ -1889,23 +1986,41 @@ mod tests {
             tree,
             structure,
         });
-        let code = worker.display_contexts(&snapshot, 500..540).unwrap().1;
+        let code = worker
+            .display_contexts(&snapshot, &Viewport::new(500..540, 0))
+            .unwrap()
+            .1;
         assert!(
             code.iter()
                 .all(|b| b.in_fence && b.closed_fence && b.fence_lines == Some(0..1002))
         );
-        let table = worker.display_contexts(&snapshot, 5000..5040).unwrap().1;
+        let table = worker
+            .display_contexts(&snapshot, &Viewport::new(5000..5040, 0))
+            .unwrap()
+            .1;
         assert!(
             table
                 .iter()
                 .all(|b| b.table.as_ref().is_some_and(|t| t.lines == (1003..7005)))
         );
-        assert!(worker.display_contexts(&snapshot, 0..513).is_none());
+        assert!(
+            worker
+                .display_contexts(&snapshot, &Viewport::new(0..513, 0))
+                .is_none()
+        );
         let mut stale = snapshot.clone();
         stale.revision += 1;
-        assert!(worker.display_contexts(&stale, 500..540).is_none());
+        assert!(
+            worker
+                .display_contexts(&stale, &Viewport::new(500..540, 0))
+                .is_none()
+        );
         let _lock = worker.shared.syntax.lock().unwrap();
-        assert!(worker.display_contexts(&snapshot, 500..540).is_none());
+        assert!(
+            worker
+                .display_contexts(&snapshot, &Viewport::new(500..540, 0))
+                .is_none()
+        );
     }
 
     #[test]
@@ -1918,10 +2033,7 @@ mod tests {
         let rows = render_rows(
             &tree,
             &snapshot,
-            &Viewport {
-                lines: 0..5,
-                column: 0,
-            },
+            &Viewport::new(0..5, 0),
             &mut Highlighter::new(),
         );
         assert_eq!(rows[2].block.table.as_ref().unwrap().lines, 0..3);
@@ -1955,7 +2067,9 @@ mod tests {
             let edit = buffer.replace(position..position + 1, "");
             worker.preserve_display_geometry(&before, &buffer.snapshot(), &edit);
             assert!(
-                worker.display_contexts(&buffer.snapshot(), 0..1).is_none(),
+                worker
+                    .display_contexts(&buffer.snapshot(), &Viewport::new(0..1, 0))
+                    .is_none(),
                 "{source}"
             );
         }
@@ -1983,7 +2097,9 @@ mod tests {
             let edit = buffer.replace(range, text);
             let after = buffer.snapshot();
             worker.preserve_display_geometry(&before, &after, &edit);
-            let (revision, contexts, _) = worker.display_contexts(&after, 2..9).unwrap();
+            let (revision, contexts, _) = worker
+                .display_contexts(&after, &Viewport::new(2..9, 0))
+                .unwrap();
             assert_eq!(revision, 0);
             assert!(contexts[1].closed_fence);
             assert_eq!(contexts[6].table.as_ref().unwrap().lines, 6..9);
@@ -1992,7 +2108,11 @@ mod tests {
         let before = buffer.snapshot();
         let edit = buffer.replace(0..0, "\n");
         worker.preserve_display_geometry(&before, &buffer.snapshot(), &edit);
-        assert!(worker.display_contexts(&buffer.snapshot(), 0..3).is_none());
+        assert!(
+            worker
+                .display_contexts(&buffer.snapshot(), &Viewport::new(0..3, 0))
+                .is_none()
+        );
     }
     use text::{Buffer, Rope};
 
@@ -2013,10 +2133,7 @@ mod tests {
                     let rows = render_rows(
                         &tree,
                         &snapshot,
-                        &Viewport {
-                            lines: 0..11,
-                            column: 0,
-                        },
+                        &Viewport::new(0..11, 0),
                         &mut Highlighter::new(),
                     );
                     let preview = local_block_contexts(&snapshot, 0..11, 256);
@@ -2062,15 +2179,7 @@ mod tests {
         let source = "| A | B |\n| --- | --- |\n|  |  |\n\n```\n\n```\n\n# After\n";
         let snapshot = Buffer::new(Rope::from_str(source)).snapshot();
         let worker = LanguageWorker::new();
-        worker.request(
-            snapshot,
-            Viewport {
-                lines: 0..9,
-                column: 0,
-            },
-            None,
-            true,
-        );
+        worker.request(snapshot, Viewport::new(0..9, 0), None, true);
         let started = Instant::now();
         loop {
             if let Some(result) = worker.take_result() {
@@ -2171,10 +2280,7 @@ mod tests {
             let rows = render_rows(
                 &tree,
                 &snapshot,
-                &Viewport {
-                    lines: 0..3,
-                    column: 0,
-                },
+                &Viewport::new(0..3, 0),
                 &mut Highlighter::new(),
             );
             for (row, rich) in rows.iter().enumerate() {
@@ -2267,10 +2373,7 @@ mod tests {
         let rows = render_rows(
             &tree,
             &snapshot,
-            &Viewport {
-                lines: 0..3,
-                column: 0,
-            },
+            &Viewport::new(0..3, 0),
             &mut Highlighter::new(),
         );
         assert!(rows.iter().all(|r| !r.code));
@@ -2312,10 +2415,7 @@ mod tests {
         let rows = render_rows(
             &tree,
             &snapshot,
-            &Viewport {
-                lines: 0..13,
-                column: 0,
-            },
+            &Viewport::new(0..13, 0),
             &mut Highlighter::new(),
         );
         for row in &rows[..6] {
@@ -2339,10 +2439,7 @@ mod tests {
         let rows = render_rows(
             &tree,
             &buffer.snapshot(),
-            &Viewport {
-                lines: 0..3,
-                column: 0,
-            },
+            &Viewport::new(0..3, 0),
             &mut Highlighter::new(),
         );
         assert!(rows[1].code);
@@ -2430,10 +2527,7 @@ mod tests {
             let rows = render_rows(
                 &tree,
                 &snapshot,
-                &Viewport {
-                    lines: 1..source.lines().count() + 1,
-                    column: 0,
-                },
+                &Viewport::new(1..source.lines().count() + 1, 0),
                 &mut highlighter,
             );
             assert!(rows.iter().all(|row| row.code));
@@ -2451,15 +2545,7 @@ mod tests {
                 assert_eq!(effective, Some(style), "{language}: {token}");
             }
             // Scrolling uses the same cached absolute spans, clipped to rows.
-            let scrolled = render_rows(
-                &tree,
-                &snapshot,
-                &Viewport {
-                    lines: 2..3,
-                    column: 0,
-                },
-                &mut highlighter,
-            );
+            let scrolled = render_rows(&tree, &snapshot, &Viewport::new(2..3, 0), &mut highlighter);
             assert_eq!(scrolled[0].text, rows[1].text);
             assert_eq!(
                 scrolled[0]
@@ -2503,10 +2589,7 @@ mod tests {
             let rows = render_rows(
                 &tree,
                 &snapshot,
-                &Viewport {
-                    lines: 1..2,
-                    column: 0,
-                },
+                &Viewport::new(1..2, 0),
                 &mut Highlighter::new(),
             );
             assert!(rows[0].code);
@@ -2550,10 +2633,7 @@ mod tests {
     fn coalesced_worker_publishes_latest_revision() {
         let worker = LanguageWorker::new();
         let mut buffer = Buffer::new(Rope::from_str("# Heading\n"));
-        let viewport = Viewport {
-            lines: 0..1,
-            column: 0,
-        };
+        let viewport = Viewport::new(0..1, 0);
         worker.request(buffer.snapshot(), viewport.clone(), None, true);
         for _ in 0..300 {
             let edit = buffer.replace(2..2, "中");

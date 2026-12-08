@@ -9,10 +9,7 @@ fn bounded_context_never_reads_a_closer_as_an_opener() {
         let tree = parse(&mut markdown_parser(), &snapshot, None);
         let (expected, _) = block_context_raw(&tree, &snapshot, row);
         assert!(!expected.in_fence);
-        let viewport = Viewport {
-            lines: row..row + 1,
-            column: 0,
-        };
+        let viewport = Viewport::new(row..row + 1, 0);
         let context = local_block_context(&snapshot, row);
         let preview = local_preview(
             &snapshot,
@@ -55,10 +52,7 @@ fn appending_an_empty_sibling_does_not_restyle_existing_list_items() {
                     let source = format!("{items}{body}{tail}").replace('\n', eol);
                     let snapshot = text::Buffer::new(text::Rope::from_str(&source)).snapshot();
                     let tree = parse(&mut markdown_parser(), &snapshot, None);
-                    let viewport = Viewport {
-                        lines: 0..snapshot.rope.len_lines(),
-                        column: 0,
-                    };
+                    let viewport = Viewport::new(0..snapshot.rope.len_lines(), 0);
                     let full = render_rows(&tree, &snapshot, &viewport, &mut Highlighter::new());
                     let local = local_block_contexts(&snapshot, viewport.lines.clone(), 16);
                     let preview = local_preview(
@@ -96,10 +90,7 @@ fn setext_at_eof_matches_terminated_and_local_contexts() {
                 let source = format!("hello{eol}{marker}{tail}");
                 let snapshot = text::Buffer::new(text::Rope::from_str(&source)).snapshot();
                 let tree = parse(&mut markdown_parser(), &snapshot, None);
-                let viewport = Viewport {
-                    lines: 0..snapshot.rope.len_lines(),
-                    column: 0,
-                };
+                let viewport = Viewport::new(0..snapshot.rope.len_lines(), 0);
                 let full = render_rows(&tree, &snapshot, &viewport, &mut Highlighter::new());
                 let local = local_block_contexts(&snapshot, viewport.lines.clone(), 16);
                 for row in 0..2 {
@@ -317,10 +308,7 @@ fn project_document(source: &str) -> Vec<Projection> {
     render_rows(
         &tree,
         &snapshot,
-        &Viewport {
-            lines: 0..snapshot.rope.len_lines(),
-            column: 0,
-        },
+        &Viewport::new(0..snapshot.rope.len_lines(), 0),
         &mut Highlighter::new(),
     )
     .into_iter()
@@ -472,10 +460,7 @@ fn document_definitions_outside_the_viewport_refresh_after_edits() {
         "\n".repeat(400),
     )));
     let mut highlighter = Highlighter::new();
-    let viewport = Viewport {
-        lines: 0..1,
-        column: 0,
-    };
+    let viewport = Viewport::new(0..1, 0);
     for url in ["https://before.test", "https://after.test"] {
         if url.contains("after") {
             let source = buffer.rope().to_string();
