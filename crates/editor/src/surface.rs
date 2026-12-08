@@ -1140,9 +1140,13 @@ impl Editor {
                 .map(|p| p.rich.text.as_str())
                 .filter(|s| !s.is_empty())
             {
-                marker_column +=
-                    list_marker_layout(chain.trim_end(), window, theme, &row_typography)
-                        .unwrapped_width();
+                marker_column += list_marker_layout(
+                    chain.strip_suffix(' ').unwrap_or(chain),
+                    window,
+                    theme,
+                    &row_typography,
+                )
+                .unwrapped_width();
             }
             let indent = if self.source_mode {
                 px(0.)

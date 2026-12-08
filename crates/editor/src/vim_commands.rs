@@ -260,7 +260,18 @@ impl Editor {
                     } else {
                         motion.destination(rope, e.head, count, &mut e.goal)
                     };
-                    if visible {
+                    if visible
+                        && motion == Motion::Start
+                        && self
+                            .project_row(rope.char_to_line(head), 0)
+                            .1
+                            .bullet
+                            .is_some()
+                    {
+                        // A rendered list's line start is its body, regardless
+                        // of whether source column zero is a marker or indent.
+                        self.rendered_line_insert_start(head)
+                    } else if visible {
                         rows.destination(self, e.head, head, select)
                     } else {
                         self.cursor_destination(e.head, head, select)

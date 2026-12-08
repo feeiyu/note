@@ -2,6 +2,67 @@ use crate::Editor;
 use gpui::TestAppContext;
 
 #[gpui::test]
+fn vim_zero_targets_list_body_at_every_depth(cx: &mut TestAppContext) {
+    use crate::{basic_shortcut_tests::focused_editor, multi_cursor::Endpoints, vim::Mode};
+    cx.update(theme::init);
+    for eol in ["\n", "\r\n"] {
+        for source_mode in [false, true] {
+            for item in [
+                "- item",
+                "  - subitem",
+                "    - 中文",
+                "> - quoted",
+                "  - [x] task",
+                "- - nested",
+            ] {
+                let source = format!("- parent{eol}{item}");
+                let row_start = "- parent".chars().count() + eol.len();
+                let body = item.rfind(' ').unwrap() + 1;
+                let expected = if source_mode {
+                    row_start
+                } else {
+                    row_start + body
+                };
+                for visual_mode in [false, true] {
+                    let (editor, visual) = focused_editor(cx, &source, |e| {
+                        e.source_mode = source_mode;
+                        e.vim.set_mode(Some(Mode::Normal));
+                        e.cursor = source.chars().count() - 1;
+                        e.anchor = e.cursor;
+                    });
+                    visual.simulate_keystrokes(if visual_mode { "v 0" } else { "0" });
+                    editor.read_with(visual, |e, _| {
+                        assert_eq!(e.cursor, expected, "{source:?}, source={source_mode}");
+                        assert_eq!(e.buffer.rope().to_string(), source);
+                        assert_eq!(
+                            e.anchor,
+                            if visual_mode {
+                                source.chars().count() - 1
+                            } else {
+                                expected
+                            }
+                        );
+                    });
+                    visual.update(|window, _| window.remove_window());
+                }
+            }
+        }
+    }
+    let (editor, visual) = focused_editor(cx, "- item\n  - subitem", |e| {
+        e.vim.set_mode(Some(Mode::Normal));
+        e.install_cursor_endpoints(vec![Endpoints::caret(5), Endpoints::caret(16)]);
+    });
+    visual.simulate_keystrokes("0");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(
+            e.cursor_endpoints().map(|p| p.head).collect::<Vec<_>>(),
+            vec![2, 11]
+        );
+    });
+    visual.update(|window, _| window.remove_window());
+}
+
+#[gpui::test]
 fn vim_first_insert_preserves_rendered_list_prefix(cx: &mut TestAppContext) {
     use crate::{basic_shortcut_tests::focused_editor, vim::Mode};
     cx.update(theme::init);
@@ -39,7 +100,7 @@ fn vim_append_after_rendered_list_marker(cx: &mut TestAppContext) {
     cx.update(theme::init);
     for (source, marker, source_mode, expected) in [
         ("- item", 0, false, "- bitem"),
-        ("> *   item", 2, false, "> *   bitem"),
+        ("> *   item", 2, false, "> * b  item"),
         ("12. 中文", 0, false, "12. b中文"),
         ("- [ ] todo", 0, false, "- [ ] btodo"),
         ("- ", 0, false, "- b"),
@@ -60,7 +121,7 @@ fn vim_append_after_rendered_list_marker(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn list_soft_break_and_vim_open_align_and_join_the_item_body(cx: &mut TestAppContext) {
+fn list_soft_break_aligns_and_joins_the_item_body(cx: &mut TestAppContext) {
     use crate::{basic_shortcut_tests::focused_editor, vim::Mode};
     cx.update(theme::init);
     for (before, item, after, indent, body) in [
@@ -85,7 +146,7 @@ fn list_soft_break_and_vim_open_align_and_join_the_item_body(cx: &mut TestAppCon
         let source = format!("{before}{item}{after}");
         let eol = if before.contains('\r') { "\r\n" } else { "\n" };
         let at = format!("{before}{item}").chars().count();
-        for (vim, key) in [(false, "shift-enter"), (true, "o")] {
+        for (vim, key) in [(false, "shift-enter"), (true, "a shift-enter")] {
             let (editor, visual) = focused_editor(cx, &source, |e| {
                 e.vim.set_mode(vim.then_some(Mode::Normal));
                 e.cursor = at - usize::from(vim && !body.is_empty());
@@ -236,12 +297,12 @@ fn vim_repeated_list_open_uses_the_target_items_indent(cx: &mut TestAppContext) 
     editor.read_with(visual, |e, _| {
         assert_eq!(
             e.buffer.rope().to_string(),
-            "- parent\n  t\n  - [x] child\n    t"
+            "- parent\n- t\n  - [x] child\n  - [ ] t"
         );
     });
     visual.simulate_keystrokes("u");
     editor.read_with(visual, |e, _| {
-        assert_eq!(e.buffer.rope().to_string(), "- parent\n  t\n  - [x] child");
+        assert_eq!(e.buffer.rope().to_string(), "- parent\n- t\n  - [x] child");
     });
 }
 
@@ -867,7 +928,7 @@ fn list_input_sequences_preserve_structure_and_caret(cx: &mut TestAppContext) {
             "- one\n- two",
             "tab",
             "",
-            "- one\n  - two\n    lazy\n    - child\n- end",
+            "- one\n  - two\nlazy\n  - child\n- end",
         ),
         (
             "- one\n- two\n\nparagraph",
@@ -964,7 +1025,7 @@ fn tab_nests_a_list_item_under_the_previous_sibling_and_undoes(cx: &mut TestAppC
         (
             "- hello\n- abc\n  - child\n- last",
             13,
-            "- hello\n  - abc\n    - child\n- last",
+            "- hello\n  - abc\n  - child\n- last",
             2,
         ),
         (
@@ -1002,6 +1063,73 @@ fn tab_nests_a_list_item_under_the_previous_sibling_and_undoes(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn tab_only_indents_targeted_list_rows_not_unselected_children(cx: &mut TestAppContext) {
+    use crate::{basic_shortcut_tests::focused_editor, multi_cursor::Endpoints};
+    cx.update(theme::init);
+    for eol in ["\n", "\r\n"] {
+        for quote in ["", "> "] {
+            let source = [
+                "- item1",
+                "- subitem1",
+                "  - subitem2",
+                "  - subitem3",
+                "- item4",
+            ]
+            .map(|line| format!("{quote}{line}"))
+            .join(eol);
+            let parent = source.find("subitem1").unwrap();
+            let child = source.find("subitem2").unwrap();
+            let next_child_line = source[..source.find("subitem3").unwrap()]
+                .rfind(eol)
+                .unwrap()
+                + eol.len();
+            for mode in 0..4 {
+                let mut endpoints = vec![Endpoints::caret(parent)];
+                match mode {
+                    // A selection ending at the next row start excludes that row.
+                    1 => endpoints[0].head = source[..child].rfind(eol).unwrap() + eol.len(),
+                    // Explicitly selected child rows move, subsequent children do not.
+                    2 => endpoints[0].head = next_child_line,
+                    3 => endpoints.push(Endpoints::caret(source.find("item4").unwrap())),
+                    _ => {}
+                }
+                let before: Vec<_> = endpoints.iter().map(|p| (p.anchor, p.head)).collect();
+                let mut expected = source.replacen("- subitem1", "  - subitem1", 1);
+                if mode == 2 {
+                    expected = expected.replacen("  - subitem2", "    - subitem2", 1);
+                }
+                if mode == 3 {
+                    expected = expected.replacen("- item4", "  - item4", 1);
+                }
+                let (editor, visual) = focused_editor(cx, &source, |e| {
+                    e.install_cursor_endpoints(endpoints);
+                });
+                visual.simulate_keystrokes("tab");
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(e.buffer.rope().to_string(), expected, "mode {mode}");
+                    assert_eq!(e.cursor_ranges().count(), before.len());
+                });
+                visual.simulate_keystrokes("ctrl-z");
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(e.buffer.rope().to_string(), source);
+                    assert_eq!(
+                        e.cursor_endpoints()
+                            .map(|p| (p.anchor, p.head))
+                            .collect::<Vec<_>>(),
+                        before,
+                    );
+                });
+                visual.simulate_keystrokes("ctrl-shift-z");
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(e.buffer.rope().to_string(), expected);
+                });
+                visual.update(|window, _| window.remove_window());
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn tab_indents_the_final_list_after_a_fence_crossing_the_lookback_boundary(
     cx: &mut TestAppContext,
 ) {
@@ -1033,7 +1161,7 @@ fn tab_indents_the_final_list_after_a_fence_crossing_the_lookback_boundary(
 }
 
 #[gpui::test]
-fn list_rendering_consumes_separators_and_keeps_inline_marker_geometry(cx: &mut TestAppContext) {
+fn list_rendering_preserves_extra_separators_and_inline_marker_geometry(cx: &mut TestAppContext) {
     use gpui::{IntoElement, point, px, size};
     cx.update(theme::init);
     let source = "- hello\n-     fdsf\n-\t\tfdsf\n- - - abc\n- - [ ] task\n- - - ";
@@ -1046,7 +1174,10 @@ fn list_rendering_consumes_separators_and_keeps_inline_marker_geometry(cx: &mut 
             let rows = &editor.painted;
             for number in [1, 2] {
                 let row = rows.iter().find(|row| row.row == number).unwrap();
-                assert_eq!(row.projection.rich.text, "fdsf");
+                assert_eq!(
+                    row.projection.rich.text,
+                    if number == 1 { "    fdsf" } else { "\tfdsf" }
+                );
                 assert!(!row.projection.rich.code);
                 assert_eq!(row.origin.x, rows[0].origin.x);
                 assert_eq!(row.index_at(row.position(row.source_end)), row.source_end);
@@ -1127,7 +1258,7 @@ fn rendered_tasks_toggle_the_source_marker_in_the_gutter_and_inline(cx: &mut Tes
 }
 
 #[gpui::test]
-fn tab_without_a_previous_sibling_does_not_insert_into_list_text(cx: &mut TestAppContext) {
+fn tab_without_a_previous_sibling_inserts_configured_spaces(cx: &mut TestAppContext) {
     cx.update(theme::init);
     for source in [
         "- abc",
@@ -1144,11 +1275,148 @@ fn tab_without_a_previous_sibling_does_not_insert_into_list_text(cx: &mut TestAp
         });
         visual.simulate_keystrokes("tab");
         visual.update(|window, cx| {
-            assert_eq!(editor.read(cx).buffer.rope().to_string(), source);
-            assert!(!editor.read(cx).is_dirty());
+            let spaces = " ".repeat(settings::get(cx).tab_size.into());
+            assert_eq!(
+                editor.read(cx).buffer.rope().to_string(),
+                format!("{source}{spaces}")
+            );
+            assert!(editor.read(cx).is_dirty());
             window.remove_window();
         });
     }
+}
+
+#[gpui::test]
+fn multiple_list_carets_indent_once_and_preserve_history(cx: &mut TestAppContext) {
+    use crate::{basic_shortcut_tests::focused_editor, multi_cursor::Endpoints};
+    cx.update(theme::init);
+    for (source, positions, expected) in [
+        (
+            "- item1\n- item2\n- item3",
+            vec![10, 18],
+            "- item1\n  - item2\n  - item3",
+        ),
+        (
+            "- item1\n- item2\n- item3",
+            vec![11, 13, 18],
+            "- item1\n  - item2\n  - item3",
+        ),
+        (
+            "- item1\n- item2\n  - child\n- item3",
+            vec![10, 20],
+            "- item1\n  - item2\n    - child\n- item3",
+        ),
+        (
+            "> - item1\n> - item2\n> - item3",
+            vec![14, 24],
+            "> - item1\n>   - item2\n>   - item3",
+        ),
+    ] {
+        let (editor, visual) = focused_editor(cx, source, |e| {
+            e.install_cursor_endpoints(positions.iter().copied().map(Endpoints::caret).collect());
+        });
+        visual.simulate_keystrokes("tab");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), expected);
+            assert_eq!(e.cursor_ranges().count(), positions.len());
+        });
+        visual.simulate_keystrokes("ctrl-z");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), source);
+            assert_eq!(
+                e.cursor_endpoints().map(|p| p.head).collect::<Vec<_>>(),
+                positions
+            );
+        });
+        visual.simulate_keystrokes("ctrl-shift-z shift-tab");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), source);
+            assert_eq!(e.cursor_ranges().count(), positions.len());
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+fn typing_parent_body_spaces_keeps_child_bullet_hollow(cx: &mut TestAppContext) {
+    use crate::basic_shortcut_tests::focused_editor;
+    cx.update(theme::init);
+    let (editor, visual) = focused_editor(cx, "- item\n  - subitem", |e| {
+        e.cursor = 2;
+        e.anchor = 2;
+    });
+    for key in std::iter::repeat_n("space", 8).chain(std::iter::repeat_n("backspace", 8)) {
+        visual.simulate_keystrokes(key);
+        editor.read_with(visual, |e, _| {
+            let child = e.painted.iter().find(|r| r.row == 1).unwrap();
+            assert_eq!(child.projection.bullet.as_deref(), Some("◦"));
+            assert_eq!(child.projection.rich.block.list_depth, 2);
+        });
+    }
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.buffer.rope().to_string(), "- item\n  - subitem");
+    });
+    visual.update(|window, _| window.remove_window());
+}
+
+#[gpui::test]
+fn first_list_item_spaces_remain_visible(cx: &mut TestAppContext) {
+    use crate::basic_shortcut_tests::focused_editor;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        settings::init_at(dir.path().join("settings.json"), cx);
+        settings::update(cx, |s| s.tab_size = 3);
+    });
+    for key in ["space", "tab"] {
+        let (editor, visual) = focused_editor(cx, "- item1\n- item2", |e| {
+            e.cursor = 2;
+            e.anchor = 2;
+        });
+        visual.simulate_keystrokes(key);
+        editor.read_with(visual, |e, _| {
+            let spaces = if key == "tab" { "   " } else { " " };
+            assert_eq!(
+                e.buffer.rope().to_string(),
+                format!("- {spaces}item1\n- item2")
+            );
+            let row = e.painted.iter().find(|r| r.row == 0).unwrap();
+            assert!(row.position(2 + spaces.len()).x > row.position(2).x);
+            assert_eq!(e.cursor, 2 + spaces.len());
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+fn multiple_list_carets_mix_structural_indent_and_space_fallback(cx: &mut TestAppContext) {
+    use crate::{basic_shortcut_tests::focused_editor, multi_cursor::Endpoints};
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        settings::init_at(dir.path().join("settings.json"), cx);
+        settings::update(cx, |s| s.tab_size = 3);
+    });
+    let source = "- item1\n- item2\n- item3";
+    let (editor, visual) = focused_editor(cx, source, |e| {
+        e.install_cursor_endpoints(vec![Endpoints::caret(2), Endpoints::caret(10)]);
+    });
+    visual.simulate_keystrokes("tab");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(
+            e.buffer.rope().to_string(),
+            "-    item1\n  - item2\n- item3"
+        );
+        assert_eq!(
+            e.cursor_endpoints().map(|p| p.head).collect::<Vec<_>>(),
+            vec![5, 15],
+        );
+    });
+    visual.simulate_keystrokes("ctrl-z");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.buffer.rope().to_string(), source)
+    });
+    visual.update(|window, _| window.remove_window());
 }
 
 #[gpui::test]

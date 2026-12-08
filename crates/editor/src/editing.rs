@@ -518,7 +518,7 @@ impl Editor {
         self.map_rendered_caret(position, false)
     }
 
-    /// Vim's first-nonblank insertion starts in the body, not on a list marker.
+    /// Vim's `0` and first-nonblank insertion start in the body, not on a list marker.
     pub(super) fn rendered_line_insert_start(&self, first_nonblank: usize) -> usize {
         self.map_rendered_caret(first_nonblank, true)
     }
@@ -1421,7 +1421,7 @@ impl Editor {
         Some(CursorEdit::replace(range, format!("{eol}{next}")))
     }
 
-    fn plan_split_before_next_prose_line(
+    pub(super) fn plan_split_before_next_prose_line(
         &self,
         snapshot: &text::Snapshot,
         row: usize,
@@ -1621,17 +1621,6 @@ impl Editor {
             self.replace(split.range, &split.text, cx);
             return;
         }
-        // At a blank continuation (including the final row after one
-        // newline), one extra ending is enough to begin a new paragraph.
-        let after_prose_newline = paragraph_on_enter
-            && row > 0
-            && projection.rich.block.flow.before == language::RowBoundary::None
-            && language::is_blank_row(&snapshot, row)
-            && !language::is_blank_row(&snapshot, row - 1)
-            && {
-                let previous = self.edit_block_context(&snapshot, row - 1);
-                previous.flow.paragraph && previous.quote_depth == 0
-            };
         let top_level_heading = projection.heading > 0
             && projection.bullet.is_none()
             && projection.rich.block.list_depth == 0
@@ -1820,59 +1809,12 @@ impl Editor {
                     None
                 }
             })
-            .unwrap_or_else(|| {
-                let alert_header = BlockPrefix::parse(&source)
-                    .alert
-                    .is_some_and(|(marker, _)| source[marker.end..].trim().is_empty());
-                if paragraph_on_enter
-                    && !context.in_fence
-                    && ((context.flow.paragraph && !alert_header)
-                        || after_prose_newline
-                        || (top_level_heading && cursor == source.len()))
-                {
-                    // Keep a real insertion row, not just the Markdown
-                    // delimiter that separates it from a neighboring block.
-                    // This also applies at a heading's EOF: otherwise the next
-                    // Enter merely hides the old caret row as a separator.
-                    let prefix = quote_continuation(&snapshot, &source, &context);
-                    let reuse_final_line = (context.flow.paragraph || top_level_heading)
-                        && cursor == source.len()
-                        && !source.trim().is_empty()
-                        && row + 2 == snapshot.rope.len_lines()
-                        && (snapshot.rope.line(row + 1).len_chars() == 0
-                            || language::is_container_blank(
-                                &snapshot,
-                                row + 1,
-                                context.quote_depth,
-                            ));
-                    let end = if reuse_final_line {
-                        snapshot.rope.len_bytes() - start
-                    } else {
-                        cursor
-                    };
-                    let before_caret = if after_prose_newline { 1 } else { 2 };
-                    // Unlike a soft break, Enter reserves a separator on
-                    // both sides of the new paragraph.
-                    let separator_after = cursor == source.len()
-                        && context.flow.paragraph
-                        && context.list_depth == 0
-                        && row + 1 < snapshot.rope.len_lines()
-                        && starts_block_after_prose(
-                            &snapshot,
-                            row + 1,
-                            &self.edit_block_context(&snapshot, row + 1),
-                            context.quote_depth,
-                        );
-                    let newline = format!("{eol}{prefix}");
-                    language::LineEdit {
-                        range: cursor..end,
-                        caret: newline.len() * before_caret,
-                        text: newline.repeat(before_caret + usize::from(separator_after)),
-                    }
-                } else {
-                    newline_edit(&source, cursor, &context, eol)
-                }
-            });
+            .or_else(|| {
+                paragraph_on_enter
+                    .then(|| self.plan_paragraph_newline(&snapshot, row, &context, cursor))
+                    .flatten()
+            })
+            .unwrap_or_else(|| newline_edit(&source, cursor, &context, eol));
         let range = snapshot.rope.byte_to_char(start + edit.range.start)
             ..snapshot.rope.byte_to_char(start + edit.range.end);
         let caret = range.start + edit.text[..edit.caret].chars().count();
@@ -1888,6 +1830,72 @@ impl Editor {
         }
         self.reveal_cursor();
         self.request_analysis(false);
+    }
+
+    /// Shared paragraph separators for Enter and Vim's open-line commands.
+    /// Positions and caret are UTF-8 bytes, like `language::newline_edit`.
+    pub(super) fn plan_paragraph_newline(
+        &self,
+        snapshot: &text::Snapshot,
+        row: usize,
+        context: &BlockContext,
+        cursor: usize,
+    ) -> Option<language::LineEdit> {
+        let source = line_window(snapshot, row, 0);
+        let block_prefix = BlockPrefix::parse(&source);
+        let top_level_heading = (context.heading > 0 || block_prefix.heading.is_some())
+            && block_prefix.list.is_none()
+            && context.list_depth == 0
+            && context.quote_depth == 0
+            && context.setext_underline_row.is_none();
+        let after_prose_newline = row > 0
+            && context.flow.before == language::RowBoundary::None
+            && language::is_blank_row(snapshot, row)
+            && !language::is_blank_row(snapshot, row - 1)
+            && {
+                let previous = self.edit_block_context(snapshot, row - 1);
+                previous.flow.paragraph && previous.quote_depth == 0
+            };
+        let alert_header = block_prefix
+            .alert
+            .is_some_and(|(marker, _)| source[marker.end..].trim().is_empty());
+        if context.in_fence
+            || !((context.flow.paragraph && !alert_header)
+                || after_prose_newline
+                || (top_level_heading && cursor == source.len()))
+        {
+            return None;
+        }
+        let prefix = quote_continuation(snapshot, &source, context);
+        let reuse_final_line = (context.flow.paragraph || top_level_heading)
+            && cursor == source.len()
+            && !source.trim().is_empty()
+            && row + 2 == snapshot.rope.len_lines()
+            && (snapshot.rope.line(row + 1).len_chars() == 0
+                || language::is_container_blank(snapshot, row + 1, context.quote_depth));
+        let end = if reuse_final_line {
+            snapshot.rope.len_bytes() - snapshot.rope.line_to_byte(row)
+        } else {
+            cursor
+        };
+        let before_caret = if after_prose_newline { 1 } else { 2 };
+        let separator_after = cursor == source.len()
+            && context.flow.paragraph
+            && context.list_depth == 0
+            && row + 1 < snapshot.rope.len_lines()
+            && starts_block_after_prose(
+                snapshot,
+                row + 1,
+                &self.edit_block_context(snapshot, row + 1),
+                context.quote_depth,
+            );
+        let eol = self.vim_eol_at(snapshot.rope.line_to_char(row));
+        let newline = format!("{eol}{prefix}");
+        Some(language::LineEdit {
+            range: cursor..end,
+            caret: newline.len() * before_caret,
+            text: newline.repeat(before_caret + usize::from(separator_after)),
+        })
     }
 
     fn paragraph_break_on_enter(&self) -> bool {

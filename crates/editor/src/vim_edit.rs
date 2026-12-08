@@ -366,6 +366,63 @@ impl Editor {
             .take_while(|c| matches!(c, ' ' | '\t'))
             .collect();
         let eol = self.vim_eol_at(position);
+        if self.uses_block_spacing() {
+            let snapshot = self.buffer.snapshot();
+            let context = self.edit_block_context(&snapshot, row);
+            if !context.in_fence && !context.unverified && context.table.is_none() {
+                let source = language::line_window(&snapshot, row, 0);
+                let prefix = language::BlockPrefix::parse(&source);
+                if above {
+                    let mut opening = if prefix.list.is_some() {
+                        source[..prefix.content_start].to_owned()
+                    } else {
+                        prefix.quote_prefix(&source).to_owned()
+                    };
+                    if let Some((task, _)) = &prefix.task {
+                        opening.replace_range(task.clone(), "[ ]");
+                    }
+                    let mut caret = opening.chars().count();
+                    opening.push_str(eol);
+                    if context.flow.paragraph || context.heading > 0 || prefix.heading.is_some() {
+                        // Before an adjacent source row the existing newline
+                        // is not yet a paragraph separator. Reserve one on
+                        // that side too, and keep the caret between the gaps.
+                        if row > 0
+                            && !language::is_container_blank(
+                                &snapshot,
+                                row - 1,
+                                context.quote_depth,
+                            )
+                        {
+                            let separator = format!("{}{eol}", prefix.quote_prefix(&source));
+                            caret += separator.chars().count();
+                            opening.insert_str(0, &separator);
+                        }
+                        opening.push_str(prefix.quote_prefix(&source));
+                        opening.push_str(eol);
+                    }
+                    return CursorEdit::with_caret(line.start..line.start, opening, caret);
+                }
+                let column = source.len();
+                let at = snapshot
+                    .rope
+                    .byte_to_char(snapshot.rope.line_to_byte(row) + column);
+                if let Some(edit) = self
+                    .list_break_edit(&snapshot, row, &context, at..at, true)
+                    .or_else(|| self.plan_split_before_next_prose_line(&snapshot, row, &context))
+                {
+                    return edit;
+                }
+                let edit = self
+                    .plan_paragraph_newline(&snapshot, row, &context, column)
+                    .unwrap_or_else(|| language::newline_edit(&source, column, &context, eol));
+                let start = snapshot.rope.line_to_byte(row);
+                let range = snapshot.rope.byte_to_char(start + edit.range.start)
+                    ..snapshot.rope.byte_to_char(start + edit.range.end);
+                let caret = edit.text[..edit.caret].chars().count();
+                return CursorEdit::with_caret(range, edit.text, caret);
+            }
+        }
         if above {
             CursorEdit::with_caret(
                 line.start..line.start,
@@ -374,18 +431,6 @@ impl Editor {
             )
         } else {
             let text = format!("{eol}{indent}");
-            if self.uses_block_spacing() {
-                let snapshot = self.buffer.snapshot();
-                let context = self.edit_block_context(&snapshot, row);
-                if let Some(edit) =
-                    self.list_break_edit(&snapshot, row, &context, line.end..line.end, false)
-                {
-                    return edit;
-                }
-                if context.quote_depth == 0 {
-                    return self.plan_open_prose_line(&snapshot, row, &context, line.end, text);
-                }
-            }
             CursorEdit::replace(line.end..line.end, text)
         }
     }

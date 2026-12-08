@@ -21,12 +21,13 @@ pub(super) struct EffectiveStructure {
 /// prefixes as projection: e.g. `12) ` may be shown as a marker even when it
 /// doesn't interrupt a CommonMark paragraph. No lookbehind during painting.
 #[derive(Default)]
-struct ItemBodies(Vec<(Range<usize>, usize)>);
+struct ItemBodies(Vec<(Range<usize>, usize, usize)>);
 
 struct ItemLevel {
     row: usize,
     quotes: usize,
     body_indent: usize,
+    depth: usize,
 }
 
 impl ItemBodies {
@@ -45,10 +46,14 @@ impl ItemBodies {
             .rposition(|level| level.quotes == quotes && level.body_indent <= prefix.indent);
         let item = if let Some(marker) = marker {
             ancestors.truncate(parent.map_or(0, |i| i + 1));
+            let depth = ancestors.last().map_or(0, |level| level.depth)
+                + 1
+                + prefix.clone().nested_lists(text).len();
             ancestors.push(ItemLevel {
                 row,
                 quotes,
                 body_indent: prefix.indent + marker.marker_columns(),
+                depth,
             });
             row
         } else {
@@ -69,25 +74,25 @@ impl ItemBodies {
             }
             ancestors[i].row
         };
-        self.push(row, item);
+        self.push(row, item, ancestors.last().unwrap().depth);
         Some(item)
     }
 
-    fn at(&self, row: usize) -> Option<usize> {
-        let (rows, item) = self
+    fn at(&self, row: usize) -> Option<(usize, usize)> {
+        let (rows, item, depth) = self
             .0
-            .get(self.0.partition_point(|(rows, _)| rows.end <= row))?;
-        rows.contains(&row).then_some(*item)
+            .get(self.0.partition_point(|(rows, _, _)| rows.end <= row))?;
+        rows.contains(&row).then_some((*item, *depth))
     }
 
-    fn push(&mut self, row: usize, item: usize) {
-        if let Some((rows, owner)) = self.0.last_mut()
+    fn push(&mut self, row: usize, item: usize, depth: usize) {
+        if let Some((rows, owner, _)) = self.0.last_mut()
             && *owner == item
             && rows.end == row
         {
             rows.end += 1;
         } else {
-            self.0.push((row..row + 1, item));
+            self.0.push((row..row + 1, item, depth));
         }
     }
 }
@@ -237,10 +242,15 @@ impl EffectiveStructure {
                 .filter(|table| table.lines.contains(&row))
                 .cloned();
         }
-        block.list_item = self
+        let item = self
             .item_bodies
             .at(row)
             .filter(|_| !block.in_fence && block.table.is_none());
+        block.list_item = item.map(|(row, _)| row);
+        if let Some((_, depth)) = item {
+            // Body padding is visible text, not a wider nesting requirement.
+            block.list_depth = depth;
+        }
         block.ordered_list_digits = self
             .blocks
             .ordered_list_digits

@@ -351,7 +351,32 @@ impl Projection {
             ..Default::default()
         };
         result.apply_list_markers(source, &mut prefix, context.list_depth);
+        result.append_list_body_spaces(source, &prefix);
         result
+    }
+
+    fn append_list_body_spaces(&mut self, source: &str, prefix: &BlockPrefix) {
+        // Only one separator belongs to list syntax; additional whitespace
+        // is editable body text and also contributes to hanging alignment.
+        if prefix.heading.is_none()
+            && let Some(marker) = &prefix.list
+        {
+            let separator = prefix.task.as_ref().map_or_else(
+                || {
+                    marker.range.start
+                        + source[marker.range.clone()]
+                            .trim_end_matches([' ', '\t'])
+                            .len()
+                },
+                |(range, _)| range.end,
+            );
+            let end = prefix.content_start;
+            let visible = (separator + 1).min(end);
+            if visible < end {
+                self.prefix_end = visible;
+                self.append(&source[visible..end], visible..end, source, Style::Text);
+            }
+        }
     }
 
     fn apply_list_markers(&mut self, source: &str, prefix: &mut BlockPrefix, depth: usize) {
@@ -377,7 +402,12 @@ impl Projection {
             } else {
                 (
                     list_bullet(marker, outer_depth + index + 1),
-                    marker.range.clone(),
+                    marker.range.start
+                        ..marker.range.start
+                            + source[marker.range.clone()]
+                                .trim_end_matches([' ', '\t'])
+                                .len()
+                            + 1,
                 )
             };
             self.append(&format!("{text} "), range, source, Style::Text);
@@ -474,6 +504,7 @@ impl Projection {
                 .count() as u8;
         }
         let mut start = prefix.content_start;
+        result.append_list_body_spaces(source, &prefix);
         if let Some(name) = &context.footnote_definition
             && let Some(end) = source[start..].find("]:")
         {
@@ -1618,6 +1649,22 @@ mod tests {
                         assert_eq!(p.rich.text, if separator.is_empty() { marker } else { "" });
                         assert_eq!(p.display_to_source(p.rich.text.len()), source.len());
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn extra_list_body_spaces_are_visible_and_mapped() {
+        for marker in ["-", "12.", "> -", "- [ ]", "- -"] {
+            for body in ["item", "中文", ""] {
+                let source = format!("{marker}    {body}");
+                let p = Projection::markdown(&source, false);
+                assert!(p.rich.text.contains("   "), "{source:?}: {:?}", p.rich.text);
+                let start = marker.len() + 1;
+                for offset in 0..=3 {
+                    let display = p.source_to_display(start + offset);
+                    assert_eq!(p.display_to_source(display), start + offset, "{source:?}");
                 }
             }
         }

@@ -9,9 +9,8 @@ impl Editor {
         if self.loading || self.waiting_for_first_analysis {
             return;
         }
-        if self.has_multi_cursor() && !outdent {
-            let width = usize::from(settings::get(cx).tab_size).max(1);
-            self.replace_cursors(&" ".repeat(width), cx);
+        if self.has_multi_cursor() {
+            self.indent_cursors(outdent, cx);
             return;
         }
         let snapshot = self.buffer.snapshot();
@@ -53,10 +52,11 @@ impl Editor {
             && let Some(worker) = &self.worker
             && let Some(mut plan) = worker.list_indent(&snapshot, start, outdent)
         {
-            if plan.columns == 0 {
-                return; // A first sibling cannot be nested under a previous item.
+            if plan.columns == 0 && (outdent || plan.rows.is_empty()) {
+                return;
             }
-            // Extend the same plan across selected siblings and their children.
+            // Use item extents to validate the selection, but forward Tab
+            // only edits explicitly targeted rows, not unselected descendants.
             while plan.rows.end <= last {
                 let Some(next) = worker
                     .list_indent(&snapshot, plan.rows.end, outdent)
@@ -66,7 +66,10 @@ impl Editor {
                 };
                 plan.rows.end = next.rows.end;
             }
-            if plan.rows.end > last {
+            if plan.columns != 0 && plan.rows.end > last {
+                if !outdent {
+                    plan.rows.end = last + 1;
+                }
                 self.apply_indent(&snapshot, plan, true, cx);
                 return;
             }
@@ -104,6 +107,150 @@ impl Editor {
         }
     }
 
+    fn indent_cursors(&mut self, outdent: bool, cx: &mut Context<Self>) {
+        use crate::multi_cursor::CursorEdit;
+        let snapshot = self.buffer.snapshot();
+        let width = usize::from(settings::get(cx).tab_size).max(1);
+        let ranges: Vec<_> = self.cursor_ranges().collect();
+        let endpoints = self.cursor_endpoints().collect();
+        let mut plans = Vec::new();
+        let mut fallback = Vec::new();
+        let mut selected_rows = std::collections::BTreeSet::new();
+        for range in &ranges {
+            let first = snapshot.rope.char_to_line(range.start);
+            let last = snapshot
+                .rope
+                .char_to_line(range.end.saturating_sub(usize::from(!range.is_empty())));
+            selected_rows.extend(first..=last);
+            let plan = (!self.source_mode
+                && self.code_language.is_none()
+                && self.input_formula_at(&snapshot, first).is_none())
+            .then(|| self.worker.as_ref()?.list_indent(&snapshot, first, outdent))
+            .flatten();
+            if let Some(mut plan) = plan {
+                if plan.rows.is_empty() {
+                    continue;
+                }
+                while plan.columns != 0 && plan.rows.end <= last {
+                    let Some(next) = self
+                        .worker
+                        .as_ref()
+                        .and_then(|worker| worker.list_indent(&snapshot, plan.rows.end, outdent))
+                        .filter(|next| {
+                            next.columns == plan.columns && next.rows.end > plan.rows.end
+                        })
+                    else {
+                        break;
+                    };
+                    plan.rows.end = next.rows.end;
+                }
+                if plan.columns != 0 && plan.rows.end > last {
+                    plans.push(plan);
+                    continue;
+                }
+                if outdent {
+                    continue;
+                }
+            }
+            fallback.push(range.clone());
+        }
+        if !outdent && fallback.len() == ranges.len() {
+            self.replace_cursors(&" ".repeat(width), cx);
+            return;
+        }
+        // All plans use the same snapshot. Parent/child selections move each
+        // source row only once, and retain every original cursor.
+        plans.sort_by_key(|plan| plan.rows.start);
+        let mut edits = Vec::new();
+        let mut covered = std::collections::BTreeSet::new();
+        for plan in plans {
+            for edit in self.structural_indent_edits(&snapshot, &plan) {
+                let row = snapshot.rope.char_to_line(edit.range.start);
+                if (outdent || selected_rows.contains(&row)) && covered.insert(row) {
+                    edits.push(edit);
+                }
+            }
+        }
+        for range in fallback {
+            let row = snapshot.rope.char_to_line(range.start);
+            if covered.contains(&row) {
+                continue;
+            }
+            if outdent {
+                covered.insert(row);
+                let line = snapshot.rope.line(row).to_string();
+                let at = snapshot.rope.line_to_char(row);
+                let removed = text::indent_prefix_bytes(&line, width, width);
+                edits.push(CursorEdit::replace(at..at + removed, String::new()));
+            } else {
+                edits.push(self.plan_user_edit(
+                    CursorEdit::replace(range, " ".repeat(width)),
+                    self.vim.is_visual(),
+                    false,
+                ));
+            }
+        }
+        self.apply_edits_tracking(edits, false, self.vim.mode(), Some(endpoints), cx);
+    }
+
+    fn structural_indent_edits(
+        &self,
+        snapshot: &text::Snapshot,
+        plan: &language::ListIndent,
+    ) -> Vec<crate::multi_cursor::CursorEdit> {
+        use crate::multi_cursor::CursorEdit;
+        let prefix = BlockPrefix::parse(&language::line_window(snapshot, plan.rows.start, 0));
+        let outdent = plan.columns < 0;
+        let width = plan.columns.unsigned_abs();
+        let mut edits = Vec::new();
+        for row in plan.rows.clone() {
+            let line = snapshot.rope.line(row).to_string();
+            if line.trim().is_empty() {
+                continue;
+            }
+            let child = BlockPrefix::parse(&line);
+            let at = child
+                .quote_markers
+                .iter()
+                .take(prefix.quote_markers.len())
+                .next_back()
+                .map_or(0, |range| range.end);
+            let mut removed = 0;
+            let mut columns = 0;
+            if outdent {
+                for byte in line[at..].bytes() {
+                    if columns >= width || !matches!(byte, b' ' | b'\t') {
+                        break;
+                    }
+                    removed += 1;
+                    columns += if byte == b'\t' { 4 } else { 1 };
+                }
+            }
+            let lazy = if !outdent
+                && row > plan.rows.start
+                && child.indent <= prefix.indent
+                && child.list.is_none()
+            {
+                prefix.list.as_ref().map_or(0, |marker| {
+                    marker.range.end.saturating_sub(at + child.indent)
+                })
+            } else {
+                0
+            };
+            let padding = if outdent {
+                columns.saturating_sub(width)
+            } else {
+                width + lazy
+            };
+            let position = snapshot.rope.line_to_char(row) + line[..at].chars().count();
+            edits.push(CursorEdit::replace(
+                position..position + removed,
+                " ".repeat(padding),
+            ));
+        }
+        edits
+    }
+
     /// Only code body indentation is editable here; Markdown container prefixes
     /// and fence delimiters keep their structural whitespace in both view modes.
     pub(super) fn code_indent_start(&self, row: usize) -> Option<usize> {
@@ -125,6 +272,12 @@ impl Editor {
         structural: bool,
         cx: &mut Context<Self>,
     ) {
+        if structural && self.selected_code_block().is_none() {
+            let edits = self.structural_indent_edits(snapshot, &plan);
+            let endpoints = self.cursor_endpoints().collect();
+            self.apply_edits_tracking(edits, false, self.vim.mode(), Some(endpoints), cx);
+            return;
+        }
         let row = plan.rows.start;
         let end = plan.rows.end;
         let outdent = plan.columns < 0;

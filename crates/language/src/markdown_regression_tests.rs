@@ -144,14 +144,28 @@ fn empty_nested_list_markers_keep_their_depth_before_typing() {
 }
 
 #[test]
+fn list_body_padding_does_not_change_child_depth() {
+    for gap in [" ", "  ", "    ", "       ", "\t\t"] {
+        for quote in ["", "> "] {
+            let source = format!("{quote}- {gap}item\n{quote}  - subitem\n{quote}    - grandchild");
+            let rows = project_document(&source);
+            for (row, bullet, depth) in [(0, "•", 1), (1, "◦", 2), (2, "▪", 3)] {
+                assert_eq!(rows[row].bullet.as_deref(), Some(bullet), "{source:?}");
+                assert_eq!(rows[row].rich.block.list_depth, depth, "{source:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn list_separator_whitespace_never_becomes_visible_code() {
     for gap in [" ", "     ", "\t", "\t\t", " \t \t "] {
         let source = format!("- hello\n-{gap}fdsf\n\n# end\n");
         let rows = project_document(&source);
         assert!(!rows[1].rich.code, "{source:?}");
         assert_eq!(rows[1].bullet.as_deref(), Some("•"));
-        assert_eq!(rows[1].rich.text, "fdsf");
-        assert_eq!(rows[1].display_to_source(0), 1 + gap.len());
+        assert_eq!(rows[1].rich.text, format!("{}fdsf", &gap[1..]));
+        assert_eq!(rows[1].display_to_source(0), 2);
         assert!(
             !rows[2].rich.code,
             "the separator must not leave an empty code background"

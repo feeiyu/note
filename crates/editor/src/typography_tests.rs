@@ -489,7 +489,7 @@ fn vim_navigation_keeps_prose_spacing_consistent_with_source(cx: &mut TestAppCon
         ("", "enter", "line1\n\nline2", 12.),
         ("line1\r\n", "down i enter", "line1\r\n\r\nline2", 12.),
         ("line1", "a shift-enter", "line1\nline2", 0.),
-        ("line1", "o", "line1\nline2", 0.),
+        ("line1", "o", "line1\n\nline2", 12.),
         ("line1\n", "down i", "line1\nline2", 0.),
     ] {
         let (editor, visual) = focused_editor(cx, source, |e| {
@@ -534,7 +534,7 @@ fn prose_continuation_keeps_the_gap_before_the_next_paragraph(cx: &mut TestAppCo
 
     cx.update(theme::init);
     for eol in ["\n", "\r\n"] {
-        for (vim, keys) in [(false, "shift-enter"), (true, "a shift-enter"), (true, "o")] {
+        for (vim, keys) in [(false, "shift-enter"), (true, "a shift-enter")] {
             let source = format!("line1{eol}{eol}line2");
             let (editor, visual) = focused_editor(cx, &source, |e| {
                 e.vim.set_mode(vim.then_some(Mode::Normal));
@@ -613,10 +613,10 @@ fn prose_continuation_before_a_block_keeps_the_gap_on_the_blocks_side(cx: &mut T
     for &(block, offset, margin) in BLOCKS_AFTER_PROSE {
         for (eol, blanks, mode, keys) in [
             ("\n", 0, None, "end shift-enter"),
-            ("\n", 0, Some(Mode::Normal), "o"),
+            ("\n", 0, Some(Mode::Normal), "$ a shift-enter"),
             ("\n", 1, None, "end shift-enter"),
             ("\r\n", 1, Some(Mode::Normal), "$ a shift-enter"),
-            ("\n", 1, Some(Mode::Normal), "o"),
+            ("\n", 1, Some(Mode::Normal), "$ a shift-enter"),
         ] {
             let block = block.replace('\n', eol);
             let source = format!("test{}{block}{eol}", eol.repeat(blanks + 1));
@@ -702,12 +702,9 @@ fn vim_delete_line_leaves_the_same_paragraph_gap_as_opening_the_source(cx: &mut 
     for eol in ["\n", "\r\n"] {
         let original = format!("line1{eol}ttt{eol}{eol}line2");
         let separated = format!("line1{eol}{eol}line2");
-        for (create, delete_in_source) in [
-            (None, false),
-            (Some("o"), false),
-            (Some("a shift-enter"), false),
-            (None, true),
-        ] {
+        for (create, delete_in_source) in
+            [(None, false), (Some("a shift-enter"), false), (None, true)]
+        {
             let (editor, visual) = focused_editor(
                 cx,
                 if create.is_some() {
@@ -854,13 +851,107 @@ fn vim_repeat_of_shift_enter_does_not_replace_text_instead_of_a_line_ending(
 }
 
 #[gpui::test]
+fn vim_open_commands_use_paragraph_spacing_and_preserve_literal_modes(cx: &mut TestAppContext) {
+    use crate::{basic_shortcut_tests::focused_editor, vim::Mode};
+    cx.update(theme::init);
+    for eol in ["\n", "\r\n"] {
+        for (source, row, source_mode, key, expected) in [
+            ("hello", 0, false, "o", "hello\n\nX"),
+            ("hello", 0, false, "shift-o", "X\n\nhello"),
+            ("first\nsecond", 1, false, "shift-o", "first\n\nX\n\nsecond"),
+            (
+                "first\n\nsecond",
+                2,
+                false,
+                "shift-o",
+                "first\n\nX\n\nsecond",
+            ),
+            ("> hello", 0, false, "o", "> hello\n> \n> X"),
+            ("> hello", 0, false, "shift-o", "> X\n> \n> hello"),
+            ("- item", 0, false, "o", "- item\n- X"),
+            ("- item", 0, false, "shift-o", "- X\n- item"),
+            ("# heading", 0, false, "shift-o", "X\n\n# heading"),
+            ("hello", 0, true, "o", "hello\nX"),
+            ("hello", 0, true, "shift-o", "X\nhello"),
+            ("```\n  code\n```", 1, false, "o", "```\n  code\n  X\n```"),
+            (
+                "```\n  code\n```",
+                1,
+                false,
+                "shift-o",
+                "```\n  X\n  code\n```",
+            ),
+        ] {
+            // An existing CRLF line establishes the document's line ending.
+            let source = format!("{}{}", source.replace('\n', eol), eol);
+            let expected = format!("{}{}", expected.replace('\n', eol), eol);
+            let (editor, visual) = focused_editor(cx, &source, |e| {
+                e.source_mode = source_mode;
+                e.vim.set_mode(Some(Mode::Normal));
+                e.cursor = e.buffer.rope().line_to_char(row);
+                e.anchor = e.cursor;
+            });
+            visual.simulate_keystrokes(key);
+            visual.simulate_input("X");
+            visual.simulate_keystrokes("escape");
+            editor.read_with(visual, |e, _| {
+                // Enter reuses an empty final row rather than leaving another
+                // newline after the new paragraph at EOF.
+                let expected = if key == "o" && !source_mode && row == 0 && !source.starts_with('-')
+                {
+                    expected.strip_suffix(eol).unwrap()
+                } else {
+                    &expected
+                };
+                assert_eq!(e.buffer.rope().to_string(), expected, "{source:?}, {key}");
+            });
+            visual.simulate_keystrokes("u");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), source)
+            });
+            visual.simulate_keystrokes("ctrl-r");
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+}
+
+#[gpui::test]
+fn vim_open_below_matches_enter_at_the_line_end(cx: &mut TestAppContext) {
+    use crate::{basic_shortcut_tests::focused_editor, vim::Mode};
+    cx.update(theme::init);
+    for source in [
+        "中文",
+        "# Heading",
+        "first\nsecond",
+        "first\n\nsecond",
+        "first\n## Heading",
+        "> quote",
+        "- item",
+        "- [x] task",
+    ] {
+        let mut results = Vec::new();
+        for keys in ["o", "shift-a enter"] {
+            let (editor, visual) = focused_editor(cx, source, |e| {
+                e.vim.set_mode(Some(Mode::Normal));
+            });
+            visual.simulate_keystrokes(keys);
+            results.push(editor.read_with(visual, |e, _| {
+                (e.buffer.rope().to_string(), e.cursor, e.vim.mode())
+            }));
+            visual.update(|window, _| window.remove_window());
+        }
+        assert_eq!(results[0], results[1], "{source:?}");
+    }
+}
+
+#[gpui::test]
 fn splitting_prose_keeps_vim_open_and_literal_line_breaks_distinct(cx: &mut TestAppContext) {
     use crate::{basic_shortcut_tests::focused_editor, vim::Mode};
 
     cx.update(theme::init);
     for (source_mode, mode, keys, resulting_mode, row, eols) in [
         (true, None, "end shift-enter", None, 1, 2),
-        (false, Some(Mode::Normal), "o", Some(Mode::Insert), 1, 3),
+        (false, Some(Mode::Normal), "o", Some(Mode::Insert), 2, 2),
         (
             false,
             Some(Mode::Replace),
@@ -1020,7 +1111,10 @@ fn prose_continuation_history_and_vim_repeat_keep_the_gap_in_place(cx: &mut Test
             else {
                 unreachable!()
             };
-            assert_eq!(draft.bounds.top(), left.bounds.bottom());
+            assert_eq!(
+                draft.bounds.top() - left.bounds.bottom(),
+                px(if keys == "o" { 12. } else { 0. })
+            );
             assert_eq!(next.bounds.top() - draft.bounds.bottom(), px(12.));
         };
         visual.simulate_keystrokes(&format!("$ {keys} escape u"));
@@ -1028,9 +1122,21 @@ fn prose_continuation_history_and_vim_repeat_keep_the_gap_in_place(cx: &mut Test
             assert_eq!(e.buffer.rope().to_string(), source)
         });
         visual.simulate_keystrokes("ctrl-r");
-        editor.read_with(visual, |e, _| check(e, "First\n\n\nSecond\n\nThird", 1));
+        editor.read_with(visual, |e, _| {
+            if keys == "o" {
+                check(e, "First\n\n\n\nSecond\n\nThird", 2);
+            } else {
+                check(e, "First\n\n\nSecond\n\nThird", 1);
+            }
+        });
         visual.simulate_keystrokes("j $ .");
-        editor.read_with(visual, |e, _| check(e, "First\n\n\nSecond\n\n\nThird", 4));
+        editor.read_with(visual, |e, _| {
+            if keys == "o" {
+                check(e, "First\n\n\n\nSecond\n\n\n\nThird", 6);
+            } else {
+                check(e, "First\n\n\nSecond\n\n\nThird", 4);
+            }
+        });
         visual.update(|window, _| window.remove_window());
     }
 }

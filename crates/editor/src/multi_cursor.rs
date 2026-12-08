@@ -995,6 +995,19 @@ impl Editor {
         mode: Option<Mode>,
         cx: &mut Context<Self>,
     ) -> Option<(Range<usize>, Vec<Range<usize>>)> {
+        self.apply_edits_tracking(ordered, composing, mode, None, cx)
+    }
+
+    /// Structural edits can affect many rows per cursor. Track the original
+    /// endpoints independently of the edit count, including duplicate rows.
+    pub(super) fn apply_edits_tracking(
+        &mut self,
+        ordered: Vec<CursorEdit>,
+        composing: bool,
+        mode: Option<Mode>,
+        endpoints: Option<Vec<Endpoints>>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Range<usize>, Vec<Range<usize>>)> {
         if self.loading || self.waiting_for_first_analysis || self.mermaid_inspector.is_some() {
             return None;
         }
@@ -1084,6 +1097,17 @@ impl Editor {
                 heads.push(head);
             }
             delta += inserted as isize - edit.range.len() as isize;
+        }
+        if let Some(endpoints) = endpoints {
+            heads = endpoints
+                .into_iter()
+                .map(|endpoint| Endpoints {
+                    anchor: map_position(endpoint.anchor),
+                    head: map_position(endpoint.head),
+                    goal: None,
+                    ..endpoint
+                })
+                .collect();
         }
         if !has_text_edits {
             self.install_cursor_endpoints(heads);

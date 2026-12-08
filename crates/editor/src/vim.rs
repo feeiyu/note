@@ -1040,8 +1040,16 @@ mod tests {
                 ("abc", "shift-s z escape", "z"),
                 ("abc", "l shift-d", "a"),
                 ("abc", "l shift-c z escape", "az"),
-                ("abc", "o z escape", "abc\nz"),
-                ("abc", "shift-o z escape", "z\nabc"),
+                (
+                    "abc",
+                    "o z escape",
+                    if source_mode { "abc\nz" } else { "abc\n\nz" },
+                ),
+                (
+                    "abc",
+                    "shift-o z escape",
+                    if source_mode { "z\nabc" } else { "z\n\nabc" },
+                ),
                 ("abc\n  def", "shift-j", "abc def"),
                 ("abc", "shift-r x y escape", "xyc"),
                 ("abc", "shift-r x y backspace escape", "xbc"),

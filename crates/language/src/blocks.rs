@@ -44,11 +44,15 @@ pub struct ListItemPrefix<'a> {
 }
 
 impl ListItemPrefix<'_> {
+    /// Nesting depends on the marker plus one separator, not body padding.
+    /// `continuation` still keeps all padding for visual text alignment.
     pub(super) fn marker_columns(&self) -> usize {
         self.source[self.outer..self.marker.range.end]
+            .trim_end_matches([' ', '\t'])
             .bytes()
             .map(markdown_columns)
-            .sum()
+            .sum::<usize>()
+            + 1
     }
 
     fn indentation(&self, end: usize) -> String {
