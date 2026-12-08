@@ -866,7 +866,9 @@ fn session_close_checkpoints_dirty_drawing_before_removing_window(cx: &mut TestA
     workspace.read_with(visual, |w, cx| assert!(w.is_dirty(cx)));
     workspace.update_in(visual, |w, window, cx| w.request_close(window, cx));
     assert!(visual.debug_bounds("prompt-content").is_none());
-    workspace.read_with(visual, |w, _| assert!(w.session_closing));
+    workspace.read_with(visual, |w, _| {
+        assert!(matches!(w.session_exit, Some(super::SessionExit::Close)))
+    });
     visual
         .executor()
         .advance_clock(std::time::Duration::from_secs(1));

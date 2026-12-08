@@ -6,24 +6,29 @@ pub const ICON_BUTTON_SIZE: f32 = 20.;
 struct Tip(SharedString);
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::configure(window, cx);
-        let theme = theme::theme(cx);
-        div()
-            .debug_selector(|| format!("tooltip:{}", self.0))
-            .font(crate::font(cx))
-            .max_w(window.viewport_size().width - px(16.))
-            .whitespace_normal()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.menu))
-            .text_color(rgb(theme.text))
-            .text_size(crate::u(12.))
-            .shadow_md()
-            .child(self.0.clone())
+        tooltip_label(self.0.clone(), window, cx)
     }
+}
+
+pub fn tooltip_label(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Div {
+    crate::configure(window, cx);
+    let theme = theme::theme(cx);
+    let text = text.into();
+    div()
+        .debug_selector(|| format!("tooltip:{text}"))
+        .font(crate::font(cx))
+        .max_w(window.viewport_size().width - px(16.))
+        .whitespace_normal()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.menu))
+        .text_color(rgb(theme.text))
+        .text_size(crate::u(12.))
+        .shadow_md()
+        .child(text)
 }
 
 pub fn text_tooltip(text: impl Into<SharedString>, cx: &mut App) -> AnyView {

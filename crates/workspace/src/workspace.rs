@@ -34,7 +34,13 @@ impl Tab {
     }
 }
 
+enum SessionExit {
+    Close,
+    Restart(PathBuf),
+}
+
 pub struct Workspace {
+    pub(super) update_indicator: Entity<UpdateIndicator>,
     pub(super) tabs: Vec<Tab>,
     pub(super) active: usize,
     empty_focus: FocusHandle,
@@ -55,7 +61,7 @@ pub struct Workspace {
     pub(super) docks: super::docks::Docks,
     pub(super) project_search: super::project_search_panel::ProjectSearch,
     session_enabled: bool,
-    session_closing: bool,
+    session_exit: Option<SessionExit>,
     session_discard: bool,
     pub(super) session_error: Option<i18n::Message>,
     file_views: Vec<super::session::FileView>,
@@ -79,7 +85,14 @@ impl Workspace {
         super::tab_menu::init(cx);
         super::command_palette::init(cx);
         super::project_search_panel::init(cx);
+        let update_indicator = cx.new(|_| UpdateIndicator::default());
+        cx.subscribe(
+            &update_indicator,
+            |_, _, _: &super::update_indicator::VisibilityChanged, cx| cx.notify(),
+        )
+        .detach();
         let mut workspace = Self {
+            update_indicator,
             tabs: Vec::new(),
             active: 0,
             empty_focus: cx.focus_handle(),
@@ -101,7 +114,7 @@ impl Workspace {
             docks: super::docks::Docks::new(cx),
             project_search: super::project_search_panel::ProjectSearch::new(cx),
             session_enabled: false,
-            session_closing: false,
+            session_exit: None,
             session_discard: false,
             session_error: None,
             file_views: Vec::new(),
@@ -271,8 +284,15 @@ impl Workspace {
                                 if workspace.session_error.take().is_some() {
                                     cx.notify();
                                 }
-                                if workspace.session_closing {
-                                    window.remove_window();
+                                match workspace.session_exit.take() {
+                                    Some(SessionExit::Close) => window.remove_window(),
+                                    Some(SessionExit::Restart(path))
+                                        if workspace.can_restart(window, cx) =>
+                                    {
+                                        cx.set_restart_path(path);
+                                        cx.restart();
+                                    }
+                                    _ => {}
                                 }
                                 return None;
                             }
@@ -280,7 +300,7 @@ impl Workspace {
                         }
                         Err(error) => {
                             workspace.session_error = Some(error);
-                            workspace.session_closing = false;
+                            workspace.session_exit = None;
                             workspace.session_discard = false;
                             cx.notify();
                             None
@@ -304,7 +324,7 @@ impl Workspace {
                             .err()
                             .map(|e| i18n::Message::new("session.backup_failed").arg("error", e));
                         if workspace.session_error.is_some() {
-                            workspace.session_closing = false;
+                            workspace.session_exit = None;
                             workspace.session_discard = false;
                         }
                         cx.notify();
@@ -1021,6 +1041,34 @@ impl Workspace {
         }
     }
 
+    /// Never bypass the final recovery checkpoint, even if the user was typing
+    /// while the platform installer ran. Unposted comments are not in the snapshot.
+    pub fn restart_after_update(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_restart(window, cx) {
+            self.session_exit = Some(SessionExit::Restart(path));
+        }
+    }
+
+    fn can_restart(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.session_enabled
+            || window.has_active_prompt()
+            || self.exporting_pdf
+            || self
+                .tabs
+                .iter()
+                .any(|tab| tab.editor.has_comment_draft(cx) || tab.editor.close_pending(cx))
+        {
+            self.show_project_error(i18n::Message::new("update.restart_manually"), cx);
+            return false;
+        }
+        true
+    }
+
     pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_enabled
             && (self.session_snapshot(window, cx).is_ok()
@@ -1049,14 +1097,14 @@ impl Workspace {
                     workspace
                         .update(cx, |w, cx| {
                             w.close_prompt_pending = false;
-                            w.session_closing = discard;
+                            w.session_exit = discard.then_some(SessionExit::Close);
                             cx.notify();
                         })
                         .ok();
                 })
                 .detach();
             } else {
-                self.session_closing = true;
+                self.session_exit = Some(SessionExit::Close);
             }
             cx.notify();
             return;
@@ -1124,7 +1172,7 @@ impl Workspace {
                             } else {
                                 if workspace.session_enabled {
                                     workspace.session_discard = true;
-                                    workspace.session_closing = true;
+                                    workspace.session_exit = Some(SessionExit::Close);
                                 } else {
                                     window.remove_window();
                                 }
@@ -1473,6 +1521,46 @@ impl Render for Workspace {
 mod tests {
     use super::Workspace;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn update_restart_waits_for_dirty_document_checkpoint(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note");
+        let database = dir.path().join("session.sqlite");
+        let mut restart = cx.expect_restart();
+        let (workspace, visual) = cx.add_window_view(|window, cx| {
+            let mut workspace =
+                Workspace::with_session(Vec::new(), Ok(database.clone()), window, cx);
+            workspace.onboarding_completed = true;
+            workspace.add_tab(None, window, cx);
+            workspace
+        });
+        visual.simulate_input("keep this draft");
+        workspace.update_in(visual, |workspace, window, cx| {
+            assert!(workspace.is_dirty(cx));
+            workspace.restart_after_update(path.clone(), window, cx)
+        });
+        assert!(restart.try_recv().unwrap().is_none());
+        for _ in 0..3 {
+            visual
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            visual.run_until_parked();
+        }
+        assert_eq!(restart.try_recv().unwrap(), Some((Some(path), vec![])));
+        visual.update(|window, _| window.remove_window());
+        drop(workspace);
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.run_until_parked();
+        let store = crate::session::Store::open(database).unwrap();
+        let snapshot = store.load().unwrap().unwrap();
+        assert!(snapshot.documents.iter().any(|doc| matches!(doc,
+            crate::session::DocumentSnapshot::Text(document) if document.contents.as_ref().is_some_and(|text| text == "keep this draft")
+        )));
+    }
 
     #[gpui::test]
     fn fresh_session_starts_with_onboarding_without_a_document(cx: &mut TestAppContext) {

@@ -30,6 +30,7 @@ macro_rules! icons {
 
 icons! {
     Note => "note",
+    Download => "download",
     Search => "search",
     CaseSensitive => "case_sensitive",
     WholeWord => "whole_word",

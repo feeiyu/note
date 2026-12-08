@@ -30,6 +30,7 @@ Controls follow the setting's type:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
+| `auto_update` | `true` | **Appearance → Automatic updates**. Check and download in the background on Stable and Preview. Installing always requires clicking the title bar button. Manual checks still work when disabled. |
 | `theme` | `"light"` | `"dark"` (One Dark), `"light"` (One Light), or `"system"`; applies immediately to all windows. The legacy `"github_markdown"` value also selects One Light |
 | `ui_font_family` | `".SystemUIFont"` | UI font for custom title bars, tabs, sidebars, menus, search fields and dialogs; installed-font picker and system fallback |
 | `ui_font_size` | `13` | Integer 10–24 logical pixels at 100% UI scale. Controls and spacing grow with the font |
@@ -288,6 +289,7 @@ old keys. Invalid settings are never overwritten during migration.
 Changes save automatically to `$XDG_CONFIG_HOME/note/settings.json`, or
 `~/.config/note/settings.json` when XDG_CONFIG_HOME is unset or relative.
 Windows uses `%APPDATA%/note/settings.json`.
+Preview uses `note-preview` and Dev (the default for source builds) uses `note-dev` in place of `note`.
 
 ```json
 {

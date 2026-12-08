@@ -88,15 +88,52 @@ python3 scripts/install_linux.py --binary target/release/note --channel "$NOTE_R
 ```
 
 Source installation requires a binary built for the specified channel; it does not
-rebuild or convert binaries. Builds without `NOTE_RELEASE_CHANNEL` retain Stable
-identity. Invalid channel values fail compilation. Both channels use Cargo's
+rebuild or convert binaries. Builds without `NOTE_RELEASE_CHANNEL` use **Dev**
+(`Note Dev`, `com.github.feeiyu.note.dev`, `note-dev` settings and session
+directories), as does `NOTE_RELEASE_CHANNEL=dev`. The source installer also
+defaults to Dev. Invalid channel values fail compilation. Both published channels use Cargo's
 `--release` profile in release CI.
 
 Stable and Preview are built separately, even when their crate version matches.
 Do not promote a Preview package by changing only its GitHub prerelease flag:
 its application identity is different. Both channels retain the existing automatic
-publication after all builds succeed; this change adds neither manual approval
-nor an in-app updater.
+publication after all builds succeed.
+
+## In-app updates
+
+Installed Stable and Preview builds check `feeiyu/note` GitHub Releases on
+startup and hourly thereafter by default. Disable **Settings → Appearance →
+Automatic updates** (`"auto_update": false`) to turn off background checks and
+downloads. The switch applies immediately and does not disable manual checks.
+Each selects the highest newer numeric version
+with both the matching tag and GitHub prerelease flag, skipping drafts. Dev
+never checks or downloads. See **Help → About** to identify a running build.
+Choose **Help → Check for Updates** in the title bar, or search for **Check for
+Updates** in the command palette (`Ctrl+Shift+P`, `Cmd+Shift+P` on macOS), to
+check immediately. A manual check reports when no newer build is available,
+when checking fails, or when the installation does not support updates.
+
+Note downloads only the package for the installed format and Rust target. It
+checks the byte count and SHA-256 digest from GitHub's release asset metadata
+before enabling **Restart to Update**. While the package is downloading, the
+title bar shows a progress ring; hover to see the version and percentage.
+The ready control has two separate targets: **Restart to Update** installs the
+verified package, while **×** hides the reminder without deleting the download.
+**Check for Updates** brings it back. Neither state opens a dialog or takes
+editor focus. Network or checksum
+errors leave the running version untouched and are retried on the next check.
+
+Linux system packages use `pkexec` with `apt-get` or `dnf`, so the desktop
+may ask for administrator authorization. Per-user Linux installations made by
+`install_linux.py` use `dpkg-deb` to extract the executable without elevation.
+Windows updates replace the executable in the extracted ZIP directory; macOS
+updates replace the installed `.app` when a DMG exists for the running target
+(macOS release builds are currently disabled). Cargo build directories on Linux
+and unbundled macOS binaries are not installation destinations.
+
+Restart waits for the workspace recovery checkpoint. If unposted comments or
+another unfinished action prevent a safe restart, the current window stays open.
+The first upgrade from a build that predates the updater must be installed manually.
 
 ## Downloads
 

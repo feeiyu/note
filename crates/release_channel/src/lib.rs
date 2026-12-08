@@ -1,39 +1,61 @@
-//! Application identity, fixed at build time. Release CI derives the channel from the tag.
+//! Application identity, fixed at build time. Only release CI opts into updates.
 
-pub const IS_PREVIEW: bool = match option_env!("NOTE_RELEASE_CHANNEL") {
-    None => false,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Stable,
+    Preview,
+    Dev,
+}
+
+impl Channel {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Preview => "preview",
+            Self::Dev => "dev",
+        }
+    }
+}
+
+pub const CHANNEL: Channel = match option_env!("NOTE_RELEASE_CHANNEL") {
+    None => Channel::Dev,
     Some(channel) => match channel.as_bytes() {
-        b"stable" => false,
-        b"preview" => true,
-        _ => panic!("NOTE_RELEASE_CHANNEL must be stable or preview"),
+        b"stable" => Channel::Stable,
+        b"preview" => Channel::Preview,
+        b"dev" => Channel::Dev,
+        _ => panic!("NOTE_RELEASE_CHANNEL must be stable, preview or dev"),
     },
 };
 
-pub const APP_NAME: &str = if IS_PREVIEW { "Note Preview" } else { "Note" };
-pub const APP_ID: &str = if IS_PREVIEW {
-    "com.github.feeiyu.note.preview"
-} else {
-    "com.github.feeiyu.note"
+pub const APP_NAME: &str = match CHANNEL {
+    Channel::Stable => "Note",
+    Channel::Preview => "Note Preview",
+    Channel::Dev => "Note Dev",
 };
-pub const DIRECTORY: &str = if IS_PREVIEW { "note-preview" } else { "note" };
+pub const APP_ID: &str = match CHANNEL {
+    Channel::Stable => "com.github.feeiyu.note",
+    Channel::Preview => "com.github.feeiyu.note.preview",
+    Channel::Dev => "com.github.feeiyu.note.dev",
+};
+pub const DIRECTORY: &str = match CHANNEL {
+    Channel::Stable => "note",
+    Channel::Preview => "note-preview",
+    Channel::Dev => "note-dev",
+};
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identity_matches_build_channel() {
-        let preview = option_env!("NOTE_RELEASE_CHANNEL") == Some("preview");
-        assert_eq!(IS_PREVIEW, preview);
-        assert_eq!(APP_NAME, if preview { "Note Preview" } else { "Note" });
-        assert_eq!(DIRECTORY, if preview { "note-preview" } else { "note" });
-        assert_eq!(
-            APP_ID,
-            if preview {
-                "com.github.feeiyu.note.preview"
-            } else {
-                "com.github.feeiyu.note"
-            }
-        );
-    }
+#[test]
+fn identity_matches_build_channel() {
+    let channel = option_env!("NOTE_RELEASE_CHANNEL").unwrap_or("dev");
+    assert_eq!(CHANNEL.name(), channel);
+    let identity = match channel {
+        "stable" => ("Note", "note", "com.github.feeiyu.note"),
+        "preview" => (
+            "Note Preview",
+            "note-preview",
+            "com.github.feeiyu.note.preview",
+        ),
+        "dev" => ("Note Dev", "note-dev", "com.github.feeiyu.note.dev"),
+        _ => unreachable!(),
+    };
+    assert_eq!((APP_NAME, DIRECTORY, APP_ID), identity);
 }

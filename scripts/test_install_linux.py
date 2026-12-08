@@ -34,7 +34,8 @@ class InstallTests(unittest.TestCase):
             text = desktop.read_text()
             self.assertIn(f"Exec={exec_argument(binary)} %F\n", text)
             self.assertIn(f"Icon={icon}\n", text)
-            self.assertEqual(desktop.stem, APP_ID)
+            self.assertEqual(desktop.stem, APP_ID + ".dev")
+            self.assertEqual(binary, destination / "note-dev/bin/note-dev")
 
     def test_invalid_input_does_not_install(self):
         self.binary.chmod(0o644)
@@ -51,7 +52,7 @@ class InstallTests(unittest.TestCase):
 
     def test_preview_upgrade_preserves_stable(self):
         destination = self.root / "data"
-        stable = install(self.binary, self.svg, self.desktop, destination, refresh=False)
+        stable = install(self.binary, self.svg, self.desktop, destination, refresh=False, channel="stable")
         stable_bytes = [path.read_bytes() for path in stable]
         for payload in (b"preview one", b"preview two"):
             self.binary.write_bytes(payload)

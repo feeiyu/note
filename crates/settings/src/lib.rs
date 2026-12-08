@@ -187,6 +187,7 @@ pub struct PreviewEditing {
 #[serde(default)]
 pub struct Settings {
     pub language: Language,
+    pub auto_update: bool,
     pub theme: Appearance,
     pub theme_overrides: theme::ThemeOverrides,
     pub source_mode: bool,
@@ -238,6 +239,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: Language::default(),
+            auto_update: true,
             theme: Appearance::default(),
             theme_overrides: Default::default(),
             source_mode: false,
@@ -1200,11 +1202,7 @@ mod tests {
     #[test]
     fn config_path_uses_build_channel() {
         if let Some(path) = config_path() {
-            let directory = if release_channel::IS_PREVIEW {
-                "note-preview"
-            } else {
-                "note"
-            };
+            let directory = release_channel::DIRECTORY;
             assert!(path.ends_with(Path::new(directory).join("settings.json")));
         }
     }

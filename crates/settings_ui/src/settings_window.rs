@@ -295,6 +295,7 @@ impl Page {
                 Field::UiFont,
                 Field::UiSize,
                 Field::UiScale,
+                Field::AutoUpdate,
             ],
             Self::Editor => &[
                 Field::SourceMode,
@@ -361,6 +362,7 @@ impl Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Language,
+    AutoUpdate,
     Theme,
     SourceMode,
     PreviewTrigger(PreviewEditTrigger),
@@ -409,6 +411,7 @@ impl Field {
         matches!(
             self,
             Self::VimMode
+                | Self::AutoUpdate
                 | Self::SourceMode
                 | Self::PreviewTrigger(_)
                 | Self::StickyNoteMarkdown
@@ -501,6 +504,7 @@ impl Field {
     fn key(self) -> &'static str {
         match self {
             Self::Language => "language",
+            Self::AutoUpdate => "auto_update",
             Self::Theme => "theme",
             Self::SourceMode => "source_mode",
             Self::PreviewTrigger(trigger) => match trigger {
@@ -562,6 +566,7 @@ impl Field {
     fn title_key(self) -> &'static str {
         match self {
             Self::Language => "language.title",
+            Self::AutoUpdate => "settings.auto_update",
             Self::Theme => "common.theme",
             Self::SourceMode => "settings.source_mode",
             Self::PreviewTrigger(trigger) => match trigger {
@@ -623,6 +628,7 @@ impl Field {
     fn description_key(self) -> &'static str {
         match self {
             Self::Language => "language.description",
+            Self::AutoUpdate => "settings.auto_update_description",
             Self::Theme => "settings.theme_description",
             Self::SourceMode => "settings.source_description",
             Self::PreviewTrigger(_) => "settings.preview_trigger_description",
@@ -886,6 +892,10 @@ impl Field {
                 ("animation-off", t!("common.off")),
                 ("animation-on", t!("common.on")),
             ],
+            Self::AutoUpdate => &[
+                ("auto-update-off", t!("common.off")),
+                ("auto-update-on", t!("common.on")),
+            ],
             Self::MathPrediction => &[("math-off", t!("common.off")), ("math-on", t!("common.on"))],
             Self::MathColor => &[("math-color-auto", "auto")],
             Self::VimInsertExit => &[("vim-insert-exit", "j k")],
@@ -954,6 +964,7 @@ impl Field {
             Self::CursorBlink => usize::from(value.cursor_blink),
             Self::ToolbarShortcutHints => usize::from(value.toolbar_shortcut_hints),
             Self::CursorAnimation => usize::from(value.cursor_animation),
+            Self::AutoUpdate => usize::from(value.auto_update),
             Self::CursorTrailStrength => (value.cursor_trail_strength * 100.).round() as usize,
             Self::UiFont => fonts
                 .iter()
@@ -1082,6 +1093,7 @@ impl Field {
             Self::CursorBlink => value.cursor_blink = index == 1,
             Self::ToolbarShortcutHints => value.toolbar_shortcut_hints = index == 1,
             Self::CursorAnimation => value.cursor_animation = index == 1,
+            Self::AutoUpdate => value.auto_update = index == 1,
             Self::CursorTrailStrength => value.cursor_trail_strength = index as f32 / 100.,
             Self::UiFont => value.interface.ui_font_family = fonts[index].clone(),
             Self::UiSize => {
@@ -3285,6 +3297,7 @@ mod tests {
         });
         for (field, index, selector) in [
             (Field::VimMode, 1, "settings-choice-vim_mode"),
+            (Field::AutoUpdate, 0, "settings-choice-auto_update"),
             (
                 Field::StickyNoteVimMode,
                 1,
@@ -3354,6 +3367,7 @@ mod tests {
             settings::init_at(path, cx);
             let value = settings::get(cx);
             assert!(value.vim_mode && value.source_mode);
+            assert!(!value.auto_update);
             assert!(!value.sticky_note_markdown);
             assert!(value.sticky_note_vim_mode);
             assert_eq!(value.tab_size, 2);

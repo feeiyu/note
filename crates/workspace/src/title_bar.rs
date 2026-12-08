@@ -66,6 +66,10 @@ impl Render for DraggedTab {
 }
 
 impl Workspace {
+    pub fn update_indicator(&self) -> Entity<UpdateIndicator> {
+        self.update_indicator.clone()
+    }
+
     // Move the existing tab, not its editor state. IDs and the active document
     // remain stable; session snapshots already serialize tabs in vector order.
     fn move_tab(&mut self, drag: &DraggedTab, insertion: usize, cx: &mut Context<Self>) {
@@ -120,6 +124,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = theme::theme(cx);
         let onboarding = self.entry_page() == Some(onboarding::Page::FirstRun);
+        let updating = self.update_indicator.read(cx).visible();
         div()
             .id("title-bar")
             .debug_selector(|| "title-bar".into())
@@ -173,7 +178,13 @@ impl Workspace {
                     div()
                         .id("window-title")
                         .w(if cfg!(target_os = "macos") {
-                            px(if ui::IS_PREVIEW { 190. } else { 140. })
+                            px(
+                                if release_channel::CHANNEL == release_channel::Channel::Stable {
+                                    140.
+                                } else {
+                                    190.
+                                },
+                            )
                         } else {
                             ui::scaled(TITLE_BAR_HEIGHT, cx)
                         })
@@ -191,17 +202,20 @@ impl Workspace {
                         .child(self.title_bar_app_menu(APP_ICON_SIZE, window, cx)),
                 )
             })
-            .child(div().flex_1().h_full())
+            .when(onboarding || !updating, |bar| {
+                bar.child(div().flex_1().h_full())
+            })
             .when(!onboarding, |bar| {
                 bar.child(
                     div()
                         .id("workspace-window-title")
                         .debug_selector(|| "workspace-window-title".into())
-                        .absolute()
-                        // Equal reserves keep the title centered in the window,
-                        // independently of the icon and native control widths.
-                        .left(ui::u(160.))
-                        .right(ui::u(160.))
+                        // Normally center across the whole window. When an update is
+                        // ready, let the title shrink around the button and controls.
+                        .when(!updating, |title| {
+                            title.absolute().left(ui::u(160.)).right(ui::u(160.))
+                        })
+                        .when(updating, |title| title.flex_1().min_w_0())
                         .h_full()
                         .flex()
                         .items_center()
@@ -211,6 +225,7 @@ impl Workspace {
                         .child(div().min_w_0().truncate().child(self.window_title(cx))),
                 )
             })
+            .child(self.update_indicator.clone())
             .children(self.window_controls(window, cx))
     }
 
@@ -587,6 +602,47 @@ fn active_tab_foot(active_on_left: bool, color: u32) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    #[gpui::test]
+    fn staged_update_keeps_focus_and_installs_only_on_click(cx: &mut gpui::TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(super::Workspace::with_empty_document);
+        assert!(visual.debug_bounds("install-update").is_none());
+        let calls = Rc::new(Cell::new(0));
+        let indicator = workspace.read_with(visual, |w, _| w.update_indicator());
+        indicator.update(visual, |view, cx| {
+            view.downloading("1.2.3".into(), cx);
+            view.set_progress(45, cx);
+        });
+        let progress = visual.debug_bounds("download-update").unwrap().center();
+        visual.simulate_click(progress, Default::default());
+        assert!(visual.debug_bounds("install-update").is_none());
+        assert!(visual.debug_bounds("dismiss-update").is_none());
+        indicator.update(visual, |view, cx| {
+            let calls = calls.clone();
+            view.offer("1.2.3".into(), move |_| calls.set(calls.get() + 1), cx);
+        });
+        let dismiss = visual.debug_bounds("dismiss-update").unwrap().center();
+        visual.simulate_click(dismiss, Default::default());
+        assert!(visual.debug_bounds("install-update").is_none());
+        indicator.update(visual, |view, cx| {
+            assert_eq!(view.ready_version(), Some("1.2.3"));
+            view.reveal(cx);
+        });
+        visual.simulate_input("still editing");
+        visual.update(|window, cx| {
+            assert!(!window.has_active_prompt());
+            assert!(workspace.read(cx).is_dirty(cx));
+        });
+        assert_eq!(calls.get(), 0);
+        let button = visual.debug_bounds("install-update").unwrap().center();
+        visual.simulate_mouse_down(button, gpui::MouseButton::Left, Default::default());
+        workspace.read_with(visual, |w, _| assert!(!w.window_drag_pending));
+        visual.simulate_mouse_up(button, gpui::MouseButton::Left, Default::default());
+        assert_eq!(calls.get(), 1);
+        assert!(visual.debug_bounds("install-update").is_none());
+    }
+
     #[gpui::test]
     fn dragging_tabs_reorders_without_replacing_editors(cx: &mut gpui::TestAppContext) {
         use gpui::*;

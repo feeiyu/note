@@ -9,6 +9,7 @@ license = "Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
+auto_update = { path = "crates/auto_update" }
 file_paths = { path = "crates/file_paths" }
 i18n = { path = "crates/i18n" }
 release_channel = { path = "crates/release_channel" }

@@ -15,7 +15,7 @@ import time
 
 def isolated_environment(directory, **settings):
     config, data = directory / "config", directory / "data"
-    for channel in ("note", "note-preview"):
+    for channel in ("note", "note-preview", "note-dev"):
         path = config / channel / "settings.json"
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps(settings), encoding="utf-8")
