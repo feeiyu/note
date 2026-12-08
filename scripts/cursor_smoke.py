@@ -27,11 +27,11 @@ def capture(window):
     )
 
 
-def caret_bounds(image):
+def caret_bounds(image, color=CARET_RGB):
     # Only the test caret uses this color; chrome can share the default accent.
     channels = [
-        channel.point(lambda value: 255 if value == color else 0)
-        for channel, color in zip(image.split(), CARET_RGB)
+        channel.point(lambda value: 255 if value == component else 0)
+        for channel, component in zip(image.split(), color)
     ]
     mask = ImageChops.multiply(ImageChops.multiply(channels[0], channels[1]), channels[2])
     return mask.getbbox()
@@ -114,6 +114,35 @@ def check_table_entry(screenshots, environment):
         print("PASS: table entry trail begins outside the destination cell")
 
 
+def check_block_blink(environment):
+    # The inverse glyph is white on blue; the ordinary glyph is black on
+    # white. Compare ink bounds, not raw colors (antialiasing differs).
+    samples = [("公式：$E=mc^2$。", 2), ("中文，中文", 2), ("中文。中文", 2),
+               ("英中文", 1), ("AVATAR", 0), ("左（右", 1), ("ae\u0301b", 1), ("office", 1)]
+    with session("\n".join(text for text, _ in samples), None, environment=environment) as ui:
+        ui.click(445, 100)
+        ui.key("ctrl+Home", "F6")
+        for row, (text, column) in enumerate(samples):
+            ui.key("g", "g", *(["j"] * row), "0", *(["l"] * column))
+            on = off = box = None
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and (on is None or off is None):
+                frame = capture(ui.window)
+                bounds = caret_bounds(frame, (0, 0, 255))
+                if bounds is None:
+                    off = frame
+                elif bounds[2] - bounds[0] > 2:
+                    on, box = frame, bounds
+                time.sleep(0.05)
+            assert on and off, f"{text}: did not capture both blink phases"
+            plain = off.crop(box).getchannel("R").point(lambda v: 255 if v < 253 else 0).getbbox()
+            inverse = on.crop(box).getchannel("R").point(lambda v: 255 if v > 2 else 0).getbbox()
+            assert plain and inverse and all(abs(a - b) <= 1 for a, b in zip(plain, inverse)), (
+                f"{text}: ink shifted from {plain} to {inverse}"
+            )
+        print("PASS: inverse glyphs stay in place across real Vim block cursor blinks")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--screenshots", type=Path)
@@ -126,6 +155,13 @@ def main():
                 theme_overrides={"One Dark": {"caret": caret}},
             )
             check(args.screenshots, environment)
+    with tempfile.TemporaryDirectory(prefix="note-blink-") as temporary:
+        environment = isolated_environment(
+            Path(temporary), theme="light", cursor_animation=False, cursor_blink=True,
+            theme_overrides={"One Light": {"caret": "#0000ff", "background": "#ffffff",
+                                           "editor_text": "#000000"}},
+        )
+        check_block_blink(environment)
 
 
 if __name__ == "__main__":

@@ -87,7 +87,7 @@ pub(crate) enum BlockContent {
 impl BlockContent {
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<super::Editor>) {
         match self {
-            Self::Text(text) => text.paint(bounds.origin, bounds.size.height, window, cx),
+            Self::Text(text) => text.paint(bounds, window, cx),
             Self::Checkbox(checkbox, outline) => checkbox.paint(*outline, window),
         }
     }
@@ -1201,9 +1201,9 @@ mod tests {
             let byte = (0..5)
                 .find(|i| layout.position(i + 1).y > layout.position(*i).y)
                 .expect("narrow text must wrap");
-            let (width, text) = layout.block_cursor(byte, rgb(0).into(), window);
-            assert_eq!(text.line.text.as_ref(), "W");
-            assert!(width >= text.line.width && width < px(28.));
+            let (width, _) = layout.block_cursor(byte, rgb(0).into(), window);
+            assert!((width - layout.unwrapped_width() / 6.).abs() < px(0.01));
+            assert!(width < px(28.));
         });
         visual.update(|window, _| window.remove_window());
     }
@@ -1246,9 +1246,8 @@ mod tests {
                         "heading={heading} monospace={monospace} code={code} source={source:?}"
                     );
                     if !source.is_empty() {
-                        let (width, shaped) = layout.block_cursor(0, rgb(0).into(), window);
-                        assert_eq!(shaped.line.text.as_ref(), "W");
-                        assert!(width >= shaped.line.width);
+                        let (width, _) = layout.block_cursor(0, rgb(0).into(), window);
+                        assert_eq!(width, layout.unwrapped_width());
                     }
                 }
             }
@@ -1311,10 +1310,15 @@ mod tests {
                         .find(|row| row.contains(byte))
                         .unwrap();
                     let caret_height = row.layout.line_height();
-                    if let Some(BlockContent::Text(text)) = target.block_content {
-                        assert_eq!(text.line.text.as_ref(), glyph);
-                        if !text.line.text.chars().all(char::is_whitespace) {
-                            assert!(target.viewport.caret_size.width >= text.line.width);
+                    if let Some(BlockContent::Text(_)) = target.block_content {
+                        let display = row.projection.source_to_display(byte - row.source_byte);
+                        if !glyph.trim().is_empty() {
+                            assert!(row.projection.rich.text[display..].starts_with(glyph));
+                            assert_eq!(
+                                target.viewport.caret_size.width,
+                                row.layout.position(display + glyph.len()).x
+                                    - row.layout.position(display).x
+                            );
                         }
                         assert!(target.viewport.caret_size.width > px(2.));
                         assert_eq!(target.viewport.caret_size.height, px(caret_height));

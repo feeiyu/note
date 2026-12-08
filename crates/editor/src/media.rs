@@ -71,9 +71,36 @@ impl PreviewBlock {
 
 /// One caret-scoped edit session. Its presentation is chosen on entry;
 /// changing preferences does not move the source under an active caret.
-pub(super) struct PreviewEdit {
-    pub(super) block: PreviewBlock,
-    mode: PreviewEditMode,
+pub(super) enum PreviewEdit {
+    Block {
+        block: PreviewBlock,
+        mode: PreviewEditMode,
+    },
+    /// Absolute source bytes, including both dollar signs.
+    InlineMath(Range<usize>),
+}
+
+impl PreviewEdit {
+    pub(super) fn block(&self) -> Option<&PreviewBlock> {
+        match self {
+            Self::Block { block, .. } => Some(block),
+            Self::InlineMath(_) => None,
+        }
+    }
+
+    fn start_row(&self, rope: &Rope) -> usize {
+        match self {
+            Self::Block { block, .. } => block.lines().start,
+            Self::InlineMath(bytes) => rope.byte_to_line(bytes.start),
+        }
+    }
+
+    fn contains(&self, rope: &Rope, cursor: usize) -> bool {
+        match self {
+            Self::Block { block, .. } => block.lines().contains(&rope.char_to_line(cursor)),
+            Self::InlineMath(bytes) => bytes.contains(&rope.char_to_byte(cursor)),
+        }
+    }
 }
 
 pub(super) enum PreviewOpenTarget {
@@ -131,6 +158,11 @@ fn rebase_preview_lines(lines: &mut Range<usize>, edit: &text::InputEdit) -> boo
 
 impl Editor {
     pub(crate) fn media_preview_range(&self, position: usize) -> Option<Range<usize>> {
+        self.inline_preview_range(position)
+            .or_else(|| self.block_preview_range(position))
+    }
+
+    pub(super) fn block_preview_range(&self, position: usize) -> Option<Range<usize>> {
         if self.source_mode {
             return None;
         }
@@ -179,30 +211,35 @@ impl Editor {
 
     pub(super) fn media_preview_step_from(&self, position: usize, forward: bool) -> Option<usize> {
         let range = self.media_preview_range(position)?;
+        Some(self.step_past_preview(position, range, forward))
+    }
+
+    pub(super) fn step_past_preview(
+        &self,
+        position: usize,
+        range: Range<usize>,
+        forward: bool,
+    ) -> usize {
         let rope = self.buffer.rope();
         if forward {
-            return Some(
-                if range.end == rope.len_chars() && self.in_media_preview(range.end) {
-                    position
-                } else {
-                    range.end
-                },
-            );
+            return if range.end == rope.len_chars() && self.in_media_preview(range.end) {
+                position
+            } else {
+                range.end
+            };
         }
         if range.start == 0 {
-            return Some(position);
+            return position;
         }
         let previous = self.skip_block_separators(range.start - 1, false);
         let row = rope.char_to_line(previous);
-        Some(
-            if !self.in_media_preview(previous)
-                && self.project_row(row, 0).1.rich.block.fence == Some(language::FenceRole::Close)
-            {
-                self.visual_edge(row.saturating_sub(1), true)
-            } else {
-                previous
-            },
-        )
+        if !self.in_media_preview(previous)
+            && self.project_row(row, 0).1.rich.block.fence == Some(language::FenceRole::Close)
+        {
+            self.visual_edge_from(position, row.saturating_sub(1), true)
+        } else {
+            previous
+        }
     }
 
     pub(crate) fn surface_cursor(&self, pointer: Point<Pixels>) -> CursorStyle {
@@ -280,10 +317,29 @@ impl Editor {
     }
 
     pub(super) fn preview_edit_mode_at(&self, row: usize) -> Option<PreviewEditMode> {
-        self.preview_edit
-            .as_ref()
-            .filter(|edit| edit.block.lines().contains(&row))
-            .map(|edit| edit.mode)
+        match self.preview_edit.as_ref()? {
+            PreviewEdit::Block { block, mode } if block.lines().contains(&row) => Some(*mode),
+            _ => None,
+        }
+    }
+
+    pub(super) fn inline_math_edit(&self) -> Option<&Range<usize>> {
+        match self.preview_edit.as_ref()? {
+            PreviewEdit::InlineMath(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    pub(super) fn inline_edit_start(&self, base: usize) -> Option<usize> {
+        self.inline_math_edit()?.start.checked_sub(base)
+    }
+
+    pub(super) fn finish_inline_math_edit(&mut self) -> bool {
+        if self.inline_math_edit().is_none() {
+            return false;
+        }
+        self.finish_preview_edit();
+        true
     }
 
     fn invalidate_preview_layout(&mut self, row: usize) {
@@ -297,8 +353,12 @@ impl Editor {
         let Some(edit) = self.preview_edit.take() else {
             return;
         };
-        self.invalidate_preview_layout(edit.block.lines().start);
-        if let PreviewBlock::Formula(edit) = edit.block {
+        self.invalidate_preview_layout(edit.start_row(self.buffer.rope()));
+        if let PreviewEdit::Block {
+            block: PreviewBlock::Formula(edit),
+            ..
+        } = edit
+        {
             let snapshot = self.buffer.snapshot();
             if let Some(analysis) = &mut self.analysis
                 && analysis.display_revision == snapshot.revision
@@ -310,13 +370,11 @@ impl Editor {
     }
 
     pub(super) fn reconcile_preview_edit(&mut self) {
-        if self.preview_edit.is_some()
-            && (self.source_mode
+        if self.preview_edit.as_ref().is_some_and(|edit| {
+            self.source_mode
                 || self.embedded_read_only()
-                || self
-                    .preview_edit_mode_at(self.buffer.rope().char_to_line(self.cursor))
-                    .is_none())
-        {
+                || !edit.contains(self.buffer.rope(), self.cursor)
+        }) {
             self.finish_preview_edit();
         }
     }
@@ -329,20 +387,27 @@ impl Editor {
     ) {
         self.formulae.begin_frame();
         if let Some(active) = &mut self.preview_edit {
-            let keep = match &mut active.block {
-                PreviewBlock::Image(lines)
-                | PreviewBlock::Properties(lines)
-                | PreviewBlock::Drawing(lines)
-                | PreviewBlock::Mermaid(lines) => rebase_preview_lines(lines, edit),
-                PreviewBlock::Toc(lines) => rebase_preview_lines(lines, edit) && lines.len() == 1,
-                PreviewBlock::Formula(formula) => {
-                    if let Some(block) = formula.block.rebase_editing(before, after, edit) {
-                        formula.block = block;
-                        true
-                    } else {
-                        false
-                    }
+            let keep = match active {
+                PreviewEdit::InlineMath(range) => {
+                    crate::inline_math::rebase_inline_bytes(range, edit)
                 }
+                PreviewEdit::Block { block, .. } => match block {
+                    PreviewBlock::Image(lines)
+                    | PreviewBlock::Properties(lines)
+                    | PreviewBlock::Drawing(lines)
+                    | PreviewBlock::Mermaid(lines) => rebase_preview_lines(lines, edit),
+                    PreviewBlock::Toc(lines) => {
+                        rebase_preview_lines(lines, edit) && lines.len() == 1
+                    }
+                    PreviewBlock::Formula(formula) => {
+                        if let Some(block) = formula.block.rebase_editing(before, after, edit) {
+                            formula.block = block;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                },
             };
             if !keep {
                 self.preview_edit = None;
@@ -360,9 +425,7 @@ impl Editor {
     }
 
     pub(super) fn install_preview_edit(&mut self, block: PreviewBlock, cx: &App) {
-        self.finish_preview_edit();
-        self.invalidate_preview_layout(block.lines().start);
-        self.preview_edit = Some(PreviewEdit {
+        self.start_preview_session(PreviewEdit::Block {
             mode: block
                 .configurable_kind()
                 .map_or(PreviewEditMode::SourceOnly, |kind| {
@@ -370,6 +433,12 @@ impl Editor {
                 }),
             block,
         });
+    }
+
+    fn start_preview_session(&mut self, edit: PreviewEdit) {
+        self.finish_preview_edit();
+        self.invalidate_preview_layout(edit.start_row(self.buffer.rope()));
+        self.preview_edit = Some(edit);
     }
 
     /// Formula source is already editable when rendering is pending or failed.
@@ -429,6 +498,23 @@ impl Editor {
                     snapshot.rope.line_to_byte(1),
                     cx,
                 );
+            }
+            return true;
+        }
+        if selection.is_empty()
+            && let Some(range) = self.inline_preview_bytes(self.cursor)
+        {
+            if trigger == PreviewEditTrigger::Caret {
+                return false;
+            }
+            if enabled {
+                let caret = self.buffer.rope().byte_to_char(range.start + 1);
+                self.start_preview_session(PreviewEdit::InlineMath(range));
+                self.place_preview_caret(caret, true, cx);
+                if trigger != PreviewEditTrigger::VimI && self.vim.mode() == Some(vim::Mode::Normal)
+                {
+                    self.vim_mode(Some(vim::Mode::Insert), cx);
+                }
             }
             return true;
         }
@@ -665,6 +751,283 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn inline_formulas_select_without_a_text_cursor_and_require_explicit_edit(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(directory.path().join("settings.json"), cx);
+            settings::update(cx, |s| s.preview_edit.triggers.caret = true);
+        });
+        let source = "正文 $x^2$。\n\n| 表格 |\n| --- |\n| 结果 $x^2$。 |";
+        for (row, normal, key) in [
+            (0, true, "i"),
+            (0, false, "double"),
+            (4, false, "enter"),
+            (4, true, "double"),
+        ] {
+            let (editor, visual) = rendered_editor(cx, source);
+            editor.update(visual, |e, _| {
+                e.vim.set_mode(normal.then_some(Mode::Normal))
+            });
+            draw(visual);
+            let (position, byte) = editor.read_with(visual, |e, _| {
+                let r = e.painted.iter().find(|p| p.row == row).unwrap();
+                let (math, bounds) = r.layout.formula_bounds(r.origin).next().unwrap();
+                (bounds.center(), r.source_byte + math.start)
+            });
+            let click = |visual: &mut VisualTestContext, click_count| {
+                visual.simulate_event(MouseDownEvent {
+                    position,
+                    click_count,
+                    button: MouseButton::Left,
+                    ..Default::default()
+                });
+                visual.simulate_event(MouseUpEvent {
+                    position,
+                    click_count,
+                    button: MouseButton::Left,
+                    ..Default::default()
+                });
+                draw(visual);
+            };
+            click(visual, 1);
+            visual.update(|window, cx| {
+                let e = editor.read(cx);
+                let target = e.cursor_targets.focused(window).unwrap();
+                assert!(target.position.is_none() && target.block_content.is_none());
+                assert!(e.inline_math_edit().is_none());
+                assert_eq!(e.inline_preview_bytes(e.cursor), Some(byte..byte + 5));
+            });
+            if !normal {
+                visual.simulate_input("z");
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(e.buffer.rope().to_string(), source)
+                });
+            }
+            if key == "double" {
+                click(visual, 2)
+            } else {
+                visual.simulate_keystrokes(key);
+                draw(visual);
+            }
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.inline_math_edit(), Some(&(byte..byte + 5)));
+                assert!(e.vim.accepts_text());
+                assert_eq!(e.buffer.rope().char_to_byte(e.cursor), byte + 1);
+            });
+            visual.simulate_input("2");
+            draw(visual);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.inline_math_edit(), Some(&(byte..byte + 6)))
+            });
+            visual.simulate_keystrokes("escape");
+            draw(visual);
+            editor.read_with(visual, |e, _| {
+                assert!(e.inline_math_edit().is_none());
+                assert_eq!(
+                    e.buffer.rope().to_string(),
+                    format!("{}2{}", &source[..byte + 1], &source[byte + 1..])
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn switching_between_inline_and_block_edits_closes_only_the_previous_session(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(theme::init);
+        let source = "---\ntitle: $metadata$\n---\n\n正文 $x$。\n\n$$y$$\n";
+        let (editor, visual) = rendered_editor(cx, source);
+        editor.update(visual, |e, cx| e.poll_formulae(cx));
+        visual.run_until_parked();
+        draw(visual);
+        for row in [4, 0, 4, 6, 4] {
+            let center = editor.read_with(visual, |e, _| {
+                let item = e.painted.iter().find(|item| item.row == row).unwrap();
+                if let Some(card) = &item.properties {
+                    card.bounds.origin + point(px(16.), px(12.))
+                } else if row == 4 {
+                    item.layout
+                        .formula_bounds(item.origin)
+                        .next()
+                        .unwrap()
+                        .1
+                        .center()
+                } else {
+                    item.formula.as_ref().unwrap().bounds.center()
+                }
+            });
+            visual.simulate_click(center, Default::default());
+            draw(visual);
+            visual.simulate_keystrokes("enter");
+            draw(visual);
+            editor.update(visual, |e, _| {
+                assert_eq!(e.inline_math_edit().is_some(), row == 4);
+                assert_eq!(e.editing_properties_at(1), row == 0);
+                assert_eq!(e.editing_formula_at(6).is_some(), row == 6);
+                if row == 0 {
+                    let yaml = e.painted.iter().find(|item| item.row == 1).unwrap();
+                    assert_eq!(yaml.projection.rich.text, "title: $metadata$");
+                    assert!(yaml.projection.inline_math.is_empty());
+                }
+                if row != 4 {
+                    assert!(
+                        !e.finish_inline_math_edit(),
+                        "inline-only Escape must leave a block edit alone"
+                    );
+                    assert!(e.preview_edit.is_some());
+                }
+                assert_eq!(e.buffer.rope().to_string(), source);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn inline_formula_is_one_visual_stop_and_dragging_over_it_is_stable(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        for source in ["甲$x^2$乙丙", "| 标题 |\n|---|\n| 甲$x^2$乙丙 |"] {
+            let (editor, visual) = rendered_editor(cx, source);
+            let (before, bounds, start) = editor.read_with(visual, |e, _| {
+                let (row, (r, bounds)) = e
+                    .painted
+                    .iter()
+                    .find_map(|p| p.layout.formula_bounds(p.origin).next().map(|f| (p, f)))
+                    .unwrap();
+                let start = e.buffer.rope().byte_to_char(row.source_byte + r.start);
+                (
+                    row.position(e.buffer.rope().char_to_byte(start - 1)),
+                    bounds,
+                    start,
+                )
+            });
+            editor.update(visual, |e, cx| {
+                e.vim.set_mode(Some(Mode::Normal));
+                e.move_cursor(start - 1, false, cx);
+            });
+            for (keys, selected) in [
+                ("v", "甲"),
+                ("l", "甲$x^2$"),
+                ("l", "甲$x^2$乙"),
+                ("h", "甲$x^2$"),
+                ("h", "甲"),
+            ] {
+                visual.simulate_keystrokes(keys);
+                draw(visual);
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(
+                        e.buffer.rope().slice(e.selection()),
+                        selected,
+                        "{source}: {keys}"
+                    );
+                });
+            }
+            // Starting on the formula must also capture both delimiters,
+            // including when it becomes the right-hand anchor.
+            visual.simulate_keystrokes("escape l");
+            draw(visual);
+            for (keys, expected) in [("v", "$x^2$"), ("h", "甲$x^2$"), ("o", "甲$x^2$")] {
+                visual.simulate_keystrokes(keys);
+                draw(visual);
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(
+                        e.buffer.rope().slice(e.selection()),
+                        expected,
+                        "{source}: {keys}"
+                    );
+                });
+            }
+            // Exercise both inclusively represented Vim Visual selections
+            // and ordinary half-open mouse selections. Identical pointer
+            // events must produce identical ranges in either drag direction.
+            for mode in [None, Some(Mode::Normal)] {
+                editor.update(visual, |e, cx| {
+                    e.vim.set_mode(mode);
+                    e.move_cursor(start - 1, false, cx);
+                });
+                draw(visual);
+                visual.simulate_mouse_down(
+                    point(before.x + px(1.), bounds.center().y),
+                    MouseButton::Left,
+                    Default::default(),
+                );
+                for (x, expected) in [
+                    (bounds.left() + px(1.), "甲"),
+                    (bounds.right() - px(1.), "甲$x^2$"),
+                    (bounds.right() + px(1.), "甲$x^2$"),
+                    (bounds.left() + px(1.), "甲"),
+                ] {
+                    for _ in 0..3 {
+                        visual.simulate_mouse_move(
+                            point(x, bounds.center().y),
+                            Some(MouseButton::Left),
+                            Default::default(),
+                        );
+                        draw(visual);
+                        editor.read_with(visual, |e, _| {
+                            assert_eq!(
+                                e.buffer.rope().slice(e.selection()),
+                                expected,
+                                "{source}: {mode:?}"
+                            );
+                            assert!(e.inline_math_edit().is_none());
+                        });
+                    }
+                }
+                visual.simulate_mouse_up(bounds.center(), MouseButton::Left, Default::default());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn vim_motion_stops_on_the_last_rendered_item_not_the_insertion_slot(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let source =
+            "甲$x^2$\nabcdefghijklmnopqrstuvwxyz\n短e\u{301}\nabcdefghijklmnopqrstuvwxyz\n尾$x^2$";
+        let (editor, visual) = rendered_editor(cx, source);
+        editor.update(visual, |e, _| e.vim.set_mode(Some(Mode::Normal)));
+        for (row, start_at_end, keys, target_row, offset) in [
+            (0, false, "l l l", 0, 1), // Final formula before a newline.
+            (4, false, "9 l", 4, 1),   // Final formula at EOF.
+            (1, true, "up", 0, 1),     // Hit beyond a formula.
+            (1, true, "down", 2, 1),   // Last displayed grapheme, not the combining mark.
+            (3, true, "k", 2, 1),
+            (3, true, "j", 4, 1),
+        ] {
+            editor.update(visual, |e, cx| {
+                let at = if start_at_end {
+                    e.line_end(row) - 1
+                } else {
+                    e.buffer.rope().line_to_char(row)
+                };
+                e.move_cursor(at, false, cx);
+            });
+            draw(visual);
+            visual.simulate_keystrokes(keys);
+            editor.read_with(visual, |e, _| {
+                let expected = e.buffer.rope().line_to_char(target_row) + offset;
+                assert_eq!(e.cursor, expected, "row {row}, {keys}");
+                assert_eq!(e.anchor, expected);
+            });
+        }
+        // Between paints the vertical fallback uses a logical column. It
+        // must agree with the painted hit, including in Insert mode.
+        for (mode, offset) in [(Mode::Normal, 1), (Mode::Insert, 3)] {
+            editor.update(visual, |e, cx| {
+                e.vim.set_mode(Some(mode));
+                e.move_cursor(e.line_end(3) - 1, false, cx);
+                e.painted.clear();
+                assert_eq!(
+                    e.vertical_position(false),
+                    e.buffer.rope().line_to_char(2) + offset
+                );
+            });
+        }
+    }
+
     fn activate(
         editor: &Entity<Editor>,
         visual: &mut VisualTestContext,
@@ -755,7 +1118,7 @@ mod tests {
                             editor
                                 .preview_edit
                                 .as_ref()
-                                .and_then(|edit| edit.block.configurable_kind()),
+                                .and_then(|edit| edit.block()?.configurable_kind()),
                             enabled.then_some(kind),
                             "{kind:?}, {trigger:?}, vim={vim_mode:?}, clicks={clicks}"
                         );
@@ -923,7 +1286,8 @@ mod tests {
                     .preview_edit
                     .as_ref()
                     .unwrap()
-                    .block
+                    .block()
+                    .unwrap()
                     .configurable_kind(),
                 Some(PreviewKind::Image)
             );

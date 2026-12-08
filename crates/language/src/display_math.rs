@@ -146,8 +146,8 @@ impl DisplayMath {
     }
 
     /// Use the block tree to exclude code, HTML, links in definitions, and
-    /// nested containers. Enable the math extension only inside candidate
-    /// paragraphs, not in the ordinary inline projection.
+    /// nested containers. Scan candidate paragraphs for standalone blocks;
+    /// ordinary inline expressions are handled by the row/cell projection.
     pub fn in_paragraph(snapshot: &Snapshot, lines: Range<usize>) -> Vec<Self> {
         let rope = &snapshot.rope;
         let base = rope.line_to_byte(lines.start);

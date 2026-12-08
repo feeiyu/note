@@ -1,5 +1,6 @@
 //! One layout is the source of truth for painting, soft-wrap navigation,
 //! selection rectangles, mouse hit testing and IME candidate geometry.
+mod formula;
 mod wrap;
 
 #[cfg(test)]
@@ -34,7 +35,6 @@ pub(crate) struct TextLayout {
     code_font: Font,
     code_font_size: f32,
     lines: Vec<WrappedLine>,
-    base_font: FontId,
     visuals: Vec<VisualLine>,
     width: Pixels,
     align: TextAlign,
@@ -42,6 +42,7 @@ pub(crate) struct TextLayout {
     inline_code_background: Hsla,
     inline_code_border: Hsla,
     inline: Option<InlineLayout>,
+    formulas: Vec<formula::InlineFormula>,
 }
 
 enum InlineLayout {
@@ -110,51 +111,54 @@ struct VisualLine {
     shift: Pixels,
 }
 
-/// Inverse cursor text keeps the baseline of its source line, even when
-/// shaping the grapheme alone excludes fonts used elsewhere on that line.
+/// Repaint the original visual line through the cursor's cell. Shaping a
+/// character in isolation can change its fallback face, offset or ligature.
 #[derive(Clone)]
 pub(crate) struct BlockCursorText {
-    pub line: ShapedLine,
+    line: Arc<LineLayout>,
+    cell_x: Pixels,
+    pub origin_adjustment: Pixels,
     baseline_offset: Pixels,
+    decorations: Vec<DecorationRun>,
 }
 
 impl BlockCursorText {
-    fn new(line: ShapedLine, source: &LineLayout) -> Self {
-        // GPUI centers ascent + descent in the supplied line height. The
-        // heights cancel when subtracting the two baseline positions.
-        let baseline_offset = (source.ascent - source.descent - line.ascent + line.descent) / 2.;
-        Self {
-            line,
-            baseline_offset,
-        }
-    }
-
     pub(crate) fn offset_baseline(mut self, offset: Pixels) -> Self {
         self.baseline_offset += offset;
         self
     }
 
-    pub fn paint(
-        &self,
-        origin: Point<Pixels>,
-        line_height: Pixels,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.line
-            .paint(
-                origin + point(px(0.), self.baseline_offset),
-                line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            )
-            .ok();
+    pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.line
+                .paint(
+                    bounds.origin + point(-self.cell_x, self.baseline_offset),
+                    bounds.size.height,
+                    TextAlign::Left,
+                    None,
+                    &self.decorations,
+                    window,
+                    cx,
+                )
+                .ok();
+        });
     }
 }
 
 impl TextLayout {
+    /// At the far edge of a visual line a bar is an insertion point, but
+    /// a block covers the last extended grapheme. Empty lines have one stop.
+    pub(super) fn cursor_byte(text: &str, hit: usize, block: bool) -> usize {
+        use unicode_segmentation::UnicodeSegmentation;
+        if block && hit == text.len() {
+            text.grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i)
+        } else {
+            hit
+        }
+    }
+
     fn prediction(&self) -> Option<&PredictionLayout> {
         match &self.inline {
             Some(InlineLayout::Prediction(layout)) => Some(layout),
@@ -536,13 +540,13 @@ impl TextLayout {
             code_font: font(typography.code_font_family.clone()),
             code_font_size: f32::from(typography.code_font_size),
             lines,
-            base_font: window.text_system().resolve_font(&base.font),
             visuals,
             width,
             inline_code,
             inline_code_background: rgb(theme.syntax.inline_code_background).into(),
             inline_code_border: rgb(theme.border).into(),
             inline: pending,
+            formulas: Vec::new(),
             align,
         }
     }
@@ -781,25 +785,23 @@ impl TextLayout {
             .min(self.visuals.len().saturating_sub(1));
         let visual = &self.visuals[index];
         let line = &self.lines[visual.line];
-        let mut local = line
+        let local = line
             .unwrapped_layout
             .closest_index_for_x(point.x + visual.x - visual.shift)
             .clamp(visual.bytes.start, visual.bytes.end);
-        // An insertion caret can sit after the line. A block cursor must
-        // cover its last grapheme, including on a soft-wrapped screen line.
-        if block && local == visual.bytes.end {
-            use unicode_segmentation::UnicodeSegmentation;
-            if let Some(last) = line.text[visual.bytes.clone()].graphemes(true).next_back() {
-                local -= last.len();
-            }
-        }
+        let local = visual.bytes.start
+            + Self::cursor_byte(
+                &line.text[visual.bytes.clone()],
+                local - visual.bytes.start,
+                block,
+            );
         let byte = visual.start + local;
         self.pending_input()
             .map_or(byte, |input| input.source_byte(byte))
     }
 
-    /// Shape the displayed grapheme, not its Markdown source. Measure on the
-    /// unwrapped line so the last character before a soft wrap keeps its width.
+    /// Measure on the original line so the last character before a soft wrap
+    /// keeps its width, and every part of a ligature covers the same cluster.
     /// Use the editor's monospace cell at EOF, independent of proportional
     /// prose/heading fonts, and paint inverse text over the block.
     pub fn block_cursor(
@@ -826,34 +828,21 @@ impl TextLayout {
         let text = text::Rope::from_str(&line.text);
         let end = text::grapheme_boundary(&text, text.byte_to_char(local), true);
         let end = text.char_to_byte(end);
-        let grapheme = if local < end {
-            &line.text[local..end]
+        let shaped = &line.unwrapped_layout;
+        let cluster = if local == line.len() {
+            local
         } else {
-            " "
+            shaped
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .map(|g| g.index)
+                .filter(|&i| i <= local)
+                .max()
+                .unwrap_or(local)
         };
-        let font_id = line
-            .unwrapped_layout
-            .font_id_for_index(local)
-            .unwrap_or(self.base_font);
-        let font = window
-            .text_system()
-            .get_font_for_id(font_id)
-            .unwrap_or_else(|| self.base_font_spec.clone());
-        let shaped = window.text_system().shape_line(
-            grapheme.to_owned().into(),
-            line.unwrapped_layout.font_size,
-            &[TextRun {
-                len: grapheme.len(),
-                font,
-                color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }],
-            None,
-        );
-        let advance =
-            line.unwrapped_layout.x_for_index(end) - line.unwrapped_layout.x_for_index(local);
+        let cell_x = shaped.x_for_index(cluster);
+        let advance = shaped.x_for_index(end) - cell_x;
         let advance = if advance <= px(0.) {
             let cell_font = window.text_system().resolve_font(&self.code_font);
             window
@@ -863,16 +852,45 @@ impl TextLayout {
         } else {
             advance
         };
-        // A synthetic space at EOF must not widen the fixed cell when the
-        // surrounding text uses a large heading font.
-        let width = if grapheme.chars().all(char::is_whitespace) {
-            advance
+        let paint_line = if line.wrap_boundaries.is_empty() {
+            shaped.clone()
         } else {
-            advance.max(shaped.width)
+            // Do not project the overhang of a glyph from the previous/next
+            // visual row into this cell. Keep original positions and metrics.
+            let runs = shaped
+                .runs
+                .iter()
+                .filter_map(|run| {
+                    let glyphs: Vec<_> = run
+                        .glyphs
+                        .iter()
+                        .filter(|g| visual.bytes.contains(&g.index))
+                        .cloned()
+                        .collect();
+                    (!glyphs.is_empty()).then_some(ShapedRun {
+                        font_id: run.font_id,
+                        glyphs,
+                    })
+                })
+                .collect();
+            Arc::new(LineLayout {
+                runs,
+                font_size: shaped.font_size,
+                width: shaped.width,
+                ascent: shaped.ascent,
+                descent: shaped.descent,
+                len: shaped.len,
+            })
         };
         (
-            width.max(px(2.)),
-            BlockCursorText::new(shaped, &line.unwrapped_layout),
+            advance.max(px(2.)),
+            BlockCursorText {
+                line: paint_line,
+                cell_x,
+                origin_adjustment: cell_x - shaped.x_for_index(local),
+                baseline_offset: px(0.),
+                decorations: self.recolored_runs(visual.start..visual.start + shaped.len, color),
+            },
         )
     }
 
@@ -1042,6 +1060,31 @@ impl TextLayout {
         self.paint_text(origin, window, cx);
     }
 
+    fn recolored_runs(&self, bytes: Range<usize>, color: Hsla) -> Vec<DecorationRun> {
+        let mut offset = 0;
+        self.shaping_runs
+            .iter()
+            .filter_map(|run| {
+                let start = offset;
+                offset += run.len;
+                let len = offset.min(bytes.end).saturating_sub(start.max(bytes.start));
+                (len > 0).then_some(DecorationRun {
+                    len: len as u32,
+                    color,
+                    background_color: None,
+                    underline: run.underline.map(|s| UnderlineStyle {
+                        color: Some(color),
+                        ..s
+                    }),
+                    strikethrough: run.strikethrough.map(|s| StrikethroughStyle {
+                        color: Some(color),
+                        ..s
+                    }),
+                })
+            })
+            .collect()
+    }
+
     /// Reuse the original glyphs and wrap positions: a temporary color must not
     /// reshape ligatures, change font metrics, or invalidate cached table shapes.
     pub fn paint_highlighted_text(
@@ -1068,6 +1111,7 @@ impl TextLayout {
             }
             return;
         }
+        self.paint_formulas(origin, window);
         // Paint the normal text outside the highlighted rectangles, and the
         // same shaped glyphs with new decorations inside them. Clipping, rather
         // than shaping fragments, also preserves glyphs spanning the boundary.
@@ -1124,31 +1168,7 @@ impl TextLayout {
             let Some(highlighted) = highlighted else {
                 continue;
             };
-            let mut offset = 0;
-            let decorations: Vec<_> = self
-                .shaping_runs
-                .iter()
-                .filter_map(|run| {
-                    let start = offset;
-                    offset += run.len;
-                    let len = offset
-                        .min(visual.start + line.len)
-                        .saturating_sub(start.max(visual.start));
-                    (len > 0).then_some(DecorationRun {
-                        len: len as u32,
-                        color,
-                        background_color: None,
-                        underline: run.underline.map(|style| UnderlineStyle {
-                            color: Some(color),
-                            ..style
-                        }),
-                        strikethrough: run.strikethrough.map(|style| StrikethroughStyle {
-                            color: Some(color),
-                            ..style
-                        }),
-                    })
-                })
-                .collect();
+            let decorations = self.recolored_runs(visual.start..visual.start + line.len, color);
             window.with_content_mask(
                 Some(ContentMask {
                     bounds: *highlighted,
@@ -1176,6 +1196,7 @@ impl TextLayout {
             }
             return;
         }
+        self.paint_formulas(origin, window);
         let mut origin = origin;
         for line in &self.lines {
             let bounds = Some(Bounds::new(
@@ -1508,6 +1529,66 @@ mod tests {
             }
         });
         visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn block_cursor_replays_original_clusters_without_shaping_isolated_characters(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{LineLayout, WrappedLineLayout, px, rgb};
+        use language::{Alignment, RichLine};
+        use std::sync::Arc;
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        visual.update(|window, cx| {
+            let text = "公式：office。AV e\u{301}";
+            let mut layout = super::TextLayout::new(
+                &RichLine {
+                    text: text.into(),
+                    ..Default::default()
+                },
+                0,
+                false,
+                false,
+                px(800.),
+                Alignment::Left,
+                window,
+                &theme::theme(cx),
+            );
+            // The test platform need not have a font that substitutes ffi.
+            // Model one shaped cluster covering three source caret positions.
+            let ffi = text.find("ffi").unwrap();
+            let wrapped = &mut layout.lines[0];
+            let original = &wrapped.unwrapped_layout;
+            let mut runs = original.runs.clone();
+            for run in &mut runs {
+                run.glyphs
+                    .retain(|g| !(ffi + 1..ffi + 3).contains(&g.index));
+            }
+            let line = Arc::new(LineLayout {
+                runs,
+                font_size: original.font_size,
+                ascent: original.ascent,
+                descent: original.descent,
+                width: original.width,
+                len: original.len,
+            });
+            **wrapped = Arc::new(WrappedLineLayout {
+                unwrapped_layout: line.clone(),
+                ..Default::default()
+            });
+            for (byte, _) in text.char_indices() {
+                let (width, cursor) = layout.block_cursor(byte, rgb(0).into(), window);
+                assert!(Arc::ptr_eq(&cursor.line, &line));
+                if (ffi..ffi + 3).contains(&byte) {
+                    assert_eq!(width, line.x_for_index(ffi + 3) - line.x_for_index(ffi));
+                    assert_eq!(
+                        layout.position(byte).x + cursor.origin_adjustment,
+                        line.x_for_index(ffi)
+                    );
+                }
+            }
+        });
     }
 
     #[gpui::test]

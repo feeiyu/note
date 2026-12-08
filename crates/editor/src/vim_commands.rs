@@ -138,8 +138,10 @@ impl MotionRows {
                     .media_preview_step_from(head, forward)
                     .unwrap_or_else(|| editor.visual_step_from(head, forward));
                 if editor.cell_at(head).is_none()
-                    && !editor.in_media_preview(head)
-                    && (rope.char_to_line(at) != row || at >= editor.visual_edge(row, true))
+                    // Standalone previews can span rows. Inline formulas
+                    // are part of this row and obey the same edge as text.
+                    && editor.block_preview_range(head).is_none()
+                    && (rope.char_to_line(at) != row || at >= editor.visual_edge_from(head, row, true))
                 {
                     return head;
                 }
@@ -233,8 +235,8 @@ impl Editor {
         let endpoints = self
             .cursor_endpoints()
             .map(|mut e| {
-                let mut head = e.head;
-                if display_steps {
+                e.head = if display_steps {
+                    let mut head = e.head;
                     if !matches!(motion, Motion::Up | Motion::Down) {
                         e.goal = None;
                     }
@@ -245,23 +247,24 @@ impl Editor {
                         }
                         head = at;
                     }
+                    head
                 } else {
-                    head = if self.source_mode
+                    let head = if self.source_mode
                         && self.code_language.is_none()
                         && count == 1
                         && let Motion::Word { backward, end, .. } = motion
-                        && let Some(at) = rows.word(self, head, backward, end)
+                        && let Some(at) = rows.word(self, e.head, backward, end)
                     {
                         e.goal = None;
                         at
                     } else {
-                        motion.destination(rope, head, count, &mut e.goal)
+                        motion.destination(rope, e.head, count, &mut e.goal)
                     };
-                }
-                e.head = if visible {
-                    rows.destination(self, e.head, head, select)
-                } else {
-                    self.cursor_destination(e.head, head, select)
+                    if visible {
+                        rows.destination(self, e.head, head, select)
+                    } else {
+                        self.cursor_destination(e.head, head, select)
+                    }
                 };
                 if !select {
                     e.anchor = e.head;

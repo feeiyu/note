@@ -204,6 +204,26 @@ impl Editor {
             .unwrap_or(self.cursor)
     }
 
+    /// The same screen coordinate can be an insertion stop or a Vim block
+    /// stop. Use the visual line's hit test, including for wrapped table cells.
+    pub(super) fn vertical_hit(&self, row: &surface::PaintedRow, target: Point<Pixels>) -> usize {
+        self.buffer
+            .rope()
+            .byte_to_char(row.cursor_index_at(target, !self.vim.accepts_text()))
+    }
+
+    pub(super) fn vertical_source_target(&self, at: usize, plain: bool) -> usize {
+        if self.vim.accepts_text() {
+            at
+        } else if plain {
+            ::vim::normal_position(self.buffer.rope(), at)
+        } else if self.block_preview_range(at).is_some() {
+            at
+        } else {
+            self.vim_normal_at(at)
+        }
+    }
+
     pub(super) fn vertical_position_from(
         &self,
         head: usize,
@@ -213,8 +233,8 @@ impl Editor {
         if let Some(position) = self.table_vertical_from(head, down) {
             return (position != head).then_some(position);
         }
-        if let Some(position) = self.media_preview_step_from(head, down) {
-            return Some(position);
+        if let Some(range) = self.block_preview_range(head) {
+            return Some(self.step_past_preview(head, range, down));
         }
         self.text_vertical_from(head, down, goal, |_| false)
     }
@@ -265,7 +285,8 @@ impl Editor {
             }
         }
         let column = *goal.get_or_insert(head - rope.line_to_char(row));
-        Some((rope.line_to_char(next) + column).min(self.line_end(next)))
+        let at = (rope.line_to_char(next) + column).min(self.line_end(next));
+        Some(self.vertical_source_target(at, plain_row(next)))
     }
 
     pub(super) fn painted_vertical_from(&self, position: usize, down: bool) -> Option<usize> {
@@ -308,7 +329,7 @@ impl Editor {
                 if next.is_preview() {
                     return Some(rope.byte_to_char(next.source_byte));
                 }
-                return Some(rope.byte_to_char(next.index_at(target)));
+                return Some(self.vertical_hit(next, target));
             }
             if down
                 && item.source_end < rope.char_to_byte(self.line_end(item.row))

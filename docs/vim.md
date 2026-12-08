@@ -10,10 +10,14 @@ inverse text like Zed. Insert, Vim-off, and search inputs retain a thin bar.
 Document block and bar cursors share the same height and vertical inset.
 Empty lines and end-of-line positions use one editor monospace cell
 (DejaVu Sans Mono at 14px), independent of prose or heading fonts.
-Characters still use their actual displayed grapheme width.
-In Normal mode, clicking past the text stops on the last visible character of
-the clicked screen line. Drag selections and Insert mode can still reach the
-insertion point after that character.
+The block uses the original line's glyphs and spacing, including fallback fonts
+and contextual punctuation. If several characters form one ligature, the block
+covers the shared glyph; blinking changes its color without reshaping it.
+In Normal mode, clicking past the text or moving up/down from a longer line
+stops on the last visible character of the target screen line. A rendered
+inline formula at the end of a prose line is one such character: `l` stays on
+the formula. Drag selections and Insert mode can still reach the insertion
+point after the last character.
 In rendered Markdown, `x` deletes the displayed character under the block cursor;
 `X` deletes the preceding one. Counts skip hidden inline markers and stop at the
 line or table-cell edge. In source mode the markers are ordinary characters.

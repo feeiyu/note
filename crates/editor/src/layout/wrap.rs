@@ -14,7 +14,7 @@ struct Stop {
 /// space before continuing on the next row. Change only the breaks on the
 /// shaped line so paint, selection and hit testing all get the same geometry.
 pub(super) fn wrap_prose(line: &mut WrappedLine, width: Pixels) {
-    if line.wrap_boundaries.is_empty() {
+    if line.wrap_boundaries.is_empty() && line.unwrapped_layout.width <= width {
         return;
     }
     let shaped = &line.unwrapped_layout;

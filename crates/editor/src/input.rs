@@ -96,6 +96,11 @@ impl Editor {
         if !self.focus.is_focused(window) {
             return;
         }
+        if key.key == "escape" && self.vim.mode().is_none() && self.finish_inline_math_edit() {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if !key.modifiers.control
             && !key.modifiers.platform
             && !key.modifiers.alt

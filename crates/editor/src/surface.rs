@@ -5,6 +5,10 @@ use language::{AlertKind, Alignment, Projection, ROW_CHARS, RichLine, TableInfo}
 
 const DIAGRAM_FOOTER_GAP: f32 = 8.;
 
+fn formula_selection_outline(bounds: Bounds<Pixels>, theme: &theme::Theme) -> PaintQuad {
+    outline(bounds, rgb(theme.accent), BorderStyle::Solid)
+}
+
 pub(crate) fn block_corners(first: bool, last: bool) -> gpui::Corners<Pixels> {
     gpui::Corners {
         top_left: px(if first { 8. } else { 0. }),
@@ -336,6 +340,18 @@ impl PaintedRow {
     }
 
     pub(super) fn cursor_index_at(&self, point: Point<Pixels>, block: bool) -> usize {
+        if let Some((range, bounds)) = self
+            .layout
+            .formula_bounds(self.origin)
+            .find(|(_, b)| b.contains(&point))
+        {
+            return self.source_byte
+                + if block || point.x < bounds.center().x {
+                    range.start
+                } else {
+                    range.end
+                };
+        }
         if let Some(formula) = &self.formula
             && (formula.collapsed() || formula.bounds.contains(&point))
         {
@@ -1217,6 +1233,14 @@ impl Editor {
                     &settings::get(cx).math_prediction,
                 );
             }
+            let editing = self.inline_edit_start(source_byte);
+            layout.place_inline_math(
+                &projection,
+                &mut self.formulae,
+                row_theme.editor_text,
+                editing,
+                window,
+            );
             let edit_mode = self.preview_edit_mode_at(row);
             let image_collapsed = embed.is_some() && edit_mode.is_none();
             let toc = self.layout_toc(
@@ -1630,6 +1654,9 @@ impl Editor {
             (width, BlockContent::Text(text.into()))
         };
         let caret_geometry = |item: &PaintedRow, byte, window: &mut Window| {
+            if item.inline_formula_at_byte(byte).is_some() {
+                return None;
+            }
             let clip = if item.table.is_some() || item.language.is_some() {
                 viewport.intersect(&item.bounds)
             } else {
@@ -1637,13 +1664,9 @@ impl Editor {
             };
             let origin = item.position(byte);
             let height = px(item.layout.line_height());
-            // A laid-out chunk can span several screens. Skip block shaping
-            // for offscreen visual lines, but keep carets that straddle an edge.
-            if clip.is_empty()
-                || origin.y + height <= clip.top()
-                || origin.y >= clip.bottom()
-                || origin.x >= clip.right()
-            {
+            // Check x only after locating the cluster: a caret inside a
+            // ligature can map to its right edge while its ink is visible.
+            if clip.is_empty() || origin.y + height <= clip.top() || origin.y >= clip.bottom() {
                 return None;
             }
             let (width, block_content) = if block {
@@ -1651,6 +1674,11 @@ impl Editor {
                 (width, Some(content))
             } else {
                 (px(2.), None)
+            };
+            let origin = if let Some(crate::cursor::BlockContent::Text(text)) = &block_content {
+                origin + point(text.origin_adjustment, px(0.))
+            } else {
+                origin
             };
             let bounds = Bounds::new(origin, size(width, height));
             bounds
@@ -1806,10 +1834,8 @@ impl Editor {
                     formula.paint(theme, window);
                     if selected_bytes.is_empty() && caret_item == Some(index) {
                         window.paint_quad(
-                            fill(item.bounds, rgba(0x00000000))
-                                .corner_radii(block_corners(true, true))
-                                .border_widths(px(1.))
-                                .border_color(rgb(theme.accent)),
+                            formula_selection_outline(item.bounds, theme)
+                                .corner_radii(block_corners(true, true)),
                         );
                     }
                     continue;
@@ -2139,6 +2165,14 @@ impl Editor {
                         } else {
                             item.layout.paint_text(item.origin, window, cx);
                         }
+                        if selection.is_empty()
+                            && Some(index) == caret_item
+                            && let Some((_, bounds)) = item.inline_formula_at_byte(caret_byte)
+                        {
+                            window.paint_quad(
+                                formula_selection_outline(bounds, theme).corner_radii(px(2.)),
+                            );
+                        }
                         if !self.source_mode
                             && let Some((_, checkbox)) =
                                 item.task_checkbox(self.typography.buffer_font_size)
@@ -2384,6 +2418,7 @@ impl Editor {
         if self.properties_mouse_down(event, window, cx)
             || self.media_mouse_down(event, window, cx)
             || self.formula_mouse_down(event, window, cx)
+            || self.inline_formula_mouse_down(event, window, cx)
         {
             return;
         }

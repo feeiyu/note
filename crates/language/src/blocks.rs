@@ -105,12 +105,17 @@ impl BlockPrefix {
                 result.indent += markdown_columns(bytes[offset]);
                 offset += 1;
             }
-            if bytes.get(offset) != Some(&b'>') || bytes.get(offset + 1) != Some(&b' ') {
+            // A compact run shares its final separator: ">>> text" has
+            // three levels, but an unfinished ">>" must remain editable.
+            let count = bytes[offset..].iter().take_while(|&&b| b == b'>').count();
+            if count == 0 || bytes.get(offset + count) != Some(&b' ') {
                 break;
             }
-            let start = offset;
-            offset += 2;
-            result.quote_markers.push(start..offset);
+            for level in 1..=count {
+                let start = offset;
+                offset += 1 + usize::from(level == count);
+                result.quote_markers.push(start..offset);
+            }
         }
         let marker_start = offset;
         let mut number = None;
@@ -272,7 +277,12 @@ impl BlockPrefix {
     /// Byte offset of code after its Markdown container. Additional whitespace
     /// belongs to the code, not the container. `self` must describe `source`.
     pub fn code_body_start(&self, source: &str, context: &BlockContext) -> usize {
-        let mut start = self.quote_prefix(source).len();
+        let mut start = self
+            .quote_markers
+            .iter()
+            .take(context.quote_depth)
+            .next_back()
+            .map_or(0, |r| r.end);
         if context.indented_code {
             start += text::indent_prefix_bytes(&source[start..], 4, 4);
         } else if context.in_fence {
@@ -399,7 +409,10 @@ pub struct LineEdit {
 }
 
 pub fn newline_edit(source: &str, cursor: usize, context: &BlockContext, eol: &str) -> LineEdit {
-    let prefix = BlockPrefix::parse(source).in_quote(source, context.quote_depth);
+    let mut prefix = BlockPrefix::parse(source).in_quote(source, context.quote_depth);
+    if context.in_fence && context.closed_fence {
+        prefix.quote_markers.truncate(context.quote_depth);
+    }
     if context.fence == Some(FenceRole::Open)
         && !context.closed_fence
         && let Some(fence) = FenceMarker::parse(source)
@@ -435,10 +448,16 @@ pub fn newline_edit(source: &str, cursor: usize, context: &BlockContext, eol: &s
         if let Some(last) = prefix.quote_markers.last()
             && prefix.blank_quote_depth(source).is_some()
         {
+            // Preserve the separator shared by the remaining compact prefix.
+            let separator = if source[..last.start].ends_with('>') {
+                " "
+            } else {
+                ""
+            };
             return LineEdit {
                 range: last.start..source.len(),
-                text: String::new(),
-                caret: 0,
+                text: separator.into(),
+                caret: separator.len(),
             };
         }
     }
@@ -472,6 +491,7 @@ mod tests {
                 indented_code,
                 in_fence,
                 fence_indent,
+                quote_depth: BlockPrefix::parse(source).quote_markers.len(),
                 ..Default::default()
             };
             let start = BlockPrefix::parse(source).code_body_start(source, &context);

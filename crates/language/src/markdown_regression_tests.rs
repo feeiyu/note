@@ -209,6 +209,7 @@ fn empty_quote_rows_keep_depth_and_caret_mapping() {
             ("> first\n> ", 1, 1, ""),
             ("> first\n> \n", 1, 1, ""),
             ("> first\n> > nested\n> > \n> > last", 2, 2, "> "),
+            ("> first\n>> nested\n>>> \n>>> last", 2, 3, ">> "),
             ("> first\n> \t\n> last", 1, 1, ""),
             ("> first\n>   > \n>   > last", 1, 2, ">   "),
         ] {
@@ -294,6 +295,8 @@ fn empty_quote_fix_preserves_unfinished_markers_literal_text_and_code() {
     }
     for (source, row, expected) in [
         ("```\n>\n```\n", 1, ">"),
+        ("```\n>> example\n```\n", 1, ">> example"),
+        ("> ```\n> >> example\n> ```\n", 1, ">> example"),
         ("> ```\n> >\n> ```\n", 1, ">"),
         ("    >\n", 0, ">"),
     ] {

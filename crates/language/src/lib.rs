@@ -1404,7 +1404,6 @@ fn block_context_raw<'a>(
         }
         node = current.parent();
     }
-    block.quote_depth = block.quote_depth.max(prefix.quote_markers.len());
     // The editor treats all whitespace after a list marker as its separator,
     // not as an indented code block (including its trailing blank rows).
     if block.indented_code && list_separator_code {
@@ -1413,8 +1412,13 @@ fn block_context_raw<'a>(
         block.closed_fence = false;
         fence = None;
     }
+    // In code, only enclosing quote nodes are containers. `>> example`
+    // inside the fence is code, not a new nested quote.
+    if !block.in_fence {
+        block.quote_depth = block.quote_depth.max(prefix.quote_markers.len());
+    }
     let prefix = prefix.in_quote(&source, block.quote_depth);
-    if source[prefix.content_start..].starts_with('>') {
+    if !block.in_fence && source[prefix.content_start..].starts_with('>') {
         block.quote_depth = prefix.quote_markers.len();
     }
     if block.quote_depth == 0 {
@@ -2288,6 +2292,10 @@ mod tests {
             ("> text\ncontinued", vec![1, 1]),
             ("> text\n>no space", vec![1, 0]),
             ("> > nested", vec![2]),
+            (
+                "> outer\n>> nested\n>>> third\n>>>> fourth",
+                vec![1, 2, 3, 4],
+            ),
             ("> >nested", vec![1]),
         ] {
             let snapshot = Buffer::new(Rope::from_str(source)).snapshot();

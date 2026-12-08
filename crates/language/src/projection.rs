@@ -173,6 +173,9 @@ pub struct Projection {
     pub prefix_end: usize,
     pub task: Option<(Range<usize>, bool)>,
     pub links: Vec<Link>,
+    /// Source ranges including both delimiters. Keep ordinary text and its
+    /// byte mapping until the renderer has a successful inline preview.
+    pub inline_math: Vec<Range<usize>>,
     formats: Vec<Range<usize>>,
 }
 
@@ -427,6 +430,8 @@ impl Projection {
             return result;
         }
         if code {
+            result.quote_depth = context.quote_depth;
+            result.quote = result.quote_depth > 0;
             let start = prefix.code_body_start(source, context);
             // Only hidden container whitespace contributes layout indentation.
             // The retained code whitespace is already measured by text shaping.
@@ -549,6 +554,11 @@ impl Projection {
     /// Reveal the outer inline construct touching the caret, keeping all other
     /// text rendered and preserving source coordinates for editing.
     pub fn reveal_inline(mut self, source: &str, cursor: usize) -> Self {
+        // A typeset formula is a selectable object. Moving the caret onto
+        // it must not expose either its delimiters or an enclosing format.
+        if self.inline_math.iter().any(|r| r.contains(&cursor)) {
+            return self;
+        }
         let Some(range) = self
             .formats
             .iter()
@@ -693,7 +703,8 @@ impl Projection {
         let mut overlays = Vec::new();
         let mut html = Vec::new();
         let callback = |link: pulldown_cmark::BrokenLink<'_>| definitions.link(&link.reference);
-        let mut options = crate::INLINE_STYLE_OPTIONS | Options::ENABLE_FOOTNOTES;
+        let mut options =
+            crate::INLINE_STYLE_OPTIONS | Options::ENABLE_FOOTNOTES | Options::ENABLE_MATH;
         if body_start.is_some() {
             options |= Options::ENABLE_TASKLISTS;
         }
@@ -764,6 +775,18 @@ impl Projection {
                         *styles.last().unwrap(),
                         !styles.contains(&Style::Link),
                     );
+                }
+                Event::InlineMath(_) | Event::DisplayMath(_) => {
+                    let raw = &source[range.clone()];
+                    if matches!(event, Event::InlineMath(_))
+                        && range.start >= literal_block_end
+                        && raw.starts_with('$')
+                        && raw.ends_with('$')
+                        && raw.len() > 2
+                    {
+                        self.inline_math.push(range.clone());
+                    }
+                    self.append(raw, range, source, *styles.last().unwrap());
                 }
                 Event::Code(text) => {
                     self.formats.push(range.clone());
@@ -1282,7 +1305,30 @@ mod tests {
     }
 
     #[test]
-    fn quotes_require_a_literal_space_after_each_marker() {
+    fn inline_math_keeps_source_offsets_in_prose_and_cells() {
+        let src = r"**质能** $E=mc^2$ / $\frac{a}{b}$ / `$code$` / \$5 / $$block$$";
+        for p in [Projection::markdown(src, false), Projection::inline(src)] {
+            assert_eq!(
+                p.inline_math
+                    .iter()
+                    .map(|r| &src[r.clone()])
+                    .collect::<Vec<_>>(),
+                ["$E=mc^2$", r"$\frac{a}{b}$"]
+            );
+            let ranges = p.inline_math.clone();
+            let second = ranges[1].clone();
+            let revealed = p.reveal_inline(src, src.find("mc").unwrap());
+            assert_eq!(revealed.inline_math, ranges);
+            let display = revealed.source_to_display(second.start);
+            assert_eq!(
+                &revealed.rich.text[display..display + second.len()],
+                &src[second]
+            );
+        }
+    }
+
+    #[test]
+    fn quotes_require_a_literal_space_after_the_marker_run() {
         for (source, depth, text) in [
             (">", 0, ">"),
             (">text", 0, ">text"),
@@ -1292,7 +1338,10 @@ mod tests {
             ("> >", 1, ">"),
             ("> >text", 1, ">text"),
             ("> > text", 2, "text"),
-            (">> text", 0, ">> text"),
+            (">> text", 2, "text"),
+            (">>>> 第四层", 4, "第四层"),
+            ("> >> text", 3, "text"),
+            (">>text", 0, ">>text"),
         ] {
             let projection = Projection::markdown(source, false);
             assert_eq!(projection.quote_depth, depth, "{source:?}");
@@ -1356,6 +1405,7 @@ mod tests {
                             in_fence: true,
                             closed_fence: true,
                             fence_indent: if container == "  > " { 2 } else { 0 },
+                            quote_depth: container.matches('>').count(),
                             ..Default::default()
                         },
                         active,

@@ -47,8 +47,9 @@ impl Editor {
     }
 
     pub(super) fn editing_properties_at(&self, row: usize) -> bool {
-        self.preview_edit.as_ref().is_some_and(
-            |p| matches!(&p.block, media::PreviewBlock::Properties(lines) if lines.contains(&row)),
+        matches!(
+            self.preview_edit.as_ref().and_then(|edit| edit.block()),
+            Some(media::PreviewBlock::Properties(lines)) if lines.contains(&row)
         )
     }
 

@@ -139,7 +139,7 @@ impl Editor {
     }
 
     pub(super) fn editing_formula_at(&self, row: usize) -> Option<&DisplayMath> {
-        match &self.preview_edit.as_ref()?.block {
+        match self.preview_edit.as_ref()?.block()? {
             media::PreviewBlock::Formula(edit) if edit.block.lines.contains(&row) => {
                 Some(&edit.block)
             }
@@ -149,10 +149,14 @@ impl Editor {
 
     pub(super) fn formula_edit_overlaps(&self, lines: &Range<usize>) -> bool {
         !self.source_mode
-            && self.preview_edit.as_ref().is_some_and(|edit| {
-                matches!(&edit.block, media::PreviewBlock::Formula(edit)
+            && self
+                .preview_edit
+                .as_ref()
+                .and_then(|edit| edit.block())
+                .is_some_and(|block| {
+                    matches!(block, media::PreviewBlock::Formula(edit)
                     if edit.block.lines.start < lines.end && lines.start < edit.block.lines.end)
-            })
+                })
     }
 
     /// Pending and failed renders show literal source, not an atomic preview.
@@ -281,13 +285,13 @@ impl Editor {
             Some(settings::PreviewEditMode::SourceAbove) => true,
             None => false,
         };
-        let edit = self
-            .preview_edit
-            .as_mut()
-            .and_then(|active| match &mut active.block {
-                media::PreviewBlock::Formula(edit) if edit.block == formula => Some(edit),
-                _ => None,
-            });
+        let edit = self.preview_edit.as_mut().and_then(|active| match active {
+            media::PreviewEdit::Block {
+                block: media::PreviewBlock::Formula(edit),
+                ..
+            } if edit.block == formula => Some(edit),
+            _ => None,
+        });
         if source.is_empty() {
             if let Some(edit) = edit {
                 edit.last_preview = None;
@@ -491,6 +495,63 @@ mod tests {
                 remaining
             );
         }
+    }
+
+    #[gpui::test]
+    fn inline_math_shares_layout_with_prose_and_table_text(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+        });
+        let source = "# Test\n\n质能：$E=mc^2$，另一项 $x_1$。\n\n| 公式 |\n| ---: |\n| 比值 $\\frac{a}{b}$。 |\n\n`$code$` 和 $\\frac$";
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
+        visual.simulate_resize(size(px(900.), px(700.)));
+        editor.update(visual, |e, _| accept_index(e));
+        draw(visual);
+        for _ in 0..4 {
+            editor.update(visual, |e, cx| e.poll_formulae(cx));
+            visual.run_until_parked();
+            draw(visual);
+        }
+        editor.read_with(visual, |e, _| {
+            for (row, count) in [(2, 2), (6, 1), (8, 0)] {
+                let painted = e.painted.iter().find(|p| p.row == row).unwrap();
+                assert_eq!(painted.layout.inline_formula_count(), count, "row {row}");
+                for range in painted.projection.inline_math.iter().take(count) {
+                    let start = painted.projection.source_to_display(range.start);
+                    let end = start + range.len();
+                    let left = painted.layout.position(start);
+                    let right = painted.layout.position(end);
+                    assert!(left.x < right.x && left.y == right.y);
+                    assert_eq!(painted.layout.index_at(left), start);
+                    assert_eq!(painted.layout.index_at(right), end);
+                }
+            }
+        });
+        editor.update(visual, |e, cx| {
+            let byte = source.find("\\frac{a}").unwrap();
+            e.move_cursor(e.buffer.rope().byte_to_char(byte), false, cx);
+        });
+        draw(visual);
+        editor.read_with(visual, |e, _| {
+            let cell = e.painted.iter().find(|p| p.row == 6).unwrap();
+            assert!(
+                cell.inline_formula_at_byte(e.buffer.rope().char_to_byte(e.cursor))
+                    .is_some()
+            );
+            assert!(e.inline_math_edit().is_none());
+        });
+        editor.update(visual, |e, cx| {
+            assert!(e.edit_preview_at_caret(settings::PreviewEditTrigger::Enter, cx))
+        });
+        draw(visual);
+        editor.read_with(visual, |e, _| {
+            let cell = e.painted.iter().find(|p| p.row == 6).unwrap();
+            assert_eq!(cell.layout.inline_formula_count(), 0);
+            assert!(cell.projection.rich.text.contains(r"$\frac{a}{b}$"));
+            assert_eq!(e.buffer.rope().to_string(), source);
+        });
     }
 
     #[gpui::test]

@@ -796,10 +796,14 @@ impl Editor {
     }
 
     pub(crate) fn visual_edge(&self, row: usize, end: bool) -> usize {
+        self.visual_edge_from(self.cursor, row, end)
+    }
+
+    pub(super) fn visual_edge_from(&self, position: usize, row: usize, end: bool) -> usize {
         if let Some(range) = self.code_language_range() {
             return if end { range.end } else { range.start };
         }
-        if let Some((_, cell)) = self.cell_at(self.cursor)
+        if let Some((_, cell)) = self.cell_at(position)
             && cell.row == row
         {
             return self.buffer.rope().byte_to_char(if end {
@@ -818,7 +822,7 @@ impl Editor {
         let rope = self.buffer.rope();
         let length = self.line_end(row) - rope.line_to_char(row);
         let column = if end { length.saturating_sub(1024) } else { 0 };
-        let (start, p) = self.project_row(row, column);
+        let (start, p) = self.project_row_inner(row, column, true, Some(position));
         if !end
             && p.bullet.is_some()
             && let Some(marker) = p.bullet_start
@@ -892,10 +896,12 @@ impl Editor {
                             }),
                     )
                 })
-                .unwrap_or_else(|| self.table_exit_position(&table, forward, false));
+                .unwrap_or_else(|| self.table_exit_position(position, &table, forward, false));
         }
         self.adjacent_rendered_row(row, forward)
-            .map_or(position, |row| self.visual_edge(row, !forward))
+            .map_or(position, |row| {
+                self.visual_edge_from(position, row, !forward)
+            })
     }
 
     /// Row target when stepping off rendered text or out of a table.

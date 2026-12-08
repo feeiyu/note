@@ -145,6 +145,7 @@ impl Editor {
                         header: row == table.lines.start,
                     },
                     None,
+                    None,
                     window,
                     theme,
                 );
@@ -210,6 +211,7 @@ impl Editor {
     /// line (including an existing trailing empty line), and stop only at EOF/BOF.
     pub(crate) fn table_exit_position(
         &self,
+        position: usize,
         table: &TableInfo,
         forward: bool,
         vertical: bool,
@@ -220,11 +222,11 @@ impl Editor {
             table.lines.start
         };
         let Some(row) = self.adjacent_rendered_row(edge, forward) else {
-            return self.cursor;
+            return position;
         };
         if vertical {
             let rope = self.buffer.rope();
-            let byte = rope.char_to_byte(self.cursor);
+            let byte = rope.char_to_byte(position);
             let current = self.painted.iter().find(|p| p.contains(byte));
             let target = if forward {
                 self.painted.iter().find(|p| p.row == row)
@@ -240,10 +242,12 @@ impl Editor {
                     } else {
                         target.layout.height() - px(target.layout.line_height())
                     };
-                return rope.byte_to_char(target.index_at(point(current.position(byte).x, y)));
+                return self.vertical_hit(target, point(current.position(byte).x, y));
             }
+            return self
+                .vertical_source_target(self.visual_edge_from(position, row, !forward), false);
         }
-        self.visual_edge(row, !forward)
+        self.visual_edge_from(position, row, !forward)
     }
 
     pub(super) fn table_vertical_from(&self, position: usize, down: bool) -> Option<usize> {
@@ -268,12 +272,12 @@ impl Editor {
             // The text layout, not the row's padded (possibly taller) rectangle,
             // determines whether another visual line exists in this cell.
             if target.y >= item.origin.y && target.y < item.origin.y + item.layout.height() {
-                return Some(rope.byte_to_char(item.index_at(target)));
+                return Some(self.vertical_hit(item, target));
             }
         }
         let next = self.table_arrow_cell(&table, &cell, down, true);
         let Some(next) = next else {
-            return Some(self.table_exit_position(&table, down, true));
+            return Some(self.table_exit_position(position, &table, down, true));
         };
         if let (Some(item), Some(target)) = (
             painted,
@@ -286,11 +290,11 @@ impl Editor {
             } else {
                 target.origin.y + target.layout.height() - px(target.layout.line_height())
             };
-            return Some(rope.byte_to_char(target.index_at(point(item.position(byte).x, y))));
+            return Some(self.vertical_hit(target, point(item.position(byte).x, y)));
         }
         // Offscreen targets have no layout: retain a visible character offset,
         // never a raw source column (which may land in a delimiter or another cell).
-        let (base, _, projection) = self.project_cell(&cell);
+        let (base, _, projection) = self.project_cell_at(&cell, position);
         let display = projection.source_to_display(byte.saturating_sub(base));
         let column = projection.rich.text[..display].chars().count();
         let projection = Projection::inline(&rope.byte_slice(next.bytes.clone()).to_string());
@@ -301,6 +305,11 @@ impl Editor {
             .nth(column)
             .map(|(byte, _)| byte)
             .unwrap_or(projection.rich.text.len());
+        let display = crate::layout::TextLayout::cursor_byte(
+            &projection.rich.text,
+            display,
+            !self.vim.accepts_text(),
+        );
         Some(rope.byte_to_char(next.bytes.start + projection.display_to_source(display)))
     }
 
@@ -422,6 +431,7 @@ impl Editor {
                 header: row == table.lines.start,
             },
             pending.as_deref().map(|text| (cursor - range.start, text)),
+            Some(range.start),
             window,
             theme,
         );
@@ -452,13 +462,16 @@ impl Editor {
         &mut self,
         key: CellKey,
         pending: Option<(usize, &str)>,
+        visible_start: Option<usize>,
         window: &mut Window,
         theme: &theme::Theme,
     ) -> (Arc<Projection>, Arc<crate::layout::TextLayout>) {
         let definitions = self.prepare_table_cache(theme);
+        let editing = visible_start.and_then(|start| self.inline_edit_start(start));
         let cache = &mut self.table_widths;
         if pending.is_none()
             && let Some(shape) = cache.cells.get_mut(&key)
+            && (visible_start.is_none() || shape.projection.inline_math.is_empty())
         {
             shape.used = cache.frame;
             return (shape.projection.clone(), shape.layout.clone());
@@ -469,7 +482,7 @@ impl Editor {
             .document
             .table_line_height
             .unwrap_or(typography.document.line_height);
-        let layout = Arc::new(crate::layout::TextLayout::with_pending_input(
+        let mut layout = crate::layout::TextLayout::with_pending_input(
             &projection.rich,
             0,
             false,
@@ -480,9 +493,22 @@ impl Editor {
             theme,
             &typography,
             pending.map(|(byte, text)| (projection.source_to_display(byte), text)),
-        ));
-        // Pending glyphs must never enter the shared cache or width sampling.
+        );
+        // Measure columns from stable text, but request image jobs only for
+        // visible cells. Never cache a transient pending/ready media layout.
+        let preview = visible_start.is_some() && !projection.inline_math.is_empty();
+        if preview {
+            layout.place_inline_math(
+                &projection,
+                &mut self.formulae,
+                theme.editor_text,
+                editing,
+                window,
+            );
+        }
+        let layout = Arc::new(layout);
         if pending.is_none()
+            && !preview
             && cache.cells.len() < 2048
             && cache.bytes + key.text.len() <= 2 * 1024 * 1024
         {
@@ -740,6 +766,7 @@ mod tests {
                         header: false,
                     },
                     Some((2, "j")),
+                    Some(a_range.start),
                     window,
                     &theme,
                 );
@@ -1174,6 +1201,83 @@ mod tests {
                 text::grapheme_boundary(editor.buffer.rope(), editor.cursor, true)
             );
         });
+    }
+
+    #[gpui::test]
+    fn counted_table_exits_use_each_cursor_as_the_origin(cx: &mut TestAppContext) {
+        use crate::multi_cursor::Endpoints;
+        cx.update(theme::init);
+        let source =
+            "| first | second |\n|---|---|\n| alpha | beta |\nabcdefghijklmnopqrstuvwxyz0123456789";
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+            e.vim.set_mode(Some(vim::Mode::Normal));
+            crate::selection::wait_for_selection_index(e);
+        });
+        let heads = [
+            source.find("first").unwrap(),
+            source.find("second").unwrap(),
+        ];
+        editor.update(visual, |e, _| {
+            e.install_cursor_endpoints(heads.map(Endpoints::caret).to_vec())
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        // At BOF neither the primary nor the secondary can leave the table.
+        visual.simulate_keystrokes("k");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(
+                e.cursor_endpoints().map(|c| c.head).collect::<Vec<_>>(),
+                heads
+            );
+        });
+        // The second step of a count must hit the paragraph at each body's
+        // x, not the primary cursor's still-uncommitted header position.
+        visual.simulate_keystrokes("2 j");
+        editor.read_with(visual, |e, _| {
+            let positions: Vec<_> = e.cursor_endpoints().map(|c| c.head).collect();
+            assert_eq!(positions.len(), 2);
+            assert!(positions[0] < positions[1]);
+            assert!(
+                positions
+                    .iter()
+                    .all(|&at| e.buffer.rope().char_to_line(at) == 3)
+            );
+            assert_eq!(e.buffer.rope().to_string(), source);
+        });
+    }
+
+    #[gpui::test]
+    fn vertical_cell_end_is_a_grapheme_in_normal_mode_and_an_insertion_stop_in_insert(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(theme::init);
+        let source = "| e\u{301} |\n|---|\n| abcdefghijklmnop |\n";
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+            e.source_mode = false;
+            crate::selection::wait_for_selection_index(e);
+        });
+        for painted in [true, false] {
+            for (mode, expected) in [(vim::Mode::Normal, 2), (vim::Mode::Insert, 4)] {
+                editor.update(visual, |e, cx| {
+                    e.vim.set_mode(Some(mode));
+                    e.move_cursor(
+                        e.buffer.rope().byte_to_char(source.find('p').unwrap()),
+                        false,
+                        cx,
+                    );
+                });
+                visual.update(|window, cx| window.draw(cx).clear(cx));
+                editor.update(visual, |e, _| {
+                    if !painted {
+                        e.painted.clear();
+                    }
+                    assert_eq!(
+                        e.vertical_position(false),
+                        expected,
+                        "{mode:?}, painted={painted}"
+                    );
+                });
+            }
+        }
     }
 
     #[gpui::test]

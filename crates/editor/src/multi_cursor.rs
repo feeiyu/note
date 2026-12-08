@@ -254,9 +254,14 @@ impl Editor {
 
     /// Keep the primary identity when selections converge. Motions retain
     /// each cursor's direction and desired column until it merges.
-    pub(super) fn install_cursor_endpoints(&mut self, endpoints: Vec<Endpoints>) {
+    pub(super) fn install_cursor_endpoints(&mut self, mut endpoints: Vec<Endpoints>) {
         let rope = self.buffer.rope();
         let mode = self.vim.mode();
+        if mode == Some(Mode::Visual) {
+            for endpoint in &mut endpoints {
+                self.expand_inline_visual_endpoints(endpoint);
+            }
+        }
         self.multi_cursor.epoch = self.multi_cursor.epoch.wrapping_add(1);
         let mut cursors: Vec<_> = endpoints
             .into_iter()
@@ -408,11 +413,12 @@ impl Editor {
         }
         let (base, projection) = self.project_position(mapped);
         let local = rope.char_to_byte(mapped).saturating_sub(base);
-        if !projection.rich.text.is_empty()
-            && projection.source_to_display(local) == projection.rich.text.len()
-            && let Some(last) = projection.glyphs.last()
+        let hit = projection.source_to_display(local);
+        let stop = crate::layout::TextLayout::cursor_byte(&projection.rich.text, hit, true);
+        if stop != hit
+            && let Some(glyph) = projection.source_range_for_display(stop..hit)
         {
-            return rope.byte_to_char(base + last.source.start);
+            return rope.byte_to_char(base + glyph.start);
         }
         mapped
     }
@@ -424,6 +430,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let previous = self.vim.mode();
+        if mode == Some(Mode::Normal) {
+            self.finish_inline_math_edit();
+        }
         self.vim.set_mode(mode);
         let rope = self.buffer.rope();
         let endpoints = self
@@ -452,8 +461,8 @@ impl Editor {
         if mode.is_none() {
             self.vim_yank = None;
         }
-        self.painted.clear();
         self.install_cursor_endpoints(endpoints);
+        self.painted.clear();
         self.cursor_set_changed(!mode.is_some_and(Mode::is_visual), cx);
     }
 

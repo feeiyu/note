@@ -17,6 +17,7 @@ mod front_matter;
 mod highlight;
 mod image_paste;
 mod images;
+mod inline_math;
 mod input;
 #[cfg(test)]
 mod input_tests;
@@ -817,6 +818,12 @@ impl Editor {
         let after = self.buffer.snapshot();
         self.formulae.begin_frame();
         for edit in edits {
+            // Block sessions track rows, which stay fixed in a stable batch.
+            if let Some(media::PreviewEdit::InlineMath(bytes)) = &mut self.preview_edit
+                && !inline_math::rebase_inline_bytes(bytes, edit)
+            {
+                self.preview_edit = None;
+            }
             self.mermaid.rebase(edit);
         }
         if let Some(edit) = edits
@@ -956,7 +963,16 @@ impl Editor {
             return position;
         }
         position = self.skip_block_separators(position, position >= old);
-        if let Some(range) = self.media_preview_range(position) {
+        if let Some(range) = self.inline_preview_range(position) {
+            // A mouse insertion hit on the leading edge stays on that edge.
+            // Snapping it past the formula based on the previous head makes
+            // identical drag events alternately select and deselect the image.
+            if !select || self.vim.is_visual() || position == range.start || position <= old {
+                return range.start;
+            }
+            return range.end;
+        }
+        if let Some(range) = self.block_preview_range(position) {
             if !select {
                 return range.start;
             }

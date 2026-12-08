@@ -18,6 +18,7 @@ struct Key {
     source: Arc<str>,
     font_size: u8,
     color: u32,
+    style: MathStyle,
 }
 
 #[derive(Clone)]
@@ -25,6 +26,7 @@ pub struct FormulaImage {
     pub image: Arc<RenderImage>,
     pub width: f32,
     pub height: f32,
+    pub baseline: f32,
 }
 
 pub enum FormulaView {
@@ -55,11 +57,28 @@ impl FormulaCache {
     }
 
     pub fn request(&mut self, source: &str, font_size: u8, color: u32) -> FormulaView {
+        self.request_style(source, font_size, color, MathStyle::Display)
+    }
+
+    pub fn request_inline(&mut self, source: &str, font_size: u8, color: u32) -> FormulaView {
+        self.request_style(source, font_size, color, MathStyle::Text)
+    }
+
+    fn request_style(
+        &mut self,
+        source: &str,
+        font_size: u8,
+        color: u32,
+        style: MathStyle,
+    ) -> FormulaView {
         if source.len() > MAX_SOURCE_BYTES {
             return FormulaView::Unavailable;
         }
         let matches = |key: &Key| {
-            key.font_size == font_size && key.color == color && key.source.as_ref() == source
+            key.font_size == font_size
+                && key.color == color
+                && key.style == style
+                && key.source.as_ref() == source
         };
         if !self.visible.iter().any(matches) {
             if self.visible.len() == MAX_ENTRIES {
@@ -71,6 +90,7 @@ impl FormulaCache {
                 source: source.into(),
                 font_size,
                 color,
+                style,
             });
         }
         let Some(index) = self.entries.iter().position(|(key, _)| matches(key)) else {
@@ -157,16 +177,29 @@ pub fn formula_svg(source: &str, font_size: u8, color: u32) -> Option<(String, f
     if source.len() > MAX_SOURCE_BYTES {
         return None;
     }
-    std::panic::catch_unwind(|| formula_vector(source, font_size, color))
+    std::panic::catch_unwind(|| formula_vector(source, font_size, color, MathStyle::Display))
         .ok()
         .flatten()
+        .map(|v| (v.svg, v.width, v.height))
 }
 
-fn formula_vector(source: &str, font_size: u8, color: u32) -> Option<(String, f64, f64)> {
+struct FormulaVector {
+    svg: String,
+    width: f64,
+    height: f64,
+    baseline: f64,
+}
+
+fn formula_vector(
+    source: &str,
+    font_size: u8,
+    color: u32,
+    style: MathStyle,
+) -> Option<FormulaVector> {
     let ast = ratex_parser::parse(source).ok()?;
     let component = |shift| ((color >> shift) & 0xffu32) as f32 / 255.;
     let options = LayoutOptions::default()
-        .with_style(MathStyle::Display)
+        .with_style(style)
         .with_color(Color::new(component(16), component(8), component(0), 1.));
     let list = to_display_list(&layout(&ast, &options));
     if list.items.is_empty() || list.items.len() > MAX_ITEMS {
@@ -193,11 +226,21 @@ fn formula_vector(source: &str, font_size: u8, color: u32) -> Option<(String, f6
     if svg.len() > MAX_SVG_BYTES {
         return None;
     }
-    Some((svg, width, height))
+    Some(FormulaVector {
+        svg,
+        width,
+        height,
+        baseline: list.height * font_size + padding,
+    })
 }
 
 fn render(key: &Key, renderer: &SvgRenderer) -> Option<FormulaImage> {
-    let (svg, width, height) = formula_vector(&key.source, key.font_size, key.color)?;
+    let FormulaVector {
+        svg,
+        width,
+        height,
+        baseline,
+    } = formula_vector(&key.source, key.font_size, key.color, key.style)?;
     let scale = 2.0_f64
         .min(MAX_RASTER_SIDE / width.max(height))
         .min((MAX_RASTER_AREA / (width * height)).sqrt());
@@ -220,6 +263,7 @@ fn render(key: &Key, renderer: &SvgRenderer) -> Option<FormulaImage> {
         image,
         width: width as f32,
         height: height as f32,
+        baseline: baseline as f32,
     })
 }
 
@@ -234,6 +278,7 @@ mod tests {
             source: r"\frac{\sqrt{x^2 + 1}}{2} + \begin{bmatrix}1&2\\3&4\end{bmatrix}".into(),
             font_size: 18,
             color: 0x4bd872,
+            style: MathStyle::Display,
         };
         let result = render(&key, &renderer).unwrap();
         let bytes = result.image.as_bytes(0).unwrap();
