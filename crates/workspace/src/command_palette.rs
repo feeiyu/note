@@ -583,6 +583,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn help_menu_and_palette_both_request_an_update_check(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            theme::init(cx);
+            i18n::set_language(i18n::Language::SimplifiedChinese);
+        });
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        visual.update(|_, cx| {
+            let calls = calls.clone();
+            cx.subscribe(&workspace, move |_, _: &crate::CheckForUpdates, _| {
+                calls.set(calls.get() + 1)
+            })
+            .detach();
+        });
+        click(visual, "title-app-icon");
+        click(visual, "app_menu.help");
+        click(visual, "app-menu-item-update.check");
+        assert_eq!(calls.get(), 1);
+        for query in ["检查更新", "Check for Updates"] {
+            open(visual);
+            visual.simulate_input(query);
+            assert!(
+                visual
+                    .debug_bounds("command-palette-item-update.check")
+                    .is_some()
+            );
+            visual.simulate_keystrokes("enter");
+        }
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[gpui::test]
     fn menu_opens_palette_and_click_runs_a_localized_command(cx: &mut TestAppContext) {
         cx.update(|cx| {
             theme::init(cx);

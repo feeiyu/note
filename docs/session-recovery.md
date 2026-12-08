@@ -16,7 +16,7 @@ Note 会自动恢复上次打开的根目录、标签顺序、活动标签和未
 | macOS | `~/Library/Application Support/note/db/session.sqlite` |
 | Windows | `%LOCALAPPDATA%\note\db\session.sqlite` |
 
-Preview 使用 `note-preview` 目录。数据库包含未保存正文和未命名文档已发表的评论，**没有加密**；
+Preview 使用 `note-preview` 目录，Dev（默认源码构建）使用 `note-dev` 目录。数据库包含未保存正文和未命名文档已发表的评论，**没有加密**；
 Unix 下数据库文件权限为 `0600`。不要把它当作可随意清理的缓存。
 第二个应用实例不能获得会话锁时会显示提示，不读写第一个实例的会话。
 

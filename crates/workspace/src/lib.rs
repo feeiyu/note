@@ -18,12 +18,14 @@ mod prompt;
 mod session;
 mod tab_menu;
 mod title_bar;
+mod update_indicator;
 mod workspace;
 use ui::{platform_window, window_frame, window_icon};
 
-pub use commands::BuildInfo;
+pub use commands::{BuildInfo, CheckForUpdates};
 pub use prompt::install_prompt_renderer;
 pub use session::Session;
+pub use update_indicator::UpdateIndicator;
 pub use workspace::Workspace;
 
 use document_view::{DocumentKind, DocumentView};

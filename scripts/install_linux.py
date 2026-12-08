@@ -14,14 +14,11 @@ APP_ID = "com.github.feeiyu.note"
 
 
 def channel_identity(channel):
-    if channel not in ("stable", "preview"):
+    if channel not in ("stable", "preview", "dev"):
         raise ValueError(f"Unknown release channel: {channel}")
-    preview = channel == "preview"
-    return (
-        "Note Preview" if preview else "Note",
-        APP_ID + ".preview" if preview else APP_ID,
-        "note-preview" if preview else "note",
-    )
+    if channel == "stable":
+        return "Note", APP_ID, "note"
+    return f"Note {channel.title()}", f"{APP_ID}.{channel}", f"note-{channel}"
 
 
 def channel_desktop(template, channel, *, icon, exec_command=None):
@@ -73,7 +70,7 @@ def atomic_copy(source, destination, mode):
         temporary.unlink(missing_ok=True)
 
 
-def install(binary, svg, desktop, destination, refresh=True, channel="stable", notices=None):
+def install(binary, svg, desktop, destination, refresh=True, channel="dev", notices=None):
     _, app_id, directory = channel_identity(channel)
     binary, svg, desktop = (Path(path).resolve(strict=True) for path in (binary, svg, desktop))
     if notices is not None:
@@ -117,8 +114,8 @@ def main():
     here = Path(__file__).resolve().parent
     source = here.parent / "crates/ui/assets/app"
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--channel", choices=("stable", "preview"),
-                        default="stable", help="Channel used to build the executable")
+    parser.add_argument("--channel", choices=("stable", "preview", "dev"),
+                        default="dev", help="Channel used to build the executable")
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--data-home", type=Path, default=data_home(),
                         help="XDG data root (defaults to XDG_DATA_HOME or ~/.local/share)")

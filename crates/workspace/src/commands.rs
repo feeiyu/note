@@ -12,6 +12,9 @@ pub struct BuildInfo {
 
 impl Global for BuildInfo {}
 
+pub struct CheckForUpdates;
+impl EventEmitter<CheckForUpdates> for Workspace {}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Category {
     File,
@@ -215,6 +218,7 @@ impl Category {
             ],
             Self::Help => vec![
                 I::new("app_menu.about", About),
+                I::new("update.check", CheckUpdates),
                 I::new("welcome.onboarding", Onboarding).group(),
                 I::new(
                     "app_menu.docs",
@@ -357,6 +361,7 @@ pub(super) enum Command {
     Zoom,
     CloseWindow,
     About,
+    CheckUpdates,
     Onboarding,
     Url(&'static str),
 }
@@ -546,6 +551,11 @@ impl Workspace {
             }
             CloseWindow => self.request_close(window, cx),
             About => show_about(window, cx),
+            CheckUpdates => {
+                self.update_indicator
+                    .update(cx, |indicator, cx| indicator.reveal(cx));
+                cx.emit(CheckForUpdates);
+            }
             Onboarding => self.entry_intent(onboarding::Intent::ReturnToOnboarding, window, cx),
             Url(url) => cx.open_url(url),
         }
@@ -557,7 +567,7 @@ fn about_details(cx: &App) -> String {
     let unavailable = i18n::t!("app_menu.unavailable");
     let version = info.map_or(unavailable, |info| info.version);
     let commit = info.and_then(|info| info.commit).unwrap_or(unavailable);
-    let channel = if ui::IS_PREVIEW { "preview" } else { "stable" };
+    let channel = release_channel::CHANNEL.name();
     let platform = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
     i18n::t!(
         "app_menu.about_details",

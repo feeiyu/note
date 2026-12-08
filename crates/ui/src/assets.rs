@@ -58,6 +58,7 @@ mod tests {
             if matches!(
                 icon,
                 Icon::Note
+                    | Icon::Download
                     | Icon::CaseSensitive
                     | Icon::WholeWord
                     | Icon::Regex

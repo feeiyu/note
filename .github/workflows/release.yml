@@ -93,8 +93,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
-      - name: Test build channel identity
-        run: cargo test --locked -p release_channel
+      - name: Test build channel identity and updater
+        run: cargo test --locked -p release_channel -p auto_update
       - name: Build release binary
         run: cargo build --locked --release -p note --target "$TARGET"
       - name: Check Linux shared libraries
