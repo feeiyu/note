@@ -279,7 +279,7 @@ fn toolbar_code_wraps_selection_and_focuses_language_input(cx: &mut TestAppConte
     visual.simulate_keystrokes("enter");
     assert_eq!(
         editor.read_with(visual, |editor, _| editor.buffer.rope().to_string()),
-        "```python\nhello\n```\n"
+        "```python\nhello\n```\n\n"
     );
     visual.update(|window, _| window.remove_window());
 }

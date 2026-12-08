@@ -161,7 +161,8 @@ fn heading_gap_and_empty_caret_do_not_move_when_body_text_is_typed(cx: &mut Test
         });
     });
     for (source, key, body_row) in [
-        ("# Heading", "enter", 1),
+        ("# Heading", "enter", 2),
+        ("# Heading\n\n", "down", 2),
         ("# Heading\nFollowing", "enter", 2),
         ("# Heading\n\nFollowing", "enter", 2),
         ("# Heading\n\n\nFollowing", "down", 2),
@@ -195,6 +196,159 @@ fn heading_gap_and_empty_caret_do_not_move_when_body_text_is_typed(cx: &mut Test
         draw(visual);
         editor.read_with(visual, |e, _| assert_eq!(geometry(e), before));
         visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+fn repeated_enter_after_heading_keeps_opening_visible_paragraphs(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        settings::init_at(dir.path().join("settings.json"), cx);
+    });
+    for source in ["# Heading", "# Heading\n", "# Heading\n\nFollowing"] {
+        let (editor, visual) = cx.add_window_view(|window, cx| {
+            let mut editor = Editor::with_contents(None, source, cx);
+            editor.cursor = editor.line_end(0);
+            editor.anchor = editor.cursor;
+            window.focus(&editor.focus, cx);
+            editor
+        });
+        let draw = |visual: &mut gpui::VisualTestContext| {
+            visual.draw(point(px(0.), px(0.)), size(px(900.), px(800.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+        };
+        draw(visual);
+        let mut previous_bottom = editor.read_with(visual, |e, _| e.painted[0].bounds.bottom());
+        for press in 0..4 {
+            visual.simulate_keystrokes("enter");
+            draw(visual);
+            previous_bottom = editor.read_with(visual, |e, _| {
+                let row_num = e.buffer.rope().char_to_line(e.cursor);
+                assert_eq!(row_num, (press + 1) * 2, "{source:?}");
+                let row = e.painted.iter().find(|row| row.row == row_num).unwrap();
+                assert_eq!(
+                    row.bounds.top() - previous_bottom,
+                    px(if press == 0 { 16. } else { 12. }),
+                    "{source:?}, Enter {}",
+                    press + 1,
+                );
+                row.bounds.bottom()
+            });
+        }
+        visual.simulate_input("Body");
+        draw(visual);
+        editor.read_with(visual, |e, _| {
+            let row_num = e.buffer.rope().char_to_line(e.cursor);
+            let row = e.painted.iter().find(|row| row.row == row_num).unwrap();
+            assert_eq!(row.bounds.bottom(), previous_bottom, "{source:?}");
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+fn language_picker_exit_opens_a_paragraph_that_can_keep_growing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        settings::init_at(dir.path().join("settings.json"), cx);
+    });
+    for eol in ["\n", "\r\n"] {
+        for suffix in ["", eol, &eol.repeat(2)] {
+            let source = format!("```rust{eol}code{eol}```{suffix}");
+            let (editor, visual) = cx.add_window_view(|window, cx| {
+                let mut editor = Editor::with_contents(None, &source, cx);
+                editor.cursor = editor.buffer.rope().line_to_char(1);
+                editor.anchor = editor.cursor;
+                window.focus(&editor.focus, cx);
+                editor
+            });
+            let draw = |visual: &mut gpui::VisualTestContext| {
+                visual.draw(point(px(0.), px(0.)), size(px(900.), px(800.)), |_, _| {
+                    editor.clone().into_any_element()
+                });
+            };
+            draw(visual);
+            visual.simulate_keystrokes("ctrl-shift-l enter");
+            draw(visual);
+            let bottom = |e: &Editor| {
+                let row_num = e.buffer.rope().char_to_line(e.cursor);
+                let row = e.painted.iter().find(|row| row.row == row_num).unwrap();
+                row.bounds.bottom()
+            };
+            let mut previous = editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().char_to_line(e.cursor), 4);
+                bottom(e)
+            });
+            for _ in 0..3 {
+                visual.simulate_keystrokes("enter");
+                draw(visual);
+                previous = editor.read_with(visual, |e, _| {
+                    assert_eq!(bottom(e) - previous, px(36.), "{source:?}");
+                    bottom(e)
+                });
+            }
+            visual.simulate_input("Body");
+            draw(visual);
+            editor.read_with(visual, |e, _| assert_eq!(bottom(e), previous, "{source:?}"));
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+}
+
+#[gpui::test]
+fn empty_caret_after_blocks_keeps_its_geometry_when_prose_is_typed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        settings::init_at(dir.path().join("settings.json"), cx);
+    });
+    for block in [
+        "# Heading",
+        "Heading\n===",
+        "Paragraph",
+        "- Item",
+        "> Quote",
+        "```text\ncode\n```",
+        "***",
+        "| A | B |\n| --- | --- |\n| c | d |",
+        "$$\nx+y\n$$",
+        "![alt](missing.png)",
+    ] {
+        for (newlines, suffix) in (2..=6)
+            .map(|n| (n, ""))
+            .chain([(2, "\n\nFollowing"), (4, "\n\nFollowing")])
+        {
+            let before_caret = format!("{block}{}", "\n".repeat(newlines));
+            let source = format!("{before_caret}{suffix}");
+            let (editor, visual) = cx.add_window_view(|window, cx| {
+                let mut editor = Editor::with_contents(None, &source, cx);
+                editor.cursor = before_caret.chars().count();
+                editor.anchor = editor.cursor;
+                window.focus(&editor.focus, cx);
+                editor
+            });
+            let draw = |visual: &mut gpui::VisualTestContext| {
+                visual.draw(point(px(0.), px(0.)), size(px(900.), px(800.)), |_, _| {
+                    editor.clone().into_any_element()
+                });
+            };
+            let geometry = |e: &Editor| {
+                let row_num = e.buffer.rope().char_to_line(e.cursor);
+                let row = e.painted.iter().find(|row| row.row == row_num).unwrap();
+                (row.origin.y, row.layout.line_height())
+            };
+            draw(visual);
+            let before = editor.read_with(visual, |e, _| geometry(e));
+            visual.simulate_input("Body");
+            draw(visual);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(geometry(e), before, "{source:?}");
+            });
+            visual.update(|window, _| window.remove_window());
+        }
     }
 }
 

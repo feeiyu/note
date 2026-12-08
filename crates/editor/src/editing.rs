@@ -1828,16 +1828,14 @@ impl Editor {
                     && !context.in_fence
                     && ((context.flow.paragraph && !alert_header)
                         || after_prose_newline
-                        || (top_level_heading
-                            && cursor == source.len()
-                            && row + 1 < snapshot.rope.len_lines()
-                            && (!language::is_blank_row(&snapshot, row + 1)
-                                || self.hidden_block_separator(&snapshot, row + 1))))
+                        || (top_level_heading && cursor == source.len()))
                 {
                     // Keep a real insertion row, not just the Markdown
                     // delimiter that separates it from a neighboring block.
+                    // This also applies at a heading's EOF: otherwise the next
+                    // Enter merely hides the old caret row as a separator.
                     let prefix = quote_continuation(&snapshot, &source, &context);
-                    let reuse_final_line = context.flow.paragraph
+                    let reuse_final_line = (context.flow.paragraph || top_level_heading)
                         && cursor == source.len()
                         && !source.trim().is_empty()
                         && row + 2 == snapshot.rope.len_lines()
@@ -2249,7 +2247,7 @@ mod tests {
                 e.insert_text("文", cx);
                 e.insert_newline(cx);
                 e.insert_text("正文", cx);
-                assert_eq!(e.buffer.rope().to_string(), "## 中文\n正文");
+                assert_eq!(e.buffer.rope().to_string(), "## 中文\n\n正文");
                 e.cursor = 0;
                 e.anchor = 0;
                 e.toggle_mode(cx);
@@ -2257,7 +2255,7 @@ mod tests {
                 e.cursor = 3;
                 e.anchor = 3;
                 e.visual_delete(true, cx);
-                assert_eq!(e.buffer.rope().to_string(), "##中文\n正文");
+                assert_eq!(e.buffer.rope().to_string(), "##中文\n\n正文");
             });
         });
         visual.update(|window, _| window.remove_window());

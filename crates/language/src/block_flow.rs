@@ -312,7 +312,7 @@ impl FlowRows {
         let next = self.blocks.get(after);
         if !block.lines.contains(&row) {
             if next.map_or_else(
-                || block.kind.uses_prose_spacing() || block.kind == BlockKind::Quote,
+                || block.kind.allows_separator(),
                 |next| has_block_separator(block, next, blank),
             ) && blank(row)
             {
@@ -327,6 +327,20 @@ impl FlowRows {
                 } else {
                     BlockKind::Paragraph
                 };
+                // A closed block owns its margin even when its insertion row
+                // immediately follows it. Longer runs use the same separators
+                // as they will once the final row contains prose.
+                if offset == 0
+                    && next.is_none()
+                    && row + 1 == end
+                    && !matches!(
+                        block.kind,
+                        BlockKind::Paragraph | BlockKind::List | BlockKind::Quote
+                    )
+                {
+                    flow.before = block_gap(block.kind, BlockKind::Paragraph);
+                    return flow;
+                }
                 // The last empty row is a caret stop even at the end of a quote.
                 // If it starts outside a list, give it the same boundary as
                 // the flush-left prose that will occupy it.
@@ -712,6 +726,60 @@ mod tests {
                         spare || !blanks.is_multiple_of(2),
                         "{source:?}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trailing_blanks_after_closed_blocks_match_the_boundaries_before_prose() {
+        for block in [
+            "# Heading",
+            "Heading\n===",
+            "```text\ncode\n```",
+            "***",
+            "| A | B |\n| --- | --- |\n| c | d |",
+            "$$\nx+y\n$$",
+            "![alt](missing.png)",
+        ] {
+            for eol in ["\n", "\r\n"] {
+                for newlines in 1..=6 {
+                    let source = format!("{block}{}", "\n".repeat(newlines)).replace('\n', eol);
+                    let contexts = |source: &str| {
+                        let snapshot = Snapshot {
+                            rope: text::Rope::from_str(source),
+                            revision: 0,
+                        };
+                        let tree = parse(&mut markdown_parser(), &snapshot, None);
+                        let structure = EffectiveStructure::build(
+                            &snapshot,
+                            &tree,
+                            Scope::Document,
+                            &mut || false,
+                        )
+                        .unwrap();
+                        let local = crate::local_block_contexts(
+                            &snapshot,
+                            0..snapshot.rope.len_lines(),
+                            32,
+                        );
+                        for (row, context) in local.iter().enumerate() {
+                            assert_eq!(
+                                structure.flow_at(&snapshot, row, context.quote_depth),
+                                context.flow,
+                                "{source:?}, row {row}",
+                            );
+                        }
+                        local
+                    };
+                    let empty = contexts(&source);
+                    let typed = contexts(&format!("{source}Body"));
+                    for row in block.lines().count()..empty.len() {
+                        assert_eq!(
+                            empty[row].flow.before, typed[row].flow.before,
+                            "{source:?}, row {row}",
+                        );
+                    }
                 }
             }
         }

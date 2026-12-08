@@ -341,6 +341,10 @@ impl Editor {
             return false;
         }
         let block = self.project_row(row, 0).1.rich.block;
+        // Table navigation owns exits from cells, including across separators.
+        if block.table.is_some() {
+            return false;
+        }
         let prepend_line = !down
             && block.closed_fence
             && block
@@ -370,7 +374,10 @@ impl Editor {
             }
             (next_row, next_row + 2)
         } else {
-            (row.saturating_sub(1), row)
+            let previous =
+                self.skip_block_separators(rope.line_to_char(row.saturating_sub(1)), false);
+            let previous_row = rope.char_to_line(previous);
+            (previous_row, previous_row + 1)
         };
         let block = if at == row {
             block
@@ -518,7 +525,14 @@ impl Editor {
             let eof = picker.lines.end >= rope.len_lines();
             let position = rope.line_to_char(picker.lines.end.min(rope.len_lines()));
             let next = self.skip_block_separators(position, true);
+            // A lone EOF row is not yet a paragraph: reserve its separator
+            // before placing the caret, just as Enter after a heading does.
+            let final_blank = self.uses_block_spacing()
+                && !eof
+                && picker.lines.end + 1 == rope.len_lines()
+                && language::is_blank_row(&self.buffer.snapshot(), picker.lines.end);
             if eof
+                || final_blank
                 || self
                     .project_row(rope.char_to_line(next), 0)
                     .1
@@ -527,10 +541,13 @@ impl Editor {
                     .in_fence
                 || self.in_media_preview(next)
             {
-                let needs_delimiter = self.uses_block_spacing() && !eof;
-                let text = eol.repeat(if needs_delimiter { 2 } else { 1 });
+                let needs_delimiter = self.uses_block_spacing() && !final_blank;
+                let count = if needs_delimiter { 2 } else { 1 };
+                let text = eol.repeat(count);
                 let caret = position
-                    + if eof || needs_delimiter {
+                    + if eof {
+                        eol.chars().count() * count
+                    } else if final_blank || needs_delimiter {
                         eol.chars().count()
                     } else {
                         0
@@ -1380,8 +1397,10 @@ mod tests {
                 format!("{separator}{}", "wrapped ".repeat(100)),
             ] {
                 let source = format!("```{language}\nbody\n```{suffix}");
-                let after = 3 + usize::from(suffix.starts_with("\n\n"));
+                let after = 3 + usize::from(suffix.len() <= 1 || suffix.starts_with("\n\n"));
                 let expected_source = if suffix.is_empty() {
+                    format!("{source}\n\n")
+                } else if suffix == "\n" {
                     format!("{source}\n")
                 } else {
                     source.clone()
@@ -2219,7 +2238,7 @@ mod tests {
         editor.read_with(visual, |editor, _| {
             assert_eq!(
                 editor.buffer.rope().to_string(),
-                source.replacen("rust", "python", 1)
+                format!("{}\r\n", source.replacen("rust", "python", 1))
             );
             assert_eq!(editor.cursor, editor.buffer.rope().len_chars());
             assert!(editor.selection().is_empty());
@@ -2298,7 +2317,11 @@ mod tests {
                     let mut expected = source.replacen("rust", "python", 1);
                     let mut row = 3;
                     if suffix.is_empty() {
+                        expected.push_str(&eol.repeat(2));
+                        row += 1;
+                    } else if suffix == eol {
                         expected.push_str(eol);
+                        row += 1;
                     } else if suffix.contains("```js") {
                         let at = expected.find("```js").unwrap();
                         expected.insert_str(at, &eol.repeat(2));
@@ -2582,7 +2605,7 @@ mod tests {
         editor.read_with(visual, |editor, _| {
             assert_eq!(
                 editor.buffer.rope().to_string(),
-                source.replacen("rust", "python", 1)
+                format!("{}\n", source.replacen("rust", "python", 1))
             );
             assert_eq!(editor.cursor, editor.buffer.rope().len_chars());
         });

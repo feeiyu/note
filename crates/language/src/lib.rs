@@ -1646,8 +1646,11 @@ fn local_block_contexts_with_fences<'a>(
     let mut table_hint = None;
     rows.map(|row| {
         if row < start {
-            // Callers retaining this fence already have its geometry.
-            return BlockContext::unverified();
+            // The retained fence supplies syntax, but its restored flow must
+            // still reflect newly inserted paragraphs after the closing fence.
+            let mut context = BlockContext::unverified();
+            context.flow = structure.flow_at(snapshot, row, 0);
+            return context;
         }
         let mut context = block_context_raw(&tree, &local, row - start).0;
         structure.apply_block_context(row - start, &mut context);

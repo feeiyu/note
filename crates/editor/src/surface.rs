@@ -4471,13 +4471,13 @@ mod tests {
             let e = editor.read(cx);
             assert_eq!(
                 e.buffer.rope().to_string(),
-                format!("{prefix}```rust\n\n```\n")
+                format!("{prefix}```rust\n\n```\n\n")
             );
             assert_eq!(e.cursor, e.buffer.rope().len_chars());
             let outside = e
                 .painted
                 .iter()
-                .find(|row| row.row == body_row + 2)
+                .find(|row| row.row == body_row + 3)
                 .unwrap();
             assert!(!outside.projection.rich.code);
             assert!(outside.contains(e.buffer.rope().char_to_byte(e.cursor)));
@@ -4490,12 +4490,12 @@ mod tests {
             let e = editor.read(cx);
             assert_eq!(
                 e.buffer.rope().to_string(),
-                format!("{prefix}```rust\n\n```\nafter")
+                format!("{prefix}```rust\n\n```\n\nafter")
             );
             let outside = e
                 .painted
                 .iter()
-                .find(|row| row.row == body_row + 2)
+                .find(|row| row.row == body_row + 3)
                 .unwrap();
             assert!(!outside.projection.rich.code);
             assert!(outside.contains(e.buffer.rope().char_to_byte(e.cursor)));
