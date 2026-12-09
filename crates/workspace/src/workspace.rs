@@ -361,14 +361,16 @@ impl Workspace {
                     }
                     DocumentSnapshot::Drawing(snapshot)
                 }
-                DocumentRef::Image(view) => DocumentSnapshot::file_reference(view.path()),
+                DocumentRef::Image(view) => {
+                    DocumentSnapshot::file_reference(view.path(), Default::default())
+                }
                 DocumentRef::Text(editor) => {
                     if let Some(view) = super::session::FileView::capture(editor) {
                         super::session::FileView::remember(&mut files, view);
                     }
                     if self.session_discard && editor.is_dirty() {
                         let Some(path) = editor.path() else { continue };
-                        DocumentSnapshot::file_reference(path)
+                        DocumentSnapshot::file_reference(path, editor.outline_folds())
                     } else {
                         let mut document = editor.recovery_snapshot()?;
                         // Reopen failed requests from disk, not an empty placeholder.

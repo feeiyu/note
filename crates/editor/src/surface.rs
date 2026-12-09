@@ -2559,7 +2559,6 @@ impl Render for Editor {
         self.sync_typography(cx);
         self.sync_section_number_depth(cx);
         self.reconcile_preview_edit();
-        self.reveal_outline_caret();
         let theme = self.document_theme(cx);
         self.refresh_inspector_preview(&theme, cx);
         self.refresh_search(cx);

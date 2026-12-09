@@ -185,7 +185,7 @@ pub(super) enum DocumentSnapshot {
 impl DocumentSnapshot {
     /// A clean path-only entry is reopened by suffix, with no image bytes or
     /// discarded draft written into the session database.
-    pub fn file_reference(path: &Path) -> Self {
+    pub fn file_reference(path: &Path, outline_folds: editor::OutlineFolds) -> Self {
         Self::Text(RecoverySnapshot {
             path: Some(path.to_owned()),
             name: String::new(),
@@ -197,6 +197,7 @@ impl DocumentSnapshot {
             anchor: 0,
             source_mode: false,
             scroll: None,
+            outline_folds,
         })
     }
 }
@@ -311,6 +312,8 @@ struct Document {
     source_mode: bool,
     #[serde(default)]
     scroll: Option<editor::ScrollPosition>,
+    #[serde(default)]
+    outline_folds: editor::OutlineFolds,
 }
 
 pub(super) struct Store {
@@ -453,6 +456,7 @@ impl Store {
                 anchor: d.anchor,
                 source_mode: d.source_mode,
                 scroll: d.scroll,
+                outline_folds: d.outline_folds,
             }));
         }
         Ok(Some(Snapshot {
@@ -511,6 +515,7 @@ impl Store {
                     anchor: d.anchor,
                     source_mode: d.source_mode,
                     scroll: d.scroll,
+                    outline_folds: d.outline_folds.clone(),
                 },
                 DocumentSnapshot::Drawing(d) => {
                     let contents = d
@@ -545,6 +550,7 @@ impl Store {
                         anchor: 0,
                         source_mode: false,
                         scroll: None,
+                        outline_folds: Default::default(),
                     }
                 }
             };
@@ -580,6 +586,7 @@ mod tests {
                     anchor: 1,
                     source_mode: true,
                     scroll: None,
+                    outline_folds: serde_json::from_str(r#"[[["Chapter",0]]]"#).unwrap(),
                 }),
                 DocumentSnapshot::Text(RecoverySnapshot {
                     path: None,
@@ -592,6 +599,7 @@ mod tests {
                     anchor: 0,
                     source_mode: false,
                     scroll: None,
+                    outline_folds: Default::default(),
                 }),
             ],
         }

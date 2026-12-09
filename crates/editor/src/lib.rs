@@ -34,6 +34,7 @@ mod mermaid;
 mod mermaid_inspector;
 mod multi_cursor;
 mod navigation;
+mod outline_tree;
 mod panes;
 #[cfg(any(test, feature = "benchmarks"))]
 pub mod performance;
@@ -64,6 +65,7 @@ pub use comments::CommentSnapshot;
 pub use formatting::Paragraph;
 pub use insertion::Block;
 pub use interaction::Command;
+pub use outline_tree::OutlineFolds;
 pub use recovery::{MAX_RECOVERY_BYTES, RecoverySnapshot, ScrollPosition};
 pub use search_input::SearchInput as TextInput;
 pub use search_layout::SearchMatchOption;

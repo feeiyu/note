@@ -1,4 +1,5 @@
 use super::Workspace;
+use super::file_open_tests::wait_for_outline_heading;
 use crate::document_view::DocumentView;
 use gpui::{
     EntityInputHandler, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext, point, px,
@@ -6,24 +7,6 @@ use gpui::{
 use std::time::{Duration, Instant};
 
 const FIXTURE: &str = include_str!("../../../tests/fixtures/drawings/basic.excalidraw");
-
-fn wait_for_outline_heading(visual: &mut VisualTestContext, visible: bool) {
-    // The Markdown worker runs on a native thread; the view polls its result
-    // on the GPUI test clock.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        visual.run_until_parked();
-        if visual.debug_bounds("outline-heading-0").is_some() == visible {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "outline heading visibility did not update to {visible}"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-        visual.executor().advance_clock(Duration::from_millis(33));
-    }
-}
 
 #[gpui::test]
 fn routes_obsidian_drawing_before_markdown(cx: &mut TestAppContext) {

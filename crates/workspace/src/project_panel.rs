@@ -43,6 +43,7 @@ impl Render for PathTip {
         ui::configure(window, cx);
         let theme = theme::theme(cx);
         div()
+            .debug_selector(|| "directory-path-tip".into())
             .p_2()
             .max_w(ui::u(480.))
             .rounded_md()

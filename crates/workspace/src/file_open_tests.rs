@@ -6,9 +6,171 @@ use crate::{
 };
 use gpui::{EntityInputHandler, TestAppContext, point, px, size};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use text::Rope;
 
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="red"/></svg>"#;
+
+pub(super) fn wait_for_outline_heading(visual: &mut gpui::VisualTestContext, visible: bool) {
+    // The Markdown worker runs on a native thread; the view polls its result
+    // on the GPUI test clock.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        visual.run_until_parked();
+        if visual.debug_bounds("outline-heading-0").is_some() == visible {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "outline heading visibility did not update to {visible}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        visual.executor().advance_clock(Duration::from_millis(33));
+    }
+}
+
+#[gpui::test]
+fn outline_branches_survive_tab_switch_and_restart_but_not_tab_close(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("nested.md");
+    let database = directory.path().join("session.sqlite");
+    // A skipped heading level and identical sibling names are both legal Markdown.
+    let source = "## Root\n#### Section\n##### First\n#### Section\n##### Second\n";
+    std::fs::write(&path, source).unwrap();
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(vec![path.clone()], window, cx));
+    let click = |visual: &mut gpui::VisualTestContext, selector| {
+        let center = visual.debug_bounds(selector).unwrap().center();
+        visual.simulate_click(center, Default::default());
+        visual.run_until_parked();
+    };
+    click(visual, "toggle-outline-panel");
+    wait_for_outline_heading(visual, true);
+    assert!(visual.debug_bounds("outline-title-1").is_some());
+    assert!(visual.debug_bounds("outline-title-3").is_some());
+    assert!(visual.debug_bounds("outline-title-2").is_none());
+    assert!(visual.debug_bounds("outline-title-4").is_none());
+    click(visual, "outline-toggle-3");
+    assert!(visual.debug_bounds("outline-title-4").is_some());
+    assert!(visual.debug_bounds("outline-title-2").is_none());
+    workspace.read_with(visual, |w, cx| {
+        assert_eq!(
+            w.tabs[0].editor.text().unwrap().read(cx).recovery_view().0,
+            0
+        );
+    });
+    click(visual, "outline-toggle-3");
+    assert!(visual.debug_bounds("outline-title-4").is_none());
+    for _ in 0..2 {
+        click(visual, "outline-title-3");
+        assert!(visual.debug_bounds("outline-title-4").is_some());
+        workspace.read_with(visual, |w, cx| {
+            let cursor = w.tabs[0].editor.text().unwrap().read(cx).recovery_view().0;
+            assert!(
+                (source.rfind("#### Section").unwrap()..source.find("##### Second").unwrap())
+                    .contains(&cursor)
+            );
+        });
+    }
+    click(visual, "outline-title-4");
+    click(visual, "outline-toggle-0");
+    assert!(visual.debug_bounds("outline-title-3").is_none());
+    workspace.update_in(visual, |w, window, cx| {
+        let editor = w.tabs[0].editor.text().unwrap().read(cx);
+        assert!(editor.recovery_view().0 >= source.find("##### Second").unwrap());
+        assert!(!editor.is_dirty());
+        let snapshot = w.session_snapshot(window, cx).unwrap();
+        Store::open(database.clone())
+            .unwrap()
+            .save(&snapshot)
+            .unwrap();
+    });
+    visual.update(|window, _| window.remove_window());
+
+    std::fs::write(&path, format!("Intro\n\n{source}")).unwrap();
+    let (restored, visual) = cx.add_window_view(|window, cx| {
+        Workspace::with_session(Vec::new(), Ok(database), window, cx)
+    });
+    wait_for_outline_heading(visual, true);
+    assert!(visual.debug_bounds("outline-title-3").is_none());
+    click(visual, "outline-toggle-0");
+    assert!(visual.debug_bounds("outline-title-2").is_none());
+    assert!(visual.debug_bounds("outline-title-4").is_some());
+    let other = directory.path().join("other.txt");
+    std::fs::write(&other, "No Markdown outline here.").unwrap();
+    restored.update_in(visual, |w, window, cx| w.open_path(other, window, cx));
+    wait_for_outline_heading(visual, false);
+    visual.simulate_keystrokes("ctrl-tab");
+    wait_for_outline_heading(visual, true);
+    assert!(visual.debug_bounds("outline-title-4").is_some());
+
+    visual.simulate_keystrokes("ctrl-w");
+    wait_for_outline_heading(visual, false);
+    restored.update_in(visual, |w, window, cx| w.open_path(path, window, cx));
+    wait_for_outline_heading(visual, true);
+    assert!(visual.debug_bounds("outline-title-1").is_some());
+    assert!(visual.debug_bounds("outline-title-3").is_some());
+    assert!(visual.debug_bounds("outline-title-2").is_none());
+    assert!(visual.debug_bounds("outline-title-4").is_none());
+    visual.update(|window, _| window.remove_window());
+}
+
+#[gpui::test]
+fn outline_and_directory_tooltips_hide_before_the_next_rows_delay(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("headings.md");
+    std::fs::write(&path, "# Alpha\n# Beta\n").unwrap();
+    let (_, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(vec![root.path().into(), path], window, cx));
+    visual.run_until_parked();
+    let check = |visual: &mut gpui::VisualTestContext, first, second, tip_a, tip_b| {
+        let a = visual.debug_bounds(first).unwrap();
+        let b = visual.debug_bounds(second).unwrap();
+        let wait = |visual: &mut gpui::VisualTestContext, ms| {
+            visual.executor().advance_clock(Duration::from_millis(ms));
+            visual.run_until_parked();
+        };
+        let hover = |visual: &mut gpui::VisualTestContext, position| {
+            visual.simulate_mouse_move(position, None, Default::default());
+            visual.run_until_parked();
+        };
+        hover(visual, point(a.center().x, a.bottom() - px(3.)));
+        wait(visual, 200);
+        assert!(visual.debug_bounds(tip_a).is_none());
+        wait(visual, 400);
+        assert!(visual.debug_bounds(tip_a).is_some());
+        // Move just across the row boundary, where the old popup can overlap B.
+        hover(visual, point(a.center().x + px(4.), b.top() + px(3.)));
+        assert!(visual.debug_bounds(tip_a).is_none());
+        wait(visual, 200);
+        assert!(visual.debug_bounds(tip_b).is_none());
+        wait(visual, 400);
+        assert!(visual.debug_bounds(tip_b).is_some());
+    };
+    check(
+        visual,
+        "directory-row-0",
+        "directory-row-1",
+        "directory-path-tip",
+        "directory-path-tip",
+    );
+    let toggle = visual
+        .debug_bounds("toggle-outline-panel")
+        .unwrap()
+        .center();
+    visual.simulate_click(toggle, Default::default());
+    wait_for_outline_heading(visual, true);
+    check(
+        visual,
+        "outline-heading-0",
+        "outline-heading-1",
+        "tooltip:Alpha",
+        "tooltip:Beta",
+    );
+    visual.update(|window, _| window.remove_window());
+}
 
 #[test]
 fn routes_file_suffixes_case_insensitively_and_prefers_compound_whiteboard_suffix() {
@@ -235,9 +397,10 @@ fn restoring_images_uses_disk_paths_without_losing_older_text_drafts(cx: &mut Te
                     anchor: 0,
                     source_mode: false,
                     scroll: None,
+                    outline_folds: Default::default(),
                 }),
-                DocumentSnapshot::file_reference(&plain),
-                DocumentSnapshot::file_reference(&image),
+                DocumentSnapshot::file_reference(&plain, Default::default()),
+                DocumentSnapshot::file_reference(&image, Default::default()),
             ],
             auxiliary: Default::default(),
         })
@@ -251,7 +414,9 @@ fn restoring_images_uses_disk_paths_without_losing_older_text_drafts(cx: &mut Te
         let workspace = workspace.read(cx);
         let snapshot = workspace.session_snapshot(window, cx).unwrap();
         assert_eq!(snapshot.active, 2);
-        assert!(snapshot.documents[2] == DocumentSnapshot::file_reference(&image));
+        assert!(
+            snapshot.documents[2] == DocumentSnapshot::file_reference(&image, Default::default())
+        );
         let draft_editor = workspace.tabs[0].editor.text().unwrap().read(cx);
         assert!(draft_editor.is_dirty());
         assert_eq!(

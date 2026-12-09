@@ -16,6 +16,7 @@ pub(super) struct PaneLayout {
     drag: Option<(Pixels, f32)>,
     pub outline_scroll: gpui::UniformListScrollHandle,
     outline_caret: Option<(usize, Option<usize>)>,
+    pub tree: outline_tree::OutlineTree,
 }
 
 impl Default for PaneLayout {
@@ -30,6 +31,7 @@ impl Default for PaneLayout {
             drag: None,
             outline_scroll: gpui::UniformListScrollHandle::new(),
             outline_caret: None,
+            tree: Default::default(),
         }
     }
 }
@@ -69,36 +71,47 @@ impl PaneLayout {
     }
 }
 
-struct HeadingTip {
-    title: String,
-}
+struct HeadingTip(SharedString);
 
 impl Render for HeadingTip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ui::configure(window, cx);
-        let theme = theme::theme(cx);
-        div()
+        // Use the ordinary tooltip metrics, but keep exceptionally long Markdown
+        // headings readable without letting the popup cover the whole outline.
+        ui::tooltip_label(self.0.clone(), window, cx)
             .id("outline-tooltip")
-            .debug_selector(|| "outline-tooltip".into())
-            .font(ui::font(cx))
-            .max_w(ui::scaled(400., cx).min(window.viewport_size().width - px(16.)))
-            .max_h(ui::scaled(320., cx).min(window.viewport_size().height - px(16.)))
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.menu))
-            .text_color(rgb(theme.text))
-            .text_size(ui::u(13.))
-            .whitespace_normal()
+            .max_h(ui::scaled(80., cx).min(window.viewport_size().height - px(16.)))
             .overflow_y_scroll()
-            .shadow_md()
-            .child(self.title.clone())
     }
 }
 
-pub(super) fn heading_tip(title: String, cx: &mut App) -> AnyView {
-    cx.new(|_| HeadingTip { title }).into()
+fn outline_disclosure(item: &outline_tree::Row, color: Hsla, cx: &mut Context<Editor>) -> Div {
+    let slot = div().w(ui::u(18.)).flex_none();
+    let Some((path, expanded)) = &item.branch else {
+        return slot;
+    };
+    let path = path.clone();
+    let index = item.index;
+    let expand_on_click = !expanded;
+    let icon = if *expanded {
+        ui::Icon::ChevronDown
+    } else {
+        ui::Icon::ChevronRight
+    };
+    slot.child(
+        div()
+            .id(("outline-toggle", index))
+            .debug_selector(move || format!("outline-toggle-{index}"))
+            .h(ui::u(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon.element(color).size(ui::u(12.)))
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                cx.stop_propagation();
+                editor.panes.tree.set_expanded(&path, expand_on_click);
+                cx.notify();
+            })),
+    )
 }
 
 impl Editor {
@@ -134,6 +147,7 @@ impl Editor {
     /// Render the active document's outline in either workspace dock.
     pub fn outline_panel(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         self.sync_section_number_depth(cx);
+        self.panes.tree.refresh(&self.outline);
         self.reveal_outline_caret();
         let theme = theme::theme(cx);
         let numbered = self.section_numbers.is_some();
@@ -186,14 +200,20 @@ impl Editor {
             .child(
                 uniform_list(
                     "outline",
-                    self.outline.len(),
+                    self.panes.tree.rows.len(),
                     cx.processor(|editor, range: Range<usize>, _, cx| {
                         let theme = theme::theme(cx);
-                        let active = editor.active_heading();
+                        let active = editor.active_outline_position();
                         range
-                            .map(|index| {
+                            .map(|position| {
+                                let item = &editor.panes.tree.rows[position];
+                                let index = item.index;
                                 let heading = &editor.outline[index];
                                 let row = heading.line;
+                                let collapsed_path = item
+                                    .branch
+                                    .as_ref()
+                                    .and_then(|(path, expanded)| (!expanded).then(|| path.clone()));
                                 let title = editor.section_number(row).map_or_else(
                                     || heading.title.clone(),
                                     |n| format!("{n} {}", heading.title),
@@ -206,16 +226,17 @@ impl Editor {
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .pl(ui::u(14. + heading.level.saturating_sub(1) as f32 * 12.))
+                                    .pl(ui::u(4. + item.depth as f32 * 12.))
                                     .pr_2()
                                     .overflow_hidden()
                                     .cursor_pointer()
-                                    .when(active == Some(index), |row| {
+                                    .when(active == Some(position), |row| {
                                         row.bg(rgb(theme.outline_selected))
                                     })
-                                    .when(active != Some(index), |row| {
+                                    .when(active != Some(position), |row| {
                                         row.hover(move |style| style.bg(rgb(theme.outline_hover)))
                                     })
+                                    .child(outline_disclosure(item, rgb(theme.muted).into(), cx))
                                     .child(
                                         div()
                                             .debug_selector(move || {
@@ -226,8 +247,13 @@ impl Editor {
                                             .truncate()
                                             .child(title.clone()),
                                     )
-                                    .hoverable_tooltip(move |_, cx| heading_tip(title.clone(), cx))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| HeadingTip(title.clone().into())).into()
+                                    })
                                     .on_click(cx.listener(move |editor, _, window, cx| {
+                                        if let Some(path) = &collapsed_path {
+                                            editor.panes.tree.set_expanded(path, true);
+                                        }
                                         editor.jump_to_heading(row, window, cx);
                                     }))
                             })
@@ -269,8 +295,12 @@ impl Editor {
             .checked_sub(1)
     }
 
-    pub(super) fn reveal_outline_caret(&mut self) {
-        let active = self.active_heading();
+    fn active_outline_position(&self) -> Option<usize> {
+        self.panes.tree.visible_position(self.active_heading()?)
+    }
+
+    fn reveal_outline_caret(&mut self) {
+        let active = self.active_outline_position();
         let caret = (self.cursor, active);
         // Preserve manual outline scrolling across unrelated redraws. Moving
         // the caret (even within a section) or updating its heading reveals it.
@@ -609,15 +639,14 @@ mod tests {
     fn divider_resizes_cards_without_changing_reading_position(cx: &mut gpui::TestAppContext) {
         use gpui::{IntoElement, MouseButton, point, size};
         cx.update(theme::init);
-        let title =
-            "完整的长标题 Long heading with enough text to overflow a narrow outline".repeat(3);
+        let title = "完整的长标题 Long heading with enough text to overflow a narrow outline";
         let source = format!("# {title}\n\n{}", "body text\n".repeat(100));
         let (editor, visual) = cx.add_window_view(|_, cx| {
             let mut editor = super::Editor::with_contents(None, &source, cx);
             editor.outline = std::sync::Arc::new(vec![language::Heading {
                 line: 0,
                 level: 1,
-                title: title.clone(),
+                title: title.into(),
             }]);
             editor.top = 20;
             editor.top_offset = 5.;
@@ -687,9 +716,13 @@ mod tests {
             .executor()
             .advance_clock(std::time::Duration::from_secs(1));
         visual.run_until_parked();
-        let tooltip = visual.debug_bounds("outline-tooltip").unwrap();
-        assert!(tooltip.size.width <= px(400.));
-        assert!(tooltip.size.height > px(30.));
+        let tooltip = visual
+            .debug_bounds(
+                "tooltip:完整的长标题 Long heading with enough text to overflow a narrow outline",
+            )
+            .unwrap();
+        assert!(tooltip.size.width > text.size.width);
+        assert!(tooltip.size.height <= px(30.));
         visual.update(|_, cx| theme::set_mode(theme::ThemeMode::Light, cx));
         visual.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
             editor.clone().into_any_element()

@@ -23,9 +23,14 @@ pub struct RecoverySnapshot {
     pub anchor: usize,
     pub source_mode: bool,
     pub scroll: Option<ScrollPosition>,
+    pub outline_folds: OutlineFolds,
 }
 
 impl Editor {
+    pub fn outline_folds(&self) -> OutlineFolds {
+        self.panes.tree.folds.clone()
+    }
+
     pub fn recovery_scroll(&self) -> ScrollPosition {
         ScrollPosition {
             row: self.top,
@@ -108,12 +113,14 @@ impl Editor {
             anchor: self.anchor,
             source_mode: self.source_mode,
             scroll: Some(self.recovery_scroll()),
+            outline_folds: self.outline_folds(),
         })
     }
 
     /// Restore into a new editor before it has started loading any file.
     pub fn restore_recovery(&mut self, state: RecoverySnapshot, cx: &mut Context<Self>) {
         self.untitled_name = state.name;
+        self.panes.tree.restore(state.outline_folds);
         self.source_mode = !self.is_markdown() || state.source_mode;
         self.vim_yank = None;
         if let Some(contents) = state.contents {
@@ -170,6 +177,7 @@ mod tests {
                     anchor: 0,
                     source_mode: true,
                     scroll: None,
+                    outline_folds: Default::default(),
                 },
                 cx,
             );
@@ -221,6 +229,7 @@ mod tests {
                     anchor: 600,
                     source_mode: true,
                     scroll: None,
+                    outline_folds: Default::default(),
                 },
                 cx,
             );
@@ -259,6 +268,7 @@ mod tests {
                         anchor: 0,
                         source_mode,
                         scroll: Some(scroll),
+                        outline_folds: Default::default(),
                     },
                     cx,
                 );
