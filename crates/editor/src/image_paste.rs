@@ -325,7 +325,7 @@ mod tests {
             });
             editor.update(visual, |editor, cx| {
                 assert!(editor.painted.iter().any(|row| row.image.is_some()));
-                editor.poll_images(cx);
+                editor.poll_media(cx);
             });
             visual.run_until_parked();
             editor.update(visual, |editor, _| {

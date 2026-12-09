@@ -170,25 +170,6 @@ impl Editor {
         theme
     }
 
-    pub(crate) fn poll_mermaid(&mut self, cx: &mut Context<Self>) {
-        if self.source_mode {
-            return;
-        }
-        let Some(job) = self.mermaid.next_job() else {
-            return;
-        };
-        let background = job.clone();
-        media::spawn_preview_job(
-            cx,
-            move || background.run(),
-            move |editor, result| {
-                editor
-                    .mermaid
-                    .finish(job, result, &mut editor.retired_images)
-            },
-        );
-    }
-
     pub(crate) fn mermaid_at(&self, row: usize) -> Option<Diagram> {
         let snapshot = self.buffer.snapshot();
         let context = &self.display_markdown_row(&snapshot, row)?.block;
@@ -412,7 +393,7 @@ mod tests {
             visual.update(|window, cx| window.draw(cx).clear(cx));
             let ready = editor.update(visual, |editor, cx| {
                 editor.poll_analysis(cx);
-                editor.poll_mermaid(cx);
+                editor.poll_media(cx);
                 assert_eq!(editor.top, 0);
                 let images = editor
                     .painted

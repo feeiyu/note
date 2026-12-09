@@ -6,9 +6,9 @@ this crate adapts its results to GPUI images and manages their cache lifetime.
 
 | Module | Responsibility |
 | --- | --- |
-| `images` | Local path resolution and HTTP(S) preview downloads, bounded decoding/downsampling, visible-image cache and load tickets |
+| `images` | Local path resolution and HTTP(S) preview downloads, bounded decoding/downsampling, viewport-driven cache and load tickets |
 | `mermaid` | Content/theme-keyed cache, last-good previews, edit rebasing and render tickets |
-| `formula` | RaTeX display math, self-contained SVG rasterization, and a visible-only cache keyed by source, font size and ink color |
+| `formula` | RaTeX display and inline math, SVG rasterization, and a viewport-driven cache keyed by source, style, font size and ink color |
 | `attachment` | Validated, uniquely named temporary attachments; drop cancels, commit retains |
 | `retired` | Shared deferred GPUI image retirement for images, diagrams and inspector rasters |
 | `preview_controls` | Hover toolbar painting, scaled geometry and action hit testing |
@@ -16,9 +16,12 @@ this crate adapts its results to GPUI images and manages their cache lifetime.
 
 ## Host contract
 
-1. Call `begin_frame`, then `request` for visible content.
-2. If preview mode permits work, obtain `next_job`. Run its `run` method on a
-   background executor, never during paint or on the UI thread.
+1. Call `begin_frame`, then `request` for visible content. After visible layout,
+   the editor requests images and formulae and calls Mermaid `prefetch` for the next screen
+   in scroll order. Earlier requests have dispatch priority.
+2. Reserve a shared worker slot before taking a job. Use `request_count` at the
+   end of visible layout and `next_job_in` to check every cache's visible
+   requests before prefetch. Run jobs off-thread, never during paint.
 3. Pass the ticket and result to `finish` once on the UI thread. A `true` result
    means the host should invalidate measured row heights and repaint.
 4. Retire replaced inspector images through the same `RetiredImages` queue.
@@ -36,14 +39,13 @@ results also pass through image retirement.
 The image cache retains at most 16 decoded previews. A separate per-document
 download cache keeps encoded responses and failures (64 MiB, 512 URLs, least
 recently used first), so evicting a preview does not itself repeat HTTP I/O.
-Mermaid retains 8 entries and 8
-location mappings. Each cache has at most one dispatched job, including across
-clears. Mermaid keeps its 150ms debounce. Existing file, decode, raster and
-renderer limits are preserved.
+Mermaid retains 8 entries and 8 location mappings. Image, Mermaid, and formula
+jobs share a limit of 4 per editor and 16 per process. Clearing a cache does
+not release in-flight capacity. Mermaid requests are eligible immediately.
 
 Formula rendering follows the RaTeX → SVG → GPUI image pipeline from
 [Zed #57339](https://github.com/zed-industries/zed/pull/57339). The cache
-retains 64 results and one running job, with a 4 KiB source limit and a
+retains 64 results, with a 4 KiB source limit and a
 256 Ki-pixel raster budget per result. While editing, the host may keep the
 previous preview while a render is pending. A failed or unadmitted request
 keeps the source visible without showing an obsolete preview.

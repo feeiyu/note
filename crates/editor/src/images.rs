@@ -286,26 +286,6 @@ impl Editor {
         self.publish_edit(&before, edit, cx);
         true
     }
-
-    pub(crate) fn poll_images(&mut self, cx: &mut Context<Self>) {
-        self.poll_drawings(cx);
-        if self.source_mode {
-            return;
-        }
-        let Some(job) = self.images.next_job() else {
-            return;
-        };
-        let background = job.clone();
-        media::spawn_preview_job(
-            cx,
-            move || background.run(),
-            move |editor, result| {
-                editor
-                    .images
-                    .finish(job, result, &mut editor.retired_images)
-            },
-        );
-    }
 }
 
 #[cfg(test)]
@@ -444,7 +424,7 @@ mod tests {
         visual.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
             editor.clone().into_any_element()
         });
-        editor.update(visual, |editor, cx| editor.poll_images(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         visual.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
             editor.clone().into_any_element()

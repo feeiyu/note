@@ -1,4 +1,4 @@
-//! Visible-only, bounded LaTeX rendering: RaTeX → standalone SVG → GPUI image.
+//! Viewport-driven, bounded LaTeX rendering: RaTeX → standalone SVG → GPUI image.
 use crate::RetiredImages;
 use gpui::{DevicePixels, RenderImage, SvgRenderer, SvgSize, size};
 use ratex_layout::{LayoutOptions, layout, to_display_list};
@@ -42,7 +42,7 @@ pub enum FormulaView {
 pub struct FormulaCache {
     visible: Vec<Key>,
     entries: VecDeque<(Key, Option<FormulaImage>)>,
-    running: Option<Arc<()>>,
+    running: Vec<FormulaJob>,
 }
 
 #[derive(Clone)]
@@ -105,17 +105,30 @@ impl FormulaCache {
     }
 
     pub fn next_job(&mut self) -> Option<FormulaJob> {
-        if self.running.is_some() {
-            return None;
-        }
+        self.next_job_in(0..usize::MAX)
+    }
+
+    pub fn request_count(&self) -> usize {
+        self.visible.len()
+    }
+
+    pub fn next_job_in(&mut self, requests: std::ops::Range<usize>) -> Option<FormulaJob> {
         let key = self
             .visible
             .iter()
-            .find(|key| !self.entries.iter().any(|(cached, _)| cached == *key))?
+            .skip(requests.start)
+            .take(requests.len())
+            .find(|key| {
+                !self.running.iter().any(|job| &job.key == *key)
+                    && !self.entries.iter().any(|(cached, _)| cached == *key)
+            })?
             .clone();
-        let token = Arc::new(());
-        self.running = Some(token.clone());
-        Some(FormulaJob { key, token })
+        let job = FormulaJob {
+            key,
+            token: Arc::new(()),
+        };
+        self.running.push(job.clone());
+        Some(job)
     }
 
     pub fn finish(
@@ -124,16 +137,22 @@ impl FormulaCache {
         result: Option<FormulaImage>,
         retired: &mut RetiredImages,
     ) -> bool {
-        if !self
+        let Some(index) = self
             .running
-            .as_ref()
-            .is_some_and(|token| Arc::ptr_eq(token, &job.token))
-        {
+            .iter()
+            .position(|j| Arc::ptr_eq(&j.token, &job.token))
+        else {
+            if let Some(image) = result {
+                retired.retire(image.image);
+            }
             return false;
-        }
-        self.running = None;
+        };
+        self.running.swap_remove(index);
         if !self.visible.contains(&job.key) {
             // Never evict a current request in favor of an offscreen result.
+            if let Some(image) = result {
+                retired.retire(image.image);
+            }
             return false;
         }
         if self.entries.len() == MAX_ENTRIES {
@@ -158,6 +177,7 @@ impl FormulaCache {
             }
         }
         self.visible.clear();
+        self.running.clear();
     }
 }
 
@@ -334,6 +354,32 @@ mod tests {
             FormulaView::Failed
         ));
         assert!(cache.next_job().is_none());
+    }
+
+    #[test]
+    fn parallel_completions_are_keyed_and_a_clear_rejects_old_tickets() {
+        let mut cache = FormulaCache::default();
+        let mut retired = RetiredImages::default();
+        for tex in ["x", "y", "z", "w"] {
+            cache.request(tex, 16, 0);
+        }
+        let mut jobs = (0..4)
+            .map(|_| cache.next_job().unwrap())
+            .collect::<Vec<_>>();
+        assert!(cache.next_job().is_none());
+        let first = jobs.remove(0);
+        for job in jobs.into_iter().rev() {
+            let tex = job.key.source.clone();
+            assert!(cache.finish(job, None, &mut retired));
+            assert!(matches!(cache.request(&tex, 16, 0), FormulaView::Failed));
+        }
+        cache.clear(&mut retired);
+        cache.request("x", 16, 0);
+        let replacement = cache.next_job().unwrap();
+        assert!(!cache.finish(first, None, &mut retired));
+        assert!(matches!(cache.request("x", 16, 0), FormulaView::Pending));
+        assert!(cache.next_job().is_none());
+        assert!(cache.finish(replacement, None, &mut retired));
     }
 
     #[test]

@@ -222,7 +222,7 @@ fn page_keys_cross_tall_previews_without_revealing_their_start(cx: &mut TestAppC
         editor.path = Some(directory.path().join("note.md"));
     });
     visual.simulate_resize(size(px(800.), px(400.)));
-    editor.update(visual, |editor, cx| editor.poll_images(cx));
+    editor.update(visual, |editor, cx| editor.poll_media(cx));
     visual.run_until_parked();
     visual.draw(point(px(0.), px(0.)), size(px(800.), px(400.)), |_, _| {
         editor.clone().into_any_element()

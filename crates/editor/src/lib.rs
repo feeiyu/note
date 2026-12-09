@@ -30,6 +30,8 @@ mod list_tests;
 mod math_expression;
 mod math_prediction;
 mod media;
+mod media_prefetch;
+mod media_tasks;
 mod mermaid;
 mod mermaid_inspector;
 mod multi_cursor;
@@ -165,6 +167,8 @@ pub struct Editor {
     retired_images: ::media::RetiredImages,
     images: ::media::ImageCache,
     drawings: drawing::DrawingCache,
+    media_prefetch: media_prefetch::ScrollDirection,
+    media_tasks: media_tasks::Tasks,
     image_paste: Option<Arc<()>>,
     mermaid_inspector: Option<mermaid_inspector::Inspection>,
     mermaid_detail_running: bool,
@@ -354,6 +358,8 @@ impl Editor {
             retired_images: ::media::RetiredImages::default(),
             images: ::media::ImageCache::default(),
             drawings: Default::default(),
+            media_prefetch: Default::default(),
+            media_tasks: Default::default(),
             image_paste: None,
             mermaid_inspector: None,
             mermaid_detail_running: false,
@@ -408,10 +414,7 @@ impl Editor {
                 if entity
                     .update(cx, |editor, cx| {
                         editor.retired_images.collect(cx);
-                        editor.poll_mermaid(cx);
-                        editor.poll_mermaid_detail(cx);
-                        editor.poll_formulae(cx);
-                        editor.poll_images(cx);
+                        editor.poll_media(cx);
                         editor.poll_select_all(cx);
                         editor.poll_analysis(cx);
                     })

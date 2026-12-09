@@ -186,6 +186,24 @@ impl Projection {
     /// Reserve one em for a painted checkbox, independent of its checked state.
     pub const TASK_CELL: &'static str = "\u{2003}";
 
+    /// Source bytes, display bytes, and TeX used for an inline preview.
+    /// Prefetch and paint must use the same projected text as their cache key.
+    pub fn inline_formulae(&self) -> impl Iterator<Item = (&Range<usize>, Range<usize>, &str)> {
+        let mut glyphs = self.glyphs.iter().peekable();
+        self.inline_math.iter().filter_map(move |range| {
+            while glyphs.next_if(|g| g.source.end <= range.start).is_some() {}
+            let start = glyphs.peek()?.display.start;
+            let display = start..start + range.len();
+            let tex = self
+                .rich
+                .text
+                .get(display.clone())?
+                .strip_prefix('$')?
+                .strip_suffix('$')?;
+            Some((range, display, tex))
+        })
+    }
+
     /// Inline-only Markdown for table cells. A sentinel prevents leading '#',
     /// '-' or '>' from being interpreted as a paragraph-level block.
     pub fn inline(source: &str) -> Self {

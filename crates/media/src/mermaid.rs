@@ -1,12 +1,7 @@
 use crate::RetiredImages;
 use ::mermaid::{Diagram, Palette};
 use gpui::RenderImage;
-use std::{
-    collections::VecDeque,
-    ops::Range,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 #[derive(Clone, PartialEq, Eq)]
 struct Key {
@@ -38,7 +33,7 @@ impl DiagramImage {
 struct Entry {
     key: Key,
     token: Arc<()>,
-    requested: Instant,
+    dispatched: bool,
     result: Option<Result<DiagramImage, i18n::Message>>,
     fallback: Option<DiagramImage>,
 }
@@ -48,12 +43,11 @@ struct Location {
     key: Key,
 }
 
-/// Content/theme-keyed cache with bounded last-good previews and one render job.
+/// Content/theme-keyed cache with bounded last-good previews.
 #[derive(Default)]
 pub struct MermaidCache {
     entries: VecDeque<Entry>,
-    visible: Vec<Key>,
-    running: Option<Arc<()>>,
+    requested: Vec<Key>,
     locations: VecDeque<Location>,
 }
 
@@ -108,7 +102,7 @@ fn pending_view(fallback: Option<DiagramImage>) -> DiagramView {
 
 impl MermaidCache {
     pub fn begin_frame(&mut self) {
-        self.visible.clear();
+        self.requested.clear();
     }
 
     pub fn request(
@@ -121,8 +115,8 @@ impl MermaidCache {
             source: diagram.source.clone(),
             palette: diagram_palette(theme),
         };
-        if !self.visible.contains(&key) {
-            self.visible.push(key.clone());
+        if !self.requested.contains(&key) {
+            self.requested.push(key.clone());
         }
         let fallback = self
             .locations
@@ -145,7 +139,12 @@ impl MermaidCache {
             key: key.clone(),
         });
         if let Some(index) = self.entries.iter().position(|e| e.key == key) {
-            let entry = self.entries.remove(index).unwrap();
+            let mut entry = self.entries.remove(index).unwrap();
+            if entry.result.is_none() && entry.fallback.is_none() {
+                // A prefetched key may now be the visible revision of an
+                // edited diagram. Its previous picture belongs to this location.
+                entry.fallback = fallback;
+            }
             let view = match &entry.result {
                 Some(Ok(image)) => DiagramView::Image(image.clone()),
                 Some(Err(error)) => {
@@ -156,19 +155,57 @@ impl MermaidCache {
             self.entries.push_back(entry);
             return view;
         }
-        while self.entries.len() >= 8 {
-            if let Some(entry) = self.entries.pop_front() {
-                retire_entry(entry, retired);
-            }
+        if self.entries.len() >= 8 {
+            let index = self
+                .entries
+                .iter()
+                .position(|e| !self.requested.contains(&e.key))
+                .unwrap_or(0);
+            retire_entry(self.entries.remove(index).unwrap(), retired);
         }
+        self.enqueue(key, fallback.clone());
+        pending_view(fallback)
+    }
+
+    // Warm the content cache only. Off-screen diagrams must not displace a
+    // frame request or change the last-good image for an edited location.
+    pub fn prefetch(
+        &mut self,
+        diagram: &Diagram,
+        theme: &theme::Theme,
+        retired: &mut RetiredImages,
+    ) {
+        let key = Key {
+            source: diagram.source.clone(),
+            palette: diagram_palette(theme),
+        };
+        if self.requested.contains(&key) {
+            return;
+        }
+        if !self.entries.iter().any(|e| e.key == key) {
+            if self.entries.len() >= 8 {
+                let Some(i) = self
+                    .entries
+                    .iter()
+                    .position(|e| !self.requested.contains(&e.key))
+                else {
+                    return;
+                };
+                retire_entry(self.entries.remove(i).unwrap(), retired);
+            }
+            self.enqueue(key.clone(), None);
+        }
+        self.requested.push(key);
+    }
+
+    fn enqueue(&mut self, key: Key, fallback: Option<DiagramImage>) {
         self.entries.push_back(Entry {
             key,
             token: Arc::new(()),
-            requested: Instant::now(),
+            dispatched: false,
             result: None,
-            fallback: fallback.clone(),
+            fallback,
         });
-        pending_view(fallback)
     }
 
     /// Preserve identity only across edits inside a fence, not its delimiters.
@@ -188,19 +225,30 @@ impl MermaidCache {
                 edit.start_position.row >= location.lines.end
             }
         });
-        self.visible.clear();
+        self.requested.clear();
     }
 
     pub fn next_job(&mut self) -> Option<DiagramJob> {
-        if self.running.is_some() {
-            return None;
-        }
-        let entry = self.entries.iter().rev().find(|entry| {
-            entry.result.is_none()
-                && self.visible.contains(&entry.key)
-                && entry.requested.elapsed() >= Duration::from_millis(150)
-        })?;
-        self.running = Some(entry.token.clone());
+        self.next_job_in(0..usize::MAX)
+    }
+
+    pub fn request_count(&self) -> usize {
+        self.requested.len()
+    }
+
+    pub fn next_job_in(&mut self, requests: Range<usize>) -> Option<DiagramJob> {
+        let index = self
+            .requested
+            .iter()
+            .skip(requests.start)
+            .take(requests.len())
+            .find_map(|key| {
+                self.entries
+                    .iter()
+                    .position(|e| !e.dispatched && e.result.is_none() && &e.key == key)
+            })?;
+        let entry = &mut self.entries[index];
+        entry.dispatched = true;
         Some(DiagramJob {
             key: entry.key.clone(),
             token: entry.token.clone(),
@@ -213,23 +261,17 @@ impl MermaidCache {
         result: Result<DiagramImage, i18n::Message>,
         retired: &mut RetiredImages,
     ) -> bool {
-        let active = self
-            .running
-            .as_ref()
-            .is_some_and(|token| Arc::ptr_eq(token, &job.token));
-        if active {
-            self.running = None;
-            if let Some(entry) = self
-                .entries
-                .iter_mut()
-                .find(|entry| Arc::ptr_eq(&entry.token, &job.token))
-            {
-                if let Some(image) = entry.fallback.take() {
-                    retired.retire(image.image);
-                }
-                entry.result = Some(result);
-                return true;
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.dispatched && Arc::ptr_eq(&e.token, &job.token))
+        {
+            entry.dispatched = false;
+            if let Some(image) = entry.fallback.take() {
+                retired.retire(image.image);
             }
+            entry.result = Some(result);
+            return true;
         }
         if let Ok(image) = result {
             retired.retire(image.image);
@@ -241,9 +283,8 @@ impl MermaidCache {
         for entry in self.entries.drain(..) {
             retire_entry(entry, retired);
         }
-        self.visible.clear();
+        self.requested.clear();
         self.locations.clear();
-        // Keep the running slot occupied until the dispatched job finishes.
     }
 }
 
@@ -258,7 +299,7 @@ fn retire_entry(entry: Entry, retired: &mut RetiredImages) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Diagram, DiagramView, Duration, MermaidCache, RetiredImages};
+    use super::{Diagram, DiagramView, MermaidCache, RetiredImages};
     use text::{Buffer, Rope};
 
     fn diagram() -> Diagram {
@@ -270,14 +311,7 @@ mod tests {
         }
     }
 
-    fn ready(cache: &mut MermaidCache) {
-        for entry in &mut cache.entries {
-            entry.requested -= Duration::from_millis(151);
-        }
-    }
-
     fn render(cache: &mut MermaidCache, retired: &mut RetiredImages) -> gpui::ImageId {
-        ready(cache);
         let job = cache.next_job().unwrap();
         let result = job.run();
         let id = result.as_ref().unwrap().image.id;
@@ -311,7 +345,7 @@ mod tests {
         assert_eq!(cache.entries.len(), 8);
         assert!(cache.locations.len() <= 8);
         cache.begin_frame();
-        assert!(cache.visible.is_empty());
+        assert!(cache.requested.is_empty());
     }
 
     #[test]
@@ -353,16 +387,33 @@ mod tests {
     }
 
     #[test]
-    fn scheduling_is_debounced_visible_and_serial() {
+    fn prefetch_yields_to_visible_diagrams_and_does_not_evict_frame_requests() {
+        let mut cache = MermaidCache::default();
+        let mut retired = RetiredImages::default();
+        let mut d = diagram();
+        cache.prefetch(&d, &theme::LIGHT, &mut retired);
+        cache.begin_frame();
+        d.source = "flowchart LR\nA-->Visible".into();
+        cache.request(&d, &theme::LIGHT, &mut retired);
+        let visible = d.source.clone();
+        for n in 0..20 {
+            d.source = format!("flowchart LR\nA-->Next{n}").into();
+            cache.prefetch(&d, &theme::LIGHT, &mut retired);
+        }
+        let job = cache.next_job().unwrap();
+        assert_eq!(job.key.source, visible);
+        assert_eq!(cache.entries.len(), 8);
+        assert_eq!(cache.locations.len(), 1);
+        cache.finish(job, Err("error".into()), &mut retired);
+        assert!(cache.next_job().unwrap().key.source.ends_with("Next0"));
+    }
+
+    #[test]
+    fn scheduling_is_immediate_and_deduplicated() {
         let mut cache = MermaidCache::default();
         let mut retired = RetiredImages::default();
         let d = diagram();
         cache.request(&d, &theme::DARK, &mut retired);
-        // Keep the test independent of wall-clock scheduling delays.
-        cache.entries.back_mut().unwrap().requested += Duration::from_secs(60);
-        assert!(cache.next_job().is_none());
-        cache.entries.back_mut().unwrap().requested -= Duration::from_secs(60);
-        ready(&mut cache);
         cache.begin_frame();
         assert!(cache.next_job().is_none());
         cache.request(&d, &theme::DARK, &mut retired);
@@ -383,7 +434,6 @@ mod tests {
             let mut retired = RetiredImages::default();
             let d = diagram();
             cache.request(&d, &theme::DARK, &mut retired);
-            ready(&mut cache);
             let old = cache.next_job().unwrap();
             if clear {
                 cache.clear(&mut retired);
@@ -395,18 +445,9 @@ mod tests {
                 }
             }
             cache.request(&d, &theme::DARK, &mut retired);
-            ready(&mut cache);
-            assert!(
-                cache.next_job().is_none(),
-                "old job still occupies the slot"
-            );
-            assert!(!cache.finish(old.clone(), Err("stale".into()), &mut retired));
             let new = cache.next_job().unwrap();
+            assert!(!cache.finish(old.clone(), Err("stale".into()), &mut retired));
             assert!(!cache.finish(old, Err("duplicate".into()), &mut retired));
-            assert!(
-                cache.next_job().is_none(),
-                "late completion must not clear new job"
-            );
             assert!(cache.finish(new, Err("current".into()), &mut retired));
             match cache.request(&d, &theme::DARK, &mut retired) {
                 DiagramView::Message(error) => assert!(error.contains("current")),

@@ -145,14 +145,17 @@ impl Editor {
         let Some(inspector) = &self.mermaid_inspector else {
             return;
         };
+        let Some(slot) = self.media_tasks.try_slot() else {
+            return;
+        };
         let Some(job) = inspector.view.update(cx, |view, _| view.next_detail()) else {
             return;
         };
         self.mermaid_detail_running = true;
         let background = job.clone();
-        let task = cx.background_spawn(async move { background.run() });
+        let task = cx.background_spawn(async move { (slot, background.run()) });
         cx.spawn(async move |editor, cx| {
-            let result = task.await;
+            let (_slot, result) = task.await;
             editor
                 .update(cx, |editor, cx| {
                     editor.mermaid_detail_running = false;

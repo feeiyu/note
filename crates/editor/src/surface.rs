@@ -1590,6 +1590,7 @@ impl Editor {
                 cx.notify();
             }
         }
+        self.prefetch_media(bounds.size.height, cx);
         self.request_analysis(false);
         Some(PreparedSurface {
             bounds,
@@ -2937,6 +2938,87 @@ mod tests {
     use super::Editor;
     use gpui::{Bounds, TestAppContext, point, px, size};
     use language::{Analysis, RichLine, Viewport};
+
+    #[gpui::test]
+    fn media_prefetch_warms_the_next_screen_before_it_is_laid_out(cx: &mut TestAppContext) {
+        use gpui::AppContext;
+        use std::time::{Duration, Instant};
+
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbImage::new(8, 8)
+            .save(dir.path().join("image.png"))
+            .unwrap();
+        std::fs::write(
+            dir.path().join("board.excalidraw"),
+            include_bytes!("../../../tests/fixtures/drawings/basic.excalidraw"),
+        )
+        .unwrap();
+        let source = format!(
+            "{}![[image.png]]\n![[board.excalidraw]]\n```mermaid\nflowchart LR\nA-->B\n```\n\n$$x^2$$\n\n# Heading $y$\n\n| Header |\n| --- |\n| $z$ |\n{}![[far.excalidraw]]",
+            "body\n".repeat(22),
+            "body\n".repeat(50)
+        );
+        // A separate host keeps automatic window redraws from accidentally
+        // warming the test document with a larger viewport.
+        let (_, visual) = cx.add_window_view(|_, cx| Editor::empty(cx));
+        let e = visual.new(|cx| {
+            let mut e = Editor::with_contents(None, &source, cx);
+            e.path = Some(dir.path().join("note.md"));
+            e
+        });
+        visual.update(|window, cx| {
+            e.update(cx, |e, cx| {
+                let bounds = Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(900.), px(19. * e.line_height())),
+                );
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while e.outline_revision.is_none() {
+                    e.poll_analysis(cx);
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let rows = e.prepare_surface(bounds, window, cx).unwrap().rows;
+                assert!(
+                    rows.iter()
+                        .all(|r| r.row < 22 && r.image.is_none() && r.diagram.is_none())
+                );
+                assert_eq!(
+                    e.drawing_dependencies(),
+                    [dir.path().join("board.excalidraw")]
+                );
+                assert_eq!(
+                    e.formulae.request_count(),
+                    3,
+                    "block, heading, and table-cell math"
+                );
+                e.poll_media(cx);
+            })
+        });
+        visual.run_until_parked();
+        // Five mixed jobs need two dispatches. No layout between them.
+        e.update(visual, |e, cx| e.poll_media(cx));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            e.update(cx, |e, cx| {
+                for top in [22, 23, 24, 29, 31, 35] {
+                    e.top = top;
+                    let rows = e
+                        .prepare_surface(e.bounds.unwrap(), window, cx)
+                        .unwrap()
+                        .rows;
+                    let first = rows.iter().find(|r| r.row == top).unwrap();
+                    match top {
+                        22 | 23 => assert!(first.image.as_ref().unwrap().controls().backdrop),
+                        24 => assert!(first.diagram.as_ref().unwrap().image().is_some()),
+                        29 => assert!(first.formula.is_some()),
+                        _ => assert_eq!(first.layout.inline_preview_count(), 1),
+                    }
+                }
+            })
+        });
+    }
 
     #[gpui::test]
     fn follow_window_uses_spare_width_before_wrapping_prose_and_cells(cx: &mut TestAppContext) {

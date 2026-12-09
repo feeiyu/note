@@ -2,7 +2,7 @@
 //! and controls, but are rendered natively rather than decoded as image bytes.
 use super::*;
 use ::drawing::{Scene, frame_link::FrameLink};
-use std::{collections::HashSet, path::Path};
+use std::path::Path;
 
 pub(crate) struct DrawingEmbed {
     pub path: PathBuf,
@@ -57,22 +57,21 @@ type DraftSource = Box<dyn Fn(&Path, &App) -> Option<Arc<Scene>>>;
 #[derive(Default)]
 pub(crate) struct DrawingCache {
     entries: Vec<Entry>,
-    visible: HashSet<PathBuf>,
+    requested: Vec<PathBuf>,
     draft_source: Option<DraftSource>,
     running: Option<Arc<()>>,
 }
 
 impl DrawingCache {
     pub fn begin_frame(&mut self) {
-        self.visible.clear();
+        self.requested.clear();
     }
 
-    fn request(
+    pub(super) fn request(
         &mut self,
         path: PathBuf,
         cx: &App,
     ) -> Result<Option<&drawing_ui::PreviewSource>, i18n::Message> {
-        let first = self.visible.insert(path.clone());
         let index = if let Some(index) = self.entries.iter().position(|entry| entry.path == path) {
             index
         } else {
@@ -80,7 +79,7 @@ impl DrawingCache {
                 let Some(index) = self
                     .entries
                     .iter()
-                    .position(|e| !self.visible.contains(&e.path))
+                    .position(|e| !self.requested.contains(&e.path))
                 else {
                     return Err(i18n::Message::new("media.too_many"));
                 };
@@ -94,7 +93,8 @@ impl DrawingCache {
         };
         let entry = &mut self.entries[index];
         // Multiple embeds of the same file get the same source in this pass.
-        if first {
+        if !self.requested.contains(&entry.path) {
+            self.requested.push(entry.path.clone());
             let draft = self
                 .draft_source
                 .as_ref()
@@ -173,9 +173,14 @@ impl Editor {
         }
         let Some((path, token)) = self
             .drawings
-            .entries
+            .requested
             .iter()
-            .filter(|entry| self.drawings.visible.contains(&entry.path))
+            .filter_map(|path| {
+                self.drawings
+                    .entries
+                    .iter()
+                    .find(|entry| &entry.path == path)
+            })
             .find_map(|entry| match &entry.content {
                 Content::Pending(token) => Some((entry.path.clone(), token.clone())),
                 _ => None,
@@ -268,6 +273,53 @@ mod tests {
         editor.read_with(visual, |e, _| {
             assert!(e.drawings.entries[0].source().unwrap().is_some());
             assert_eq!(e.buffer.rope().to_string(), source);
+        });
+    }
+
+    #[gpui::test]
+    fn prefetch_reverses_direction_without_dispatching_old_requests(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+        cx.update(theme::init);
+        let source = (0..65)
+            .map(|i| match i {
+                12 | 15 | 22 | 32 | 45 => format!("![[{i}.excalidraw]]\n"),
+                _ => "body\n".into(),
+            })
+            .collect::<String>();
+        let dir = tempfile::tempdir().unwrap();
+        let editor = cx.new(|cx| Editor::with_contents(None, &source, cx));
+        editor.update(cx, |e, cx| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while e.outline_revision.is_none() {
+                e.poll_analysis(cx);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let file = |i| dir.path().join(format!("{i}.excalidraw"));
+            e.path = Some(dir.path().join("note.md"));
+            e.scroll_heights.reset(65);
+            let page = px(10. * e.line_height());
+            e.top = 20;
+            e.prefetch_media(page, cx);
+            assert_eq!(e.drawings.requested, [file(32)]);
+            e.top = 19;
+            // 15 is inside a folded section, not part of either screen.
+            e.folded_sections.push(15..16);
+            e.sync_section_heights();
+            for _ in 0..2 {
+                e.drawings.begin_frame();
+                e.drawings.request(file(22), cx).unwrap();
+                e.prefetch_media(page, cx);
+                assert_eq!(e.drawings.requested, [file(22), file(12)]);
+            }
+            e.poll_drawings(cx);
+            let token = e.drawings.running.as_ref().unwrap();
+            assert!(e.drawings.entries.iter().any(|entry| entry.path == file(22)
+                && matches!(&entry.content, Content::Pending(t) if Arc::ptr_eq(t, token))));
+            e.source_mode = true;
+            e.drawings.begin_frame();
+            e.prefetch_media(page, cx);
+            assert!(e.drawings.requested.is_empty());
         });
     }
 

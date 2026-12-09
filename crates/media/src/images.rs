@@ -3,7 +3,7 @@ use gpui::RenderImage;
 use i18n::Message;
 use image::ImageFormat;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
@@ -66,6 +66,7 @@ impl ImageSource {
 struct Entry {
     source: ImageSource,
     token: Arc<()>,
+    dispatched: bool,
     result: Option<Result<LoadedImage, Message>>,
 }
 
@@ -98,13 +99,13 @@ impl Downloads {
     }
 }
 
-/// A bounded, viewport-driven image cache. At most one job is active.
+/// A bounded, viewport-driven image cache. Dispatch limits belong to the host.
 #[derive(Default)]
 pub struct ImageCache {
     downloads: Arc<Mutex<Downloads>>,
     entries: Vec<Entry>,
-    visible: HashSet<ImageSource>,
-    running: Option<Arc<()>>,
+    // Frame order: on-screen requests first, then nearest prefetch requests.
+    requested: Vec<ImageSource>,
 }
 
 /// Opaque ticket tied to a particular cache entry, not just a reusable path.
@@ -141,7 +142,7 @@ impl ImageJob {
 
 impl ImageCache {
     pub fn begin_frame(&mut self) {
-        self.visible.clear();
+        self.requested.clear();
     }
 
     /// `Ok(None)` means loading. Errors are cached until eviction or clearing.
@@ -152,13 +153,12 @@ impl ImageCache {
         retired: &mut RetiredImages,
     ) -> Result<Option<LoadedImage>, Message> {
         let source = ImageSource::resolve(destination, document)?;
-        self.visible.insert(source.clone());
         if !self.entries.iter().any(|entry| entry.source == source) {
             if self.entries.len() >= 16 {
                 if let Some(index) = self
                     .entries
                     .iter()
-                    .position(|entry| !self.visible.contains(&entry.source))
+                    .position(|entry| !self.requested.contains(&entry.source))
                 {
                     let old = self.entries.remove(index);
                     if let Some(Ok(image)) = old.result {
@@ -171,8 +171,12 @@ impl ImageCache {
             self.entries.push(Entry {
                 source: source.clone(),
                 token: Arc::new(()),
+                dispatched: false,
                 result: None,
             });
+        }
+        if !self.requested.contains(&source) {
+            self.requested.push(source.clone());
         }
         self.entries
             .iter()
@@ -182,14 +186,26 @@ impl ImageCache {
     }
 
     pub fn next_job(&mut self) -> Option<ImageJob> {
-        if self.running.is_some() {
-            return None;
-        }
-        let entry = self
-            .entries
+        self.next_job_in(0..usize::MAX)
+    }
+
+    pub fn request_count(&self) -> usize {
+        self.requested.len()
+    }
+
+    pub fn next_job_in(&mut self, requests: std::ops::Range<usize>) -> Option<ImageJob> {
+        let index = self
+            .requested
             .iter()
-            .find(|entry| entry.result.is_none() && self.visible.contains(&entry.source))?;
-        self.running = Some(entry.token.clone());
+            .skip(requests.start)
+            .take(requests.len())
+            .find_map(|source| {
+                self.entries
+                    .iter()
+                    .position(|e| !e.dispatched && e.result.is_none() && &e.source == source)
+            })?;
+        let entry = &mut self.entries[index];
+        entry.dispatched = true;
         Some(ImageJob {
             downloads: self.downloads.clone(),
             source: entry.source.clone(),
@@ -205,20 +221,14 @@ impl ImageCache {
         result: Result<LoadedImage, Message>,
         retired: &mut RetiredImages,
     ) -> bool {
-        let active = self
-            .running
-            .as_ref()
-            .is_some_and(|token| Arc::ptr_eq(token, &job.token));
-        if active {
-            self.running = None;
-            if let Some(entry) = self
-                .entries
-                .iter_mut()
-                .find(|entry| Arc::ptr_eq(&entry.token, &job.token))
-            {
-                entry.result = Some(result);
-                return true;
-            }
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.dispatched && Arc::ptr_eq(&e.token, &job.token))
+        {
+            entry.dispatched = false;
+            entry.result = Some(result);
+            return true;
         }
         if let Ok(image) = result {
             retired.retire(image.image);
@@ -233,9 +243,7 @@ impl ImageCache {
                 retired.retire(image.image);
             }
         }
-        self.visible.clear();
-        // A dispatched job still occupies the slot until its completion.
-        // Clearing must not create a second concurrent decoder.
+        self.requested.clear();
     }
 }
 
@@ -542,7 +550,7 @@ mod tests {
         );
         assert_eq!(cache.entries.len(), 16);
         let job = cache.next_job().unwrap();
-        assert!(cache.next_job().is_none());
+        assert!(cache.next_job().is_some(), "distinct images can overlap");
         let image = picture();
         let id = image.image.id;
         assert!(cache.finish(job, Ok(image), &mut retired));
@@ -567,7 +575,34 @@ mod tests {
     }
 
     #[test]
-    fn clearing_and_eviction_reject_stale_path_results_without_parallel_loads() {
+    fn dispatch_follows_current_frame_order_not_cache_insertion_order() {
+        let mut cache = ImageCache::default();
+        let mut retired = RetiredImages::default();
+        let doc = Some(Path::new("/notes/note.md"));
+        cache.request("ahead.png", doc, &mut retired).unwrap();
+        cache.begin_frame();
+        cache.request("visible.png", doc, &mut retired).unwrap();
+        cache.request("ahead.png", doc, &mut retired).unwrap();
+        let job = cache.next_job().unwrap();
+        cache.finish(job, Ok(picture()), &mut retired);
+        assert!(
+            cache
+                .request("visible.png", doc, &mut retired)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            cache
+                .request("ahead.png", doc, &mut retired)
+                .unwrap()
+                .is_none()
+        );
+        cache.begin_frame();
+        assert!(cache.next_job().is_none());
+    }
+
+    #[test]
+    fn clearing_and_eviction_reject_stale_path_results_during_parallel_loads() {
         for clear in [false, true] {
             let mut cache = ImageCache::default();
             let mut retired = RetiredImages::default();
@@ -586,7 +621,7 @@ mod tests {
                 cache.begin_frame();
             }
             cache.request("old.png", document, &mut retired).unwrap();
-            assert!(cache.next_job().is_none());
+            let new = cache.next_job().unwrap();
             let stale_image = picture();
             let weak = Arc::downgrade(&stale_image.image);
             assert!(!cache.finish(old.clone(), Ok(stale_image), &mut retired));
@@ -600,7 +635,6 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
-            let new = cache.next_job().unwrap();
             assert!(!cache.finish(old, Err("stale".into()), &mut retired));
             assert!(cache.next_job().is_none());
             assert!(cache.finish(new, Err("current".into()), &mut retired));

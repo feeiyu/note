@@ -44,25 +44,13 @@ impl TextLayout {
         }
         let mut ready = Vec::new();
         let font = f32::from(self.lines[0].unwrapped_layout.font_size).round() as u8;
-        let mut glyphs = projection.glyphs.iter().peekable();
-        for range in &projection.inline_math {
+        for (range, display, tex) in projection.inline_formulae() {
             if Some(range.start) == editing_start {
                 continue;
             }
-            while glyphs.next_if(|g| g.source.end <= range.start).is_some() {}
-            let Some(start) = glyphs.peek().map(|g| g.display.start) else {
-                break;
-            };
-            let end = start + range.len();
-            let Some(raw) = projection.rich.text.get(start..end) else {
-                continue;
-            };
-            let Some(tex) = raw.strip_prefix('$').and_then(|s| s.strip_suffix('$')) else {
-                continue;
-            };
             if let FormulaView::Ready(image) = cache.request_inline(tex, font, color) {
                 ready.push(Ready {
-                    display: start..end,
+                    display,
                     source: range.clone(),
                     natural: (image.width, image.height),
                     baseline: Some(image.baseline),

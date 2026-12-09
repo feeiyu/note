@@ -9,27 +9,6 @@ use settings::{PreviewEditMode, PreviewEditTrigger, PreviewKind};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use text::Snapshot;
 
-/// A cache owns admission and ticket validation. This only runs an admitted
-/// job off-thread and wakes the editor when its displayed result changed.
-pub(super) fn spawn_preview_job<T: Send + 'static>(
-    cx: &mut Context<Editor>,
-    run: impl FnOnce() -> T + Send + 'static,
-    finish: impl FnOnce(&mut Editor, T) -> bool + 'static,
-) {
-    let task = cx.background_spawn(async move { run() });
-    cx.spawn(async move |editor, cx| {
-        let result = task.await;
-        editor
-            .update(cx, |editor, cx| {
-                if finish(editor, result) {
-                    cx.notify();
-                }
-            })
-            .ok();
-    })
-    .detach();
-}
-
 pub(super) enum PreviewBlock {
     Image(Range<usize>),
     Drawing(Range<usize>),
@@ -742,7 +721,7 @@ mod tests {
             }
         });
         draw(visual);
-        editor.update(visual, |editor, cx| editor.poll_formulae(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         (editor, visual)
@@ -787,7 +766,7 @@ mod tests {
                 e.vim.set_mode(normal.then_some(Mode::Normal))
             });
             draw(visual);
-            editor.update(visual, |e, cx| e.poll_images(cx));
+            editor.update(visual, |e, cx| e.poll_media(cx));
             visual.run_until_parked();
             draw(visual);
             let (position, byte) = editor.read_with(visual, |e, _| {
@@ -875,7 +854,7 @@ mod tests {
         cx.update(theme::init);
         let source = "---\ntitle: $metadata$\n---\n\n正文 $x$。\n\n$$y$$\n";
         let (editor, visual) = rendered_editor(cx, source);
-        editor.update(visual, |e, cx| e.poll_formulae(cx));
+        editor.update(visual, |e, cx| e.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         for row in [4, 0, 4, 6, 4] {
@@ -933,7 +912,7 @@ mod tests {
             e.vim.set_mode(Some(Mode::Normal));
         });
         draw(visual);
-        editor.update(visual, |e, cx| e.poll_images(cx));
+        editor.update(visual, |e, cx| e.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         for (row, literal) in [(2, "![小图](tiny.png)"), (3, "![小图][pic]")] {
@@ -1435,7 +1414,7 @@ mod tests {
         });
         visual.simulate_resize(size(px(1000.), px(600.)));
         visual.run_until_parked();
-        editor.update(visual, |editor, cx| editor.poll_images(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         visual.update(|window, cx| window.draw(cx).clear(cx));
 

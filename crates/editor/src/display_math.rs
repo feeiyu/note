@@ -328,26 +328,6 @@ impl Editor {
             mode,
         ))
     }
-
-    pub(crate) fn poll_formulae(&mut self, cx: &mut Context<Self>) {
-        if self.source_mode || self.loading {
-            return;
-        }
-        let Some(job) = self.formulae.next_job() else {
-            return;
-        };
-        let renderer = cx.svg_renderer();
-        let background = job.clone();
-        media::spawn_preview_job(
-            cx,
-            move || background.run(&renderer),
-            move |editor, result| {
-                editor
-                    .formulae
-                    .finish(job, result, &mut editor.retired_images)
-            },
-        );
-    }
 }
 
 #[cfg(test)]
@@ -510,7 +490,7 @@ mod tests {
         editor.update(visual, |e, _| accept_index(e));
         draw(visual);
         for _ in 0..4 {
-            editor.update(visual, |e, cx| e.poll_formulae(cx));
+            editor.update(visual, |e, cx| e.poll_media(cx));
             visual.run_until_parked();
             draw(visual);
         }
@@ -585,7 +565,7 @@ mod tests {
             );
         });
         for _ in 0..2 {
-            editor.update(visual, |editor, cx| editor.poll_formulae(cx));
+            editor.update(visual, |editor, cx| editor.poll_media(cx));
             visual.run_until_parked();
             draw(visual);
         }
@@ -687,7 +667,7 @@ mod tests {
         });
         visual.simulate_input(r"\frac{1}{2}");
         draw(visual);
-        editor.update(visual, |editor, cx| editor.poll_formulae(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         let first_image = editor.read_with(visual, |editor, _| {
@@ -710,7 +690,7 @@ mod tests {
             assert!(matches!(preview.mode, Presentation::Updating));
             assert_eq!(preview.image.image.id, first_image);
         });
-        editor.update(visual, |editor, cx| editor.poll_formulae(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         editor.read_with(visual, |editor, _| {
@@ -721,7 +701,7 @@ mod tests {
         });
         visual.simulate_input("{3}{4}");
         draw(visual);
-        editor.update(visual, |editor, cx| editor.poll_formulae(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         let current_image = editor.read_with(visual, |editor, _| {
@@ -755,7 +735,7 @@ mod tests {
         });
         editor.update(visual, |editor, _| accept_index(editor));
         draw(visual);
-        editor.update(visual, |editor, cx| editor.poll_formulae(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         editor.update(visual, |editor, cx| {
@@ -766,7 +746,7 @@ mod tests {
         });
         visual.simulate_input("{1}{2}");
         draw(visual);
-        editor.update(visual, |editor, cx| editor.poll_formulae(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         editor.read_with(visual, |editor, _| {
@@ -804,7 +784,7 @@ mod tests {
         visual.simulate_resize(size(px(900.), px(700.)));
         editor.update(visual, |editor, _| accept_index(editor));
         draw(visual);
-        editor.update(visual, |editor, cx| editor.poll_formulae(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         let check = |editor: &Editor, live: bool| {
@@ -832,7 +812,7 @@ mod tests {
         visual.simulate_resize(size(px(900.), px(700.)));
         editor.update(visual, |editor, _| accept_index(editor));
         draw(visual);
-        editor.update(visual, |editor, cx| editor.poll_formulae(cx));
+        editor.update(visual, |editor, cx| editor.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         let picture = |editor: &Editor| {

@@ -2,10 +2,7 @@
 use crate::{DiagramImage, LoadedImage, RetiredImages};
 use ::mermaid::Diagram;
 use gpui::{prelude::*, *};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 use ui::content_zoom::{self, Zoom};
 
 const OVERLAY_CORNER_RADIUS: f32 = 8.;
@@ -101,7 +98,6 @@ pub struct Inspector {
     bounds: Option<Bounds<Pixels>>,
     drag: Option<(Point<Pixels>, Point<f32>)>,
     token: Arc<()>,
-    last_change: Instant,
     raster_attempted: f32,
     device_scale: f32,
 }
@@ -188,7 +184,6 @@ impl Inspector {
             bounds: None,
             drag: None,
             token: Arc::new(()),
-            last_change: Instant::now(),
             raster_attempted: 0.,
             device_scale: 1.,
         }
@@ -233,7 +228,6 @@ impl Inspector {
         }
         self.replace_image(image.into());
         self.raster_attempted = 0.;
-        self.last_change = Instant::now();
         cx.notify();
     }
 
@@ -252,7 +246,6 @@ impl Inspector {
             self.image_size(),
             bounds.size.map(f32::from),
         );
-        self.last_change = Instant::now();
     }
 
     fn action(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -268,7 +261,6 @@ impl Inspector {
                 }
             }
         }
-        self.last_change = Instant::now();
         cx.notify();
     }
 
@@ -290,11 +282,6 @@ impl Inspector {
     }
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
-        if self.bounds.is_none_or(|old| old.size != bounds.size)
-            || self.device_scale != window.scale_factor()
-        {
-            self.last_change = Instant::now();
-        }
         self.device_scale = window.scale_factor();
         self.bounds = Some(bounds);
         let viewport = bounds.size.map(f32::from);
@@ -328,9 +315,6 @@ impl Inspector {
     pub fn next_detail(&mut self) -> Option<DetailJob> {
         let vector = self.image().vector.clone()?;
         let bounds = self.bounds?;
-        if self.last_change.elapsed() < Duration::from_millis(150) {
-            return None;
-        }
         let target = (self
             .transform
             .scale(self.image_size(), bounds.size.map(f32::from))
@@ -797,7 +781,6 @@ mod tests {
     fn detail_results_are_session_and_vector_scoped(cx: &mut gpui::TestAppContext) {
         use crate::DiagramImage;
         use ::mermaid::{Diagram, Palette};
-        use std::time::Duration;
 
         let diagram = Diagram {
             lines: 0..4,
@@ -839,7 +822,6 @@ mod tests {
                 size(px(1000.), px(600.)),
             ));
             inspector.transform.zoom = Some(8.);
-            inspector.last_change -= Duration::from_millis(151);
             let job = inspector.next_detail().unwrap();
             assert!(
                 inspector.next_detail().is_none(),

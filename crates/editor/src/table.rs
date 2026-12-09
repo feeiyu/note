@@ -768,7 +768,7 @@ mod tests {
             });
         };
         draw(visual);
-        editor.update(visual, |e, cx| e.poll_images(cx));
+        editor.update(visual, |e, cx| e.poll_media(cx));
         visual.run_until_parked();
         draw(visual);
         editor.read_with(visual, |e, _| {
