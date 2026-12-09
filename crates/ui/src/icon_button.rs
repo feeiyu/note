@@ -11,9 +11,14 @@ impl Render for Tip {
 }
 
 pub fn tooltip_label(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Div {
+    let text = text.into();
+    tooltip_container(text.clone(), window, cx).child(text)
+}
+
+/// Shared tooltip chrome for plain and styled labels.
+pub fn tooltip_container(text: SharedString, window: &mut Window, cx: &mut App) -> Div {
     crate::configure(window, cx);
     let theme = theme::theme(cx);
-    let text = text.into();
     div()
         .debug_selector(|| format!("tooltip:{text}"))
         .font(crate::font(cx))
@@ -28,7 +33,6 @@ pub fn tooltip_label(text: impl Into<SharedString>, window: &mut Window, cx: &mu
         .text_color(rgb(theme.text))
         .text_size(crate::u(12.))
         .shadow_md()
-        .child(text)
 }
 
 pub fn text_tooltip(text: impl Into<SharedString>, cx: &mut App) -> AnyView {

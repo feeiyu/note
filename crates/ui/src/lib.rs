@@ -14,7 +14,7 @@ pub use assets::UiAssets;
 pub use icon::Icon;
 pub use icon_button::{
     ICON_BUTTON_SIZE, compact_icon_button, icon_button, panel_button, subtle_icon_button,
-    text_tooltip, tooltip_label,
+    text_tooltip, tooltip_container, tooltip_label,
 };
 pub use interface::{
     PANEL_HEADER_HEIGHT, card_layout, configure, font, panel, panel_padding, scale, scaled, u,

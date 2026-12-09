@@ -214,6 +214,28 @@ impl Projection {
         Self::project_cell(source, definitions, |_| {})
     }
 
+    /// Project the heading's first line without revealing editing syntax. Keep
+    /// the ATX marker in the parser input so closing hashes and literal `C#`
+    /// are distinguished by Markdown rather than by trimming characters.
+    pub(crate) fn heading_label(source: &str, definitions: &crate::Definitions) -> RichLine {
+        let mut result = Self::default();
+        result.append_inline(
+            source,
+            &definitions.inline_source(source),
+            0,
+            definitions,
+            Some(0),
+            |_| {},
+        );
+        let mut rich = result.rich;
+        // Outline rows and TOC links are single-line labels, including <br>.
+        if rich.text.contains(['\r', '\n']) {
+            rich.text = rich.text.replace(['\r', '\n'], " ");
+        }
+        rich.spans.retain(|span| span.style != Style::Text);
+        rich
+    }
+
     fn project_cell(
         source: &str,
         definitions: &crate::Definitions,

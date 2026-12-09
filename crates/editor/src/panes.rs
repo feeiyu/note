@@ -71,16 +71,87 @@ impl PaneLayout {
     }
 }
 
-struct HeadingTip(SharedString);
+#[derive(Clone)]
+struct OutlineTitle {
+    text: SharedString,
+    spans: Vec<language::Span>,
+}
 
-impl Render for HeadingTip {
+impl OutlineTitle {
+    fn new(heading: &Heading, number: Option<&str>) -> Self {
+        let mut spans = heading.title_spans.clone();
+        let text = if let Some(number) = number {
+            for span in &mut spans {
+                span.bytes.start += number.len() + 1;
+                span.bytes.end += number.len() + 1;
+            }
+            format!("{number} {}", heading.title)
+        } else {
+            heading.title.clone()
+        };
+        Self {
+            text: text.into(),
+            spans,
+        }
+    }
+
+    fn label(&self, cx: &App) -> StyledText {
+        use language::Style;
+        let label = StyledText::new(self.text.clone());
+        if self.spans.is_empty() {
+            return label;
+        }
+        let theme = theme::theme(cx);
+        let mut fonts = Vec::new();
+        let highlights = self.spans.iter().filter_map(|span| {
+            let mut style = HighlightStyle::default();
+            match span.style {
+                Style::Bold => style.font_weight = Some(FontWeight::BOLD),
+                Style::Italic => style.font_style = Some(FontStyle::Italic),
+                Style::Link | Style::Underline => {
+                    style.underline = Some(UnderlineStyle {
+                        thickness: px(1.),
+                        ..Default::default()
+                    });
+                    if span.style == Style::Link {
+                        style.color = Some(rgb(theme.accent).into());
+                    }
+                }
+                Style::Code => {
+                    fonts.push((
+                        span.bytes.clone(),
+                        settings::get(cx).typography.code_font_family.clone().into(),
+                    ));
+                    style.background_color = Some(rgb(theme.syntax.inline_code_background).into());
+                }
+                Style::Strikethrough => {
+                    style.strikethrough = Some(StrikethroughStyle {
+                        thickness: px(1.),
+                        color: None,
+                    })
+                }
+                Style::Highlight => {
+                    style.background_color = Some(Hsla::from(rgb(theme.warning)).opacity(0.38))
+                }
+                _ => return None,
+            }
+            Some((span.bytes.clone(), style))
+        });
+        label
+            .with_highlights(combine_highlights(highlights, []))
+            .with_font_family_overrides(fonts)
+    }
+}
+
+impl Render for OutlineTitle {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Use the ordinary tooltip metrics, but keep exceptionally long Markdown
         // headings readable without letting the popup cover the whole outline.
-        ui::tooltip_label(self.0.clone(), window, cx)
+        ui::tooltip_container(self.text.clone(), window, cx)
             .id("outline-tooltip")
             .max_h(ui::scaled(80., cx).min(window.viewport_size().height - px(16.)))
             .overflow_y_scroll()
+            .child(self.label(cx))
     }
 }
 
@@ -214,10 +285,7 @@ impl Editor {
                                     .branch
                                     .as_ref()
                                     .and_then(|(path, expanded)| (!expanded).then(|| path.clone()));
-                                let title = editor.section_number(row).map_or_else(
-                                    || heading.title.clone(),
-                                    |n| format!("{n} {}", heading.title),
-                                );
+                                let title = OutlineTitle::new(heading, editor.section_number(row));
                                 div()
                                     .id(("heading", index))
                                     .debug_selector(move || format!("outline-heading-{index}"))
@@ -245,11 +313,9 @@ impl Editor {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .child(title.clone()),
+                                            .child(title.label(cx)),
                                     )
-                                    .tooltip(move |_, cx| {
-                                        cx.new(|_| HeadingTip(title.clone().into())).into()
-                                    })
+                                    .tooltip(move |_, cx| cx.new(|_| title.clone()).into())
                                     .on_click(cx.listener(move |editor, _, window, cx| {
                                         if let Some(path) = &collapsed_path {
                                             editor.panes.tree.set_expanded(path, true);
@@ -511,6 +577,7 @@ mod tests {
                         line,
                         level: 1,
                         title: format!("Section {line}"),
+                        ..Default::default()
                     })
                     .collect(),
             );
@@ -606,6 +673,7 @@ mod tests {
                         line,
                         level,
                         title: String::new(),
+                        ..Default::default()
                     })
                     .collect(),
             );
@@ -647,6 +715,7 @@ mod tests {
                 line: 0,
                 level: 1,
                 title: title.into(),
+                ..Default::default()
             }]);
             editor.top = 20;
             editor.top_offset = 5.;

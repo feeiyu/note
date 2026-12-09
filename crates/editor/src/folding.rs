@@ -461,6 +461,7 @@ mod tests {
             line,
             level,
             title: String::new(),
+            ..Default::default()
         });
         assert_eq!(section_body(&outline, 0, 10), 1..8);
         assert_eq!(section_body(&outline, 1, 10), 3..6);
@@ -488,6 +489,7 @@ mod tests {
                         line,
                         level: 1,
                         title: String::new(),
+                        ..Default::default()
                     })
                     .collect(),
             );
@@ -534,16 +536,19 @@ mod tests {
                     line: 0,
                     level: 1,
                     title: "A".into(),
+                    ..Default::default()
                 },
                 Heading {
                     line: 2,
                     level: 2,
                     title: "B".into(),
+                    ..Default::default()
                 },
                 Heading {
                     line: 4,
                     level: 1,
                     title: "C".into(),
+                    ..Default::default()
                 },
             ]);
             editor.outline_revision = Some(editor.buffer.snapshot().revision);
@@ -591,11 +596,13 @@ mod tests {
                     line: 0,
                     level: 1,
                     title: "A".into(),
+                    ..Default::default()
                 },
                 Heading {
                     line: 2,
                     level: 1,
                     title: "B".into(),
+                    ..Default::default()
                 },
             ]);
             editor.outline_revision = Some(editor.buffer.snapshot().revision);
@@ -716,6 +723,7 @@ mod tests {
                         line,
                         level: 1,
                         title: title.into(),
+                        ..Default::default()
                     })
                     .to_vec(),
             );
@@ -761,6 +769,7 @@ mod tests {
                             line,
                             level: 1,
                             title: title.into(),
+                            ..Default::default()
                         })
                         .to_vec(),
                 );
@@ -849,6 +858,7 @@ mod tests {
                         line,
                         level,
                         title: String::new(),
+                        ..Default::default()
                     })
                     .to_vec(),
             );

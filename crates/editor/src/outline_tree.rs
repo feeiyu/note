@@ -68,7 +68,8 @@ impl OutlineTree {
             let index = *next;
             *next += 1;
             let depth = path.len();
-            let count = ordinals.entry(heading.title.as_str()).or_insert(0);
+            let key = heading.outline_key();
+            let count = ordinals.entry(key).or_insert(0);
             let ordinal = *count;
             *count += 1;
             if headings.get(*next).is_none_or(|h| h.level <= heading.level) {
@@ -79,7 +80,7 @@ impl OutlineTree {
                 });
                 continue;
             }
-            path.push((Arc::from(heading.title.as_str()), ordinal));
+            path.push((Arc::from(key), ordinal));
             let expanded = expanded_by_default(path) != self.folds.0.contains(path);
             self.rows.push(Row {
                 index,

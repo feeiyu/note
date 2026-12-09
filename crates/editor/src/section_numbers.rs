@@ -126,6 +126,7 @@ mod tests {
                 line,
                 level,
                 title: String::new(),
+                ..Default::default()
             })
             .collect();
         let numbers = SectionNumbers::from_outline(&outline, 3);
@@ -170,7 +171,7 @@ mod tests {
             settings::init_at(dir.path().join("settings.json"), cx);
         });
         let source = concat!(
-            "# Root\n\nChapter\n-------\n\n> ### Quoted\n\n#### Deep\n\n```md\n## Fake\n```\n",
+            "# Root\n\n**章节**与 [`C#`](/guide)\n-------\n\n> ### Quoted\n\n#### Deep\n\n```md\n## Fake\n```\n",
             "\n##### Deeper\n###### Deepest\n",
         );
         let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
@@ -244,6 +245,7 @@ mod tests {
         draw(visual);
         editor.read_with(visual, |editor, _| {
             assert_eq!(editor.section_number(5), Some("1.1.1"));
+            assert_eq!(editor.outline[1].title, "章节与 C#");
             assert_eq!(editor.painted[0].projection.rich.text, "# Root");
             assert!(
                 editor

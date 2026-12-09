@@ -327,7 +327,7 @@ mod tests {
     fn toc_uses_real_headings_and_clicks_the_second_duplicate(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let source = concat!(
-            "[tOc]\r\n# 文档\r\n\r\n同名\r\n---\r\n\r\n### 同名\r\n",
+            "[tOc]\r\n# 文档\r\n\r\n**同名**\r\n---\r\n\r\n### [同名](/other)\r\n",
             "```md\r\n# 伪标题\r\n[TOC]\r\n```\r\n\r\n    [TOC]\r\n",
             "\r\n> [TOC]\r\n\r\n- [TOC]\r\n\r\n行内 [TOC]\r\n",
             "\r\n`[TOC]`\r\n\r\n\\[TOC]\r\n",

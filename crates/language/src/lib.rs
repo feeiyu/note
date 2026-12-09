@@ -99,11 +99,22 @@ pub struct RichLine {
     pub block: BlockContext,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Heading {
     pub line: usize,
     pub level: usize,
     pub title: String,
+    /// Inline styles in display bytes, relative to `title` (no section number).
+    pub title_spans: Vec<Span>,
+    /// Previous source-based title, only stored when different. Persisted
+    /// outline fold paths must not depend on how we render the label.
+    pub source_key: Option<String>,
+}
+
+impl Heading {
+    pub fn outline_key(&self) -> &str {
+        self.source_key.as_deref().unwrap_or(&self.title)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1261,6 +1272,14 @@ fn setext_underline(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>
 }
 
 pub fn collect_outline(tree: &Tree, snapshot: &Snapshot) -> Vec<Heading> {
+    collect_outline_with_definitions(tree, snapshot, &Definitions::from_rope(&snapshot.rope))
+}
+
+fn collect_outline_with_definitions(
+    tree: &Tree,
+    snapshot: &Snapshot,
+    definitions: &Definitions,
+) -> Vec<Heading> {
     let mut result = Vec::new();
     let mut cursor = tree.walk();
     loop {
@@ -1282,10 +1301,14 @@ pub fn collect_outline(tree: &Tree, snapshot: &Snapshot) -> Vec<Heading> {
             } else {
                 2
             };
+            let title = Projection::heading_label(source.trim(), definitions);
+            let key = source.trim().trim_matches('#').trim();
             result.push(Heading {
                 line,
                 level,
-                title: source.trim().trim_matches('#').trim().to_owned(),
+                source_key: (key != title.text).then(|| key.to_owned()),
+                title: title.text,
+                title_spans: title.spans,
             });
         }
         // Descend only through containers, never walk the contents of code blocks.
@@ -2352,6 +2375,44 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("One", 1), ("Two", 2)]
         );
+    }
+
+    #[test]
+    fn outline_projects_inline_markdown_without_changing_heading_anchors() {
+        let snapshot = Buffer::new(Rope::from_str(concat!(
+            "> ## **中文** · `C#` · [*指南*][ref] ###\r\n",
+            "\r\n",
+            "==说明== &amp; \\*字面\\*<br>C#\r\n---\r\n",
+            "\r\n# 1. 项目 C#\r\n#\r\n",
+            "\r\n[ref]: /manual\r\n",
+        )))
+        .snapshot();
+        let tree = parse(&mut markdown_parser(), &snapshot, None);
+        let outline = collect_outline(&tree, &snapshot);
+        assert_eq!(
+            outline
+                .iter()
+                .map(|h| (h.line, h.level, h.title.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (0, 2, "中文 · C# · 指南"),
+                (2, 2, "说明 & *字面* C#"),
+                (5, 1, "1. 项目 C#"),
+                (6, 1, "")
+            ]
+        );
+        let has_style = |heading: &Heading, text: &str, style| {
+            heading
+                .title_spans
+                .iter()
+                .any(|s| s.style == style && &heading.title[s.bytes.clone()] == text)
+        };
+        assert!(has_style(&outline[0], "中文", Style::Bold));
+        assert!(has_style(&outline[0], "C#", Style::Code));
+        assert!(has_style(&outline[0], "指南", Style::Link));
+        assert!(has_style(&outline[0], "指南", Style::Italic));
+        assert!(has_style(&outline[1], "说明", Style::Highlight));
+        assert_eq!(outline[0].outline_key(), "**中文** · `C#` · [*指南*][ref]");
     }
 
     #[test]

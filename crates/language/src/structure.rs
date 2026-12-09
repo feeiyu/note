@@ -180,7 +180,11 @@ impl EffectiveStructure {
         if cancelled() {
             return None;
         }
-        let outline = Arc::new(collect_outline(outline_tree, outline_source));
+        let outline = Arc::new(collect_outline_with_definitions(
+            outline_tree,
+            outline_source,
+            &definitions,
+        ));
         if cancelled() {
             return None;
         }

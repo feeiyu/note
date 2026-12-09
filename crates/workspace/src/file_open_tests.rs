@@ -121,7 +121,7 @@ fn outline_and_directory_tooltips_hide_before_the_next_rows_delay(cx: &mut TestA
     cx.update(theme::init);
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("headings.md");
-    std::fs::write(&path, "# Alpha\n# Beta\n").unwrap();
+    std::fs::write(&path, "# **Alpha**\n# [`Beta`](/guide)\n").unwrap();
     let (_, visual) =
         cx.add_window_view(|window, cx| Workspace::new(vec![root.path().into(), path], window, cx));
     visual.run_until_parked();
