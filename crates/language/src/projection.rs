@@ -450,7 +450,12 @@ impl Projection {
                             + 1,
                 )
             };
-            self.append(&format!("{text} "), range, source, Style::Text);
+            let style = if task.is_none() && marker.number.is_none() {
+                Style::ListMarker
+            } else {
+                Style::Text
+            };
+            self.append(&format!("{text} "), range, source, style);
         }
     }
 

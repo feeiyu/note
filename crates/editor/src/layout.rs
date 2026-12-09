@@ -1,5 +1,6 @@
 //! One layout is the source of truth for painting, soft-wrap navigation,
 //! selection rectangles, mouse hit testing and IME candidate geometry.
+mod bullets;
 mod inline_media;
 mod wrap;
 
@@ -43,6 +44,7 @@ pub(crate) struct TextLayout {
     inline_code_border: Hsla,
     inline: Option<InlineLayout>,
     rasters: Vec<inline_media::InlineRaster>,
+    bullets: Vec<bullets::Bullet>,
 }
 
 enum InlineLayout {
@@ -120,6 +122,7 @@ pub(crate) struct BlockCursorText {
     pub origin_adjustment: Pixels,
     baseline_offset: Pixels,
     decorations: Vec<DecorationRun>,
+    bullet: Option<bullets::Bullet>,
 }
 
 impl BlockCursorText {
@@ -130,6 +133,10 @@ impl BlockCursorText {
 
     pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(bullet) = self.bullet {
+                window.paint_quad(bullet.quad(bounds));
+                return;
+            }
             self.line
                 .paint(
                     bounds.origin + point(-self.cell_x, self.baseline_offset),
@@ -432,10 +439,19 @@ impl TextLayout {
             })
             .collect();
         let mut displayed = rich.text.clone();
+        let mut bullets = bullets::Bullet::reserve_cells(
+            rich,
+            &mut displayed,
+            px(f32::from(typography.buffer_font_size)),
+            base.color,
+        );
         let pending = pending
             .filter(|(byte, text)| !text.is_empty() && displayed.is_char_boundary(*byte))
             .map(|(byte, text)| {
                 displayed.insert_str(byte, text);
+                for bullet in bullets.iter_mut().filter(|b| b.byte >= byte) {
+                    bullet.byte += text.len();
+                }
                 let mut start = 0;
                 let index = runs
                     .iter()
@@ -547,6 +563,7 @@ impl TextLayout {
             inline_code_border: rgb(theme.border).into(),
             inline: pending,
             rasters: Vec::new(),
+            bullets,
             align,
         }
     }
@@ -890,6 +907,15 @@ impl TextLayout {
                 origin_adjustment: cell_x - shaped.x_for_index(local),
                 baseline_offset: px(0.),
                 decorations: self.recolored_runs(visual.start..visual.start + shaped.len, color),
+                bullet: self
+                    .bullets
+                    .iter()
+                    .find(|b| b.byte == byte)
+                    .copied()
+                    .map(|mut b| {
+                        b.color = color;
+                        b
+                    }),
             },
         )
     }
@@ -1112,6 +1138,9 @@ impl TextLayout {
             return;
         }
         self.paint_inline_media(origin, window);
+        for quad in self.bullet_quads(origin, Some((self.display_range(range.clone()), color))) {
+            window.paint_quad(quad);
+        }
         // Paint the normal text outside the highlighted rectangles, and the
         // same shaped glyphs with new decorations inside them. Clipping, rather
         // than shaping fragments, also preserves glyphs spanning the boundary.
@@ -1197,6 +1226,9 @@ impl TextLayout {
             return;
         }
         self.paint_inline_media(origin, window);
+        for quad in self.bullet_quads(origin, None) {
+            window.paint_quad(quad);
+        }
         let mut origin = origin;
         for line in &self.lines {
             let bounds = Some(Bounds::new(

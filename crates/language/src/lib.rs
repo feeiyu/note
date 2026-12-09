@@ -64,6 +64,7 @@ const MAX_INJECTION_BYTES: usize = 256 * 1024;
 pub enum Style {
     #[default]
     Text,
+    ListMarker,
     Heading,
     Bold,
     Italic,

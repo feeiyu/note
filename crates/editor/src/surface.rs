@@ -207,11 +207,14 @@ impl PaintedRow {
     }
 
     fn marker_text_origin(&self, marker: &TextLayout) -> Point<Pixels> {
-        self.marker_origin()
-            + point(
-                px(0.),
-                self.layout.first_baseline() - marker.first_baseline(),
-            )
+        // Shapes share the body's visual row center; numbers share its text
+        // baseline. A fallback font in the body can change either metric.
+        let offset = if marker.has_bullets() {
+            px(self.layout.line_height() - marker.line_height()) / 2.
+        } else {
+            self.layout.first_baseline() - marker.first_baseline()
+        };
+        self.marker_origin() + point(px(0.), offset)
     }
 
     pub(crate) fn quote_border_bounds(
@@ -426,6 +429,10 @@ fn list_marker_layout(
     TextLayout::with_typography(
         &RichLine {
             text: format!("{marker} "),
+            spans: vec![language::Span {
+                bytes: 0..marker.len(),
+                style: language::Style::ListMarker,
+            }],
             ..Default::default()
         },
         0,
@@ -1135,13 +1142,14 @@ impl Editor {
                             .fold(px(0.), Pixels::max)
                     });
             }
-            if let Some(chain) = hanging
-                .as_ref()
-                .map(|p| p.rich.text.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                marker_column += list_marker_layout(
-                    chain.strip_suffix(' ').unwrap_or(chain),
+            if let Some(chain) = hanging.as_ref().filter(|p| !p.rich.text.is_empty()) {
+                marker_column += TextLayout::with_typography(
+                    &chain.rich,
+                    0,
+                    false,
+                    false,
+                    px(f32::MAX),
+                    Alignment::Left,
                     window,
                     theme,
                     &row_typography,
@@ -3945,6 +3953,64 @@ mod tests {
                 assert_eq!(checkbox.bounds.left(), target.position.unwrap().x);
                 assert_eq!(checkbox.bounds.size.width, target.viewport.caret_size.width);
                 assert!(e.task_at(checkbox.bounds.center()).is_some());
+                window.remove_window();
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn chained_bullets_paint_comparable_shapes_on_one_centerline(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+        });
+        for font_size in [16, 24] {
+            cx.update(|cx| settings::update(cx, |s| s.typography.buffer_font_size = font_size));
+            // The literal symbols in the body must still be painted as text.
+            let (editor, visual) = cx.add_window_view(|_, cx| {
+                Editor::with_contents(None, "- - - item • ◦ ▪\n- 水果\n  - 苹果\n    - 红香蕉", cx)
+            });
+            visual.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let rows = editor.measure_surface(
+                        Bounds::new(point(px(0.), px(0.)), size(px(600.), px(400.))),
+                        window,
+                        cx,
+                    );
+                    let row = &rows[0];
+                    let label = row.marker.as_ref().unwrap();
+                    let marks: Vec<_> = label
+                        .bullet_quads(row.marker_text_origin(label), None)
+                        .chain(row.layout.bullet_quads(row.origin, None))
+                        .collect();
+                    let [disc, ring, square] = marks.as_slice() else {
+                        panic!("expected only the three list markers");
+                    };
+                    assert!(disc.corner_radii.top_left > px(0.));
+                    assert!(ring.corner_radii.top_left > px(0.) && ring.border_widths.top > px(0.));
+                    assert_eq!(square.corner_radii.top_left, px(0.));
+                    let em = px(f32::from(font_size));
+                    let side = disc.bounds.size.width;
+                    assert!((em * 0.34..=em * 0.46).contains(&side));
+                    let check_mark = |mark: &gpui::PaintQuad, row: &super::PaintedRow| {
+                        let text_center = row.origin.y + px(row.layout.line_height()) / 2.;
+                        assert!((mark.bounds.center().y - text_center).abs() < px(0.01));
+                        assert_eq!(mark.bounds.size, size(side, side));
+                    };
+                    for mark in &marks {
+                        check_mark(mark, row);
+                    }
+                    assert_eq!(rows.len(), 4);
+                    for row in &rows[1..] {
+                        let label = row.marker.as_ref().unwrap();
+                        let mark = label
+                            .bullet_quads(row.marker_text_origin(label), None)
+                            .next()
+                            .unwrap();
+                        check_mark(&mark, row);
+                    }
+                });
                 window.remove_window();
             });
         }
