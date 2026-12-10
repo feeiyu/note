@@ -221,6 +221,41 @@ fn relative_entry_path<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<&'a Path
         })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PathCopy {
+    Relative,
+    Absolute,
+}
+
+impl PathCopy {
+    pub(super) const ALL: [Self; 2] = [Self::Relative, Self::Absolute];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Relative => "files.copy_relative_path",
+            Self::Absolute => "files.copy_absolute_path",
+        }
+    }
+
+    pub(super) fn icon(self) -> ui::Icon {
+        match self {
+            Self::Relative => ui::Icon::RelativePath,
+            Self::Absolute => ui::Icon::AbsolutePath,
+        }
+    }
+
+    pub(super) fn resolve<'a>(self, path: &'a Path, roots: &[PathBuf]) -> Option<&'a Path> {
+        match self {
+            Self::Relative => relative_entry_path(path, roots),
+            Self::Absolute => Some(path),
+        }
+    }
+}
+
+pub(super) fn path_clipboard_item(path: &Path) -> ClipboardItem {
+    ClipboardItem::new_string(i18n::display_path(path))
+}
+
 fn rename_selection_end(name: &str, is_directory: bool) -> usize {
     if is_directory {
         name.chars().count()
@@ -539,9 +574,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(path) = &self.folders.selected
-            && let Some(relative) = relative_entry_path(path, &self.folders.roots)
+            && let Some(relative) = PathCopy::Relative.resolve(path, &self.folders.roots)
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(i18n::display_path(relative)));
+            cx.write_to_clipboard(path_clipboard_item(relative));
         }
     }
 
@@ -552,7 +587,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(path) = &self.folders.selected {
-            cx.write_to_clipboard(ClipboardItem::new_string(i18n::display_path(path)));
+            cx.write_to_clipboard(path_clipboard_item(path));
         }
     }
 
@@ -868,20 +903,13 @@ impl Workspace {
             ),
         ];
         let copy_group_start = items.len();
-        items.extend([
-            (
-                i18n::t!("files.copy_relative_path"),
-                ui::Icon::Clipboard,
-                "",
-                Box::new(CopyRelativePath) as Box<dyn Action>,
-            ),
-            (
-                i18n::t!("files.copy_absolute_path"),
-                ui::Icon::Clipboard,
-                "",
-                Box::new(CopyAbsolutePath),
-            ),
-        ]);
+        items.extend(PathCopy::ALL.map(|kind| {
+            let action: Box<dyn Action> = match kind {
+                PathCopy::Relative => Box::new(CopyRelativePath),
+                PathCopy::Absolute => Box::new(CopyAbsolutePath),
+            };
+            (i18n::t!(kind.label()), kind.icon(), "", action)
+        }));
         let edit_group_start = items.len();
         if self.folders.roots.contains(path) {
             items.push((

@@ -1,5 +1,6 @@
 //! Tab commands share one target selection and one unsaved-change confirmation.
 use super::*;
+use crate::project_actions::{PathCopy, path_clipboard_item};
 use gpui::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -63,11 +64,19 @@ pub(super) fn init(cx: &mut App) {
     );
 }
 
+#[derive(Clone, Copy)]
+enum TabCommand {
+    Close(CloseScope),
+    TogglePin,
+    Copy(PathCopy),
+}
+
 pub(super) struct TabMenu {
     target: usize,
     position: Point<Pixels>,
     focus: FocusHandle,
     selected: Option<usize>,
+    items: Vec<(TabCommand, &'static str)>,
 }
 
 impl Workspace {
@@ -112,11 +121,30 @@ impl Workspace {
         self.folders.menu = None;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let mut items: Vec<_> = CLOSE_ITEMS
+            .iter()
+            .map(|&(scope, label, _)| (TabCommand::Close(scope), label))
+            .chain([(TabCommand::TogglePin, "tabs.pin")])
+            .collect();
+        if let Some(path) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == target)
+            .and_then(|tab| tab.path(cx))
+        {
+            items.extend(
+                PathCopy::ALL
+                    .into_iter()
+                    .filter(|kind| kind.resolve(path, &self.folders.roots).is_some())
+                    .map(|kind| (TabCommand::Copy(kind), kind.label())),
+            );
+        }
         self.tab_menu = Some(TabMenu {
             target,
             position,
             focus,
             selected: None,
+            items,
         });
         cx.notify();
     }
@@ -162,11 +190,7 @@ impl Workspace {
 
     pub(super) fn tab_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.tab_menu.as_ref()?;
-        let items = CLOSE_ITEMS
-            .iter()
-            .map(|&(_, label, _)| (label, label))
-            .chain([(self.pin_label(menu.target), "tabs.pin")]);
-        let count = CLOSE_ITEMS.len() + 1;
+        let count = menu.items.len();
         let theme = theme::theme(cx);
         Some(
             deferred(
@@ -230,52 +254,64 @@ impl Workspace {
                                     cx.notify();
                                 },
                             ))
-                            .children(items.enumerate().map(|(index, (label, binding))| {
-                                div()
-                                    .when(
-                                        index == 2 || index == 4 || index == CLOSE_ITEMS.len(),
-                                        |group| {
-                                            group.child(
-                                                div()
-                                                    .h(px(1.))
-                                                    .my(ui::u(4.))
-                                                    .bg(rgb(theme.border_variant)),
-                                            )
-                                        },
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("tab-command", index))
-                                            .debug_selector(move || format!("tab-command-{index}"))
-                                            .h(ui::u(26.))
-                                            .px(ui::u(8.))
-                                            .rounded(ui::u(3.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .cursor_pointer()
-                                            .when(menu.selected == Some(index), |row| {
-                                                row.bg(rgb(theme.menu_selected))
-                                            })
-                                            .hover(move |style| style.bg(rgb(theme.menu_selected)))
-                                            .child(i18n::t!(label))
-                                            .child(
-                                                div()
-                                                    .text_color(rgb(theme.muted))
-                                                    .text_size(ui::u(12.))
-                                                    .child(
-                                                        settings::shortcuts::hint(binding, cx)
-                                                            .unwrap_or_default(),
-                                                    ),
-                                            )
-                                            .on_click(cx.listener(
-                                                move |workspace, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    workspace.run_tab_menu_item(index, window, cx);
-                                                },
-                                            )),
-                                    )
-                            })),
+                            .children(menu.items.iter().enumerate().map(
+                                |(index, &(command, binding))| {
+                                    let label = match command {
+                                        TabCommand::TogglePin => self.pin_label(menu.target),
+                                        _ => binding,
+                                    };
+                                    div()
+                                        .when(
+                                            [2, 4, CLOSE_ITEMS.len(), CLOSE_ITEMS.len() + 1]
+                                                .contains(&index),
+                                            |group| {
+                                                group.child(
+                                                    div()
+                                                        .h(px(1.))
+                                                        .my(ui::u(4.))
+                                                        .bg(rgb(theme.border_variant)),
+                                                )
+                                            },
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("tab-command", index))
+                                                .debug_selector(move || {
+                                                    format!("tab-command-{index}")
+                                                })
+                                                .h(ui::u(26.))
+                                                .px(ui::u(8.))
+                                                .rounded(ui::u(3.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .cursor_pointer()
+                                                .when(menu.selected == Some(index), |row| {
+                                                    row.bg(rgb(theme.menu_selected))
+                                                })
+                                                .hover(move |style| {
+                                                    style.bg(rgb(theme.menu_selected))
+                                                })
+                                                .child(i18n::t!(label))
+                                                .child(
+                                                    div()
+                                                        .text_color(rgb(theme.muted))
+                                                        .text_size(ui::u(12.))
+                                                        .child(
+                                                            settings::shortcuts::hint(binding, cx)
+                                                                .unwrap_or_default(),
+                                                        ),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |workspace, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        workspace
+                                                            .run_tab_menu_item(index, window, cx);
+                                                    },
+                                                )),
+                                        )
+                                },
+                            )),
                     ),
             )
             .into_any_element(),
@@ -283,10 +319,25 @@ impl Workspace {
     }
 
     fn run_tab_menu_item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(&(scope, _, _)) = CLOSE_ITEMS.get(index) {
-            self.close_tabs_action(&CloseTabs { scope }, window, cx);
-        } else {
-            self.toggle_pin_action(&TogglePinTab, window, cx);
+        let Some(menu) = self.tab_menu.as_ref() else {
+            return;
+        };
+        match menu.items[index].0 {
+            TabCommand::Close(scope) => self.close_tabs_action(&CloseTabs { scope }, window, cx),
+            TabCommand::TogglePin => self.toggle_pin_action(&TogglePinTab, window, cx),
+            TabCommand::Copy(kind) => {
+                if let Some(tab) = self.tabs.iter().find(|tab| tab.id == menu.target)
+                    && let Some(path) = tab
+                        .path(cx)
+                        .and_then(|path| kind.resolve(path, &self.folders.roots))
+                {
+                    let item = path_clipboard_item(path);
+                    cx.write_to_clipboard(item);
+                }
+                self.tab_menu = None;
+                self.focus_workspace(window, cx);
+                cx.notify();
+            }
         }
     }
 }
@@ -367,6 +418,50 @@ mod tests {
             );
             assert!(workspace.tab_menu.is_none());
         });
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn path_commands_copy_from_the_clicked_tab(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let root = dir.join("project");
+        let relative = std::path::Path::new("nested").join("note.md");
+        let file = root.join(&relative);
+        let outside = dir.join("other.md");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        std::fs::write(&outside, "").unwrap();
+        let (workspace, visual) = cx.add_window_view(|window, cx| {
+            Workspace::new(vec![root, file.clone(), outside.clone()], window, cx)
+        });
+        workspace.update_in(visual, |w, _, cx| w.toggle_pin(0, cx));
+        visual.run_until_parked();
+        for (tab, expected, use_keyboard) in [
+            ("file-tab-0", relative, false),
+            ("file-tab-0", file, true),
+            ("file-tab-1", outside, true),
+        ] {
+            let position = visual.debug_bounds(tab).unwrap().center();
+            visual.simulate_mouse_down(position, MouseButton::Right, Default::default());
+            visual.simulate_mouse_up(position, MouseButton::Right, Default::default());
+            if use_keyboard {
+                visual.simulate_keystrokes("up enter");
+            } else {
+                let row = visual.debug_bounds("tab-command-7").unwrap().center();
+                visual.simulate_click(row, Default::default());
+            }
+            workspace.read_with(visual, |workspace, cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().unwrap(),
+                    i18n::display_path(expected)
+                );
+                assert_eq!(workspace.active, 1);
+                assert!(workspace.is_tab_pinned(0));
+                assert!(workspace.tab_menu.is_none());
+            });
+        }
         visual.update(|window, _| window.remove_window());
     }
 

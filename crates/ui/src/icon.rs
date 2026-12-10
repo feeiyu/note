@@ -47,6 +47,8 @@ icons! {
     Calendar => "calendar",
     Tag => "tag",
     Copy => "copy",
+    RelativePath => "relative_path",
+    AbsolutePath => "absolute_path",
     Maximize => "maximize",
     Plus => "plus",
     Dash => "dash",
