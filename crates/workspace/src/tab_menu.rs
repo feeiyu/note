@@ -18,7 +18,7 @@ pub(super) struct CloseTabs {
     pub(super) scope: CloseScope,
 }
 
-pub(super) const ITEMS: [(CloseScope, &str, &[&str]); 6] = [
+pub(super) const CLOSE_ITEMS: [(CloseScope, &str, &[&str]); 6] = [
     (CloseScope::Current, "tabs.close", &[]),
     (CloseScope::Others, "tabs.others", &["ctrl-alt-t"]),
     (CloseScope::Left, "tabs.left", &["ctrl-k e"]),
@@ -27,10 +27,12 @@ pub(super) const ITEMS: [(CloseScope, &str, &[&str]); 6] = [
     (CloseScope::All, "tabs.all", &["ctrl-w a"]),
 ];
 
+actions!(workspace, [TogglePinTab]);
+
 pub(super) fn init(cx: &mut App) {
     settings::shortcuts::register(
         cx,
-        ITEMS
+        CLOSE_ITEMS
             .iter()
             .filter(|(_, _, keys)| !keys.is_empty())
             .map(|(scope, label, keys)| {
@@ -47,7 +49,17 @@ pub(super) fn init(cx: &mut App) {
                     Some(context),
                     keys,
                 )
-            }),
+            })
+            .chain([settings::shortcuts::Shortcut::new(
+                "tabs.pin",
+                TogglePinTab,
+                Some("Workspace"),
+                if cfg!(target_os = "macos") {
+                    &["cmd-k shift-enter"]
+                } else {
+                    &["ctrl-k shift-enter"]
+                },
+            )]),
     );
 }
 
@@ -59,6 +71,34 @@ pub(super) struct TabMenu {
 }
 
 impl Workspace {
+    pub(super) fn toggle_pin(&mut self, id: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let was_pinned = from < self.pinned_count;
+        let to = self.pinned_count - usize::from(was_pinned);
+        self.reposition_tab(from, to, !was_pinned, cx);
+    }
+
+    pub(super) fn pin_label(&self, target: usize) -> &'static str {
+        if self.is_tab_pinned(target) {
+            "tabs.unpin"
+        } else {
+            "tabs.pin"
+        }
+    }
+
+    pub(super) fn toggle_pin_action(
+        &mut self,
+        _: &TogglePinTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.tab_menu.take().map_or(self.active, |menu| menu.target);
+        self.toggle_pin(target, cx);
+        self.focus_workspace(window, cx);
+    }
+
     pub(super) fn open_tab_menu(
         &mut self,
         target: usize,
@@ -88,6 +128,7 @@ impl Workspace {
         self.tabs
             .iter()
             .enumerate()
+            .filter(|(i, _)| scope == CloseScope::Current || *i >= self.pinned_count)
             .filter(|(i, tab)| match scope {
                 CloseScope::Current => *i == index,
                 CloseScope::Others => *i != index,
@@ -121,6 +162,11 @@ impl Workspace {
 
     pub(super) fn tab_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.tab_menu.as_ref()?;
+        let items = CLOSE_ITEMS
+            .iter()
+            .map(|&(_, label, _)| (label, label))
+            .chain([(self.pin_label(menu.target), "tabs.pin")]);
+        let count = CLOSE_ITEMS.len() + 1;
         let theme = theme::theme(cx);
         Some(
             deferred(
@@ -150,7 +196,7 @@ impl Workspace {
                                 cx.notify();
                             }))
                             .on_key_down(cx.listener(
-                                |workspace, event: &KeyDownEvent, window, cx| {
+                                move |workspace, event: &KeyDownEvent, window, cx| {
                                     let Some(menu) = workspace.tab_menu.as_mut() else {
                                         return;
                                     };
@@ -160,16 +206,15 @@ impl Workspace {
                                             workspace.focus_workspace(window, cx);
                                         }
                                         "up" => {
-                                            menu.selected = Some(
-                                                menu.selected.map_or(ITEMS.len() - 1, |index| {
-                                                    (index + ITEMS.len() - 1) % ITEMS.len()
-                                                }),
-                                            );
+                                            menu.selected =
+                                                Some(menu.selected.map_or(count - 1, |index| {
+                                                    (index + count - 1) % count
+                                                }));
                                         }
                                         "down" => {
                                             menu.selected = Some(
                                                 menu.selected
-                                                    .map_or(0, |index| (index + 1) % ITEMS.len()),
+                                                    .map_or(0, |index| (index + 1) % count),
                                             );
                                         }
                                         "enter" => {
@@ -177,12 +222,7 @@ impl Workspace {
                                                 cx.stop_propagation();
                                                 return;
                                             };
-                                            let scope = ITEMS[selected].0;
-                                            workspace.close_tabs_action(
-                                                &CloseTabs { scope },
-                                                window,
-                                                cx,
-                                            );
+                                            workspace.run_tab_menu_item(selected, window, cx);
                                         }
                                         _ => return,
                                     }
@@ -190,63 +230,64 @@ impl Workspace {
                                     cx.notify();
                                 },
                             ))
-                            .children(ITEMS.iter().enumerate().map(
-                                |(index, &(scope, label, _))| {
-                                    div()
-                                        .when(index == 2 || index == 4, |group| {
+                            .children(items.enumerate().map(|(index, (label, binding))| {
+                                div()
+                                    .when(
+                                        index == 2 || index == 4 || index == CLOSE_ITEMS.len(),
+                                        |group| {
                                             group.child(
                                                 div()
                                                     .h(px(1.))
                                                     .my(ui::u(4.))
                                                     .bg(rgb(theme.border_variant)),
                                             )
-                                        })
-                                        .child(
-                                            div()
-                                                .id(("tab-command", index))
-                                                .debug_selector(move || {
-                                                    format!("tab-command-{index}")
-                                                })
-                                                .h(ui::u(26.))
-                                                .px(ui::u(8.))
-                                                .rounded(ui::u(3.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .cursor_pointer()
-                                                .when(menu.selected == Some(index), |row| {
-                                                    row.bg(rgb(theme.menu_selected))
-                                                })
-                                                .hover(move |style| {
-                                                    style.bg(rgb(theme.menu_selected))
-                                                })
-                                                .child(i18n::t!(label))
-                                                .child(
-                                                    div()
-                                                        .text_color(rgb(theme.muted))
-                                                        .text_size(ui::u(12.))
-                                                        .child(
-                                                            settings::shortcuts::hint(label, cx)
-                                                                .unwrap_or_default(),
-                                                        ),
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |workspace, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        workspace.close_tabs_action(
-                                                            &CloseTabs { scope },
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                )),
-                                        )
-                                },
-                            )),
+                                        },
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("tab-command", index))
+                                            .debug_selector(move || format!("tab-command-{index}"))
+                                            .h(ui::u(26.))
+                                            .px(ui::u(8.))
+                                            .rounded(ui::u(3.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .when(menu.selected == Some(index), |row| {
+                                                row.bg(rgb(theme.menu_selected))
+                                            })
+                                            .hover(move |style| style.bg(rgb(theme.menu_selected)))
+                                            .child(i18n::t!(label))
+                                            .child(
+                                                div()
+                                                    .text_color(rgb(theme.muted))
+                                                    .text_size(ui::u(12.))
+                                                    .child(
+                                                        settings::shortcuts::hint(binding, cx)
+                                                            .unwrap_or_default(),
+                                                    ),
+                                            )
+                                            .on_click(cx.listener(
+                                                move |workspace, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    workspace.run_tab_menu_item(index, window, cx);
+                                                },
+                                            )),
+                                    )
+                            })),
                     ),
             )
             .into_any_element(),
         )
+    }
+
+    fn run_tab_menu_item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&(scope, _, _)) = CLOSE_ITEMS.get(index) {
+            self.close_tabs_action(&CloseTabs { scope }, window, cx);
+        } else {
+            self.toggle_pin_action(&TogglePinTab, window, cx);
+        }
     }
 }
 
@@ -266,7 +307,7 @@ mod tests {
             ("", None),
             ("enter", None),
             ("down", Some(0)),
-            ("up", Some(5)),
+            ("up", Some(6)),
             ("down", Some(0)),
         ] {
             visual.simulate_keystrokes(keys);
@@ -281,7 +322,7 @@ mod tests {
         });
         visual.simulate_keystrokes("up");
         workspace.read_with(visual, |workspace, _| {
-            assert_eq!(workspace.tab_menu.as_ref().unwrap().selected, Some(5));
+            assert_eq!(workspace.tab_menu.as_ref().unwrap().selected, Some(6));
         });
         visual.update(|window, _| window.remove_window());
     }
@@ -325,6 +366,69 @@ mod tests {
                 vec![0, 2]
             );
             assert!(workspace.tab_menu.is_none());
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn pinned_tabs_keep_their_editor_and_survive_close_shortcuts(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        visual.simulate_keystrokes("ctrl-n ctrl-n ctrl-n");
+        let pin_keys = if cfg!(target_os = "macos") {
+            "cmd-k shift-enter"
+        } else {
+            "ctrl-k shift-enter"
+        };
+        visual.simulate_keystrokes(pin_keys);
+        visual.simulate_input("keep this draft");
+        workspace.update_in(visual, |w, window, cx| {
+            w.open_tab_menu(1, point(px(20.), px(60.)), window, cx);
+        });
+        // Pin an inactive tab using the keyboard in its context menu.
+        visual.simulate_keystrokes("up enter");
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.active, 3);
+            assert_eq!(w.pinned_count, 2);
+            assert_eq!(
+                w.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+                [3, 1, 0, 2]
+            );
+            for (scope, expected) in [
+                (CloseScope::All, vec![0, 2]),
+                (CloseScope::Others, vec![2]),
+                (CloseScope::Left, vec![]),
+                (CloseScope::Right, vec![2]),
+                (CloseScope::Clean, vec![0, 2]),
+            ] {
+                assert_eq!(w.tab_targets(0, scope, cx), expected);
+            }
+        });
+        visual.simulate_keystrokes("ctrl-w");
+        workspace.read_with(visual, |w, _| assert_eq!(w.active, 0));
+        let pin = visual.debug_bounds("unpin-tab-1").unwrap().center();
+        visual.simulate_click(pin, Default::default());
+        workspace.read_with(visual, |w, _| {
+            assert_eq!(w.active, 0);
+            assert_eq!(w.pinned_count, 1);
+            assert_eq!(w.tabs[1].id, 1);
+        });
+        visual.simulate_keystrokes("ctrl-k u ctrl-w");
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.tabs.len(), 1);
+            assert!(w.tabs[0].editor.read(cx).is_dirty());
+            assert_eq!(w.active, 3);
+        });
+        // Explicit Close in the tab menu still offers the normal unsaved-change prompt.
+        workspace.update_in(visual, |w, window, cx| {
+            w.open_tab_menu(3, point(px(20.), px(60.)), window, cx);
+        });
+        visual.simulate_keystrokes("down enter");
+        visual.simulate_prompt_answer(i18n::t!("files.discard"));
+        visual.run_until_parked();
+        workspace.read_with(visual, |w, _| {
+            assert!(w.tabs.is_empty());
+            assert_eq!(w.pinned_count, 0);
         });
         visual.update(|window, _| window.remove_window());
     }

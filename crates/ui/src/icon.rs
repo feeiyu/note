@@ -41,6 +41,7 @@ icons! {
     ChevronLeft => "chevron_left",
     ChevronRight => "chevron_right",
     Close => "close",
+    Pin => "pin",
     Code => "code",
     PreviewCode => "preview_code",
     Calendar => "calendar",

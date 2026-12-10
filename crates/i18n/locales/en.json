@@ -639,6 +639,8 @@
   "command_palette.placeholder": "Execute a command…",
   "command_palette.no_matches": "No matching commands",
   "tabs.close": "Close",
+  "tabs.pin": "Pin Tab",
+  "tabs.unpin": "Unpin Tab",
   "tabs.others": "Close others",
   "tabs.left": "Close Left",
   "tabs.right": "Close Right",

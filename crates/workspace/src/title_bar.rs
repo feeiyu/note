@@ -35,6 +35,7 @@ struct DraggedTab {
     name: String,
     file_icon: ui::Icon,
     dirty: bool,
+    pinned: bool,
     size: Size<Pixels>,
 }
 
@@ -61,7 +62,7 @@ impl Render for DraggedTab {
                     .truncate()
                     .child(self.name.clone()),
             )
-            .child(tab_close_slot(self.dirty, None, theme))
+            .child(tab_action_slot(self.pinned, self.dirty, None, theme))
     }
 }
 
@@ -72,7 +73,13 @@ impl Workspace {
 
     // Move the existing tab, not its editor state. IDs and the active document
     // remain stable; session snapshots already serialize tabs in vector order.
-    fn move_tab(&mut self, drag: &DraggedTab, insertion: usize, cx: &mut Context<Self>) {
+    fn move_tab(
+        &mut self,
+        drag: &DraggedTab,
+        insertion: usize,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) {
         if drag.workspace != cx.entity_id() {
             return;
         }
@@ -81,12 +88,20 @@ impl Workspace {
         };
         let insertion = insertion.min(self.tabs.len());
         let to = insertion - usize::from(from < insertion);
-        if from != to {
-            let tab = self.tabs.remove(from);
-            self.tabs.insert(to, tab);
-            self.tab_scroll.scroll_to_item(to);
-            cx.notify();
+        self.reposition_tab(from, to, pinned, cx);
+    }
+
+    fn tab_scroll_position(&self, index: usize) -> (&ScrollHandle, usize) {
+        if index < self.pinned_count {
+            (&self.pinned_scroll, index)
+        } else {
+            (&self.tab_scroll, index - self.pinned_count)
         }
+    }
+
+    pub(super) fn scroll_to_tab(&self, index: usize) {
+        let (scroll, local_index) = self.tab_scroll_position(index);
+        scroll.scroll_to_item(local_index);
     }
 
     fn window_title(&self, cx: &App) -> String {
@@ -229,170 +244,205 @@ impl Workspace {
             .children(self.window_controls(window, cx))
     }
 
+    fn file_tab(
+        &self,
+        index: usize,
+        active_index: Option<usize>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = theme::theme(cx);
+        // Tint each hovered surface separately so the close target stands out
+        // from the tab, even in themes where `hover` and `tab_bar` match.
+        let inactive_hover_tint = rgb(theme.text).opacity(0.08);
+        let tab = &self.tabs[index];
+        let id = tab.id;
+        let pinned = index < self.pinned_count;
+        let group: SharedString = format!("file-tab-{id}").into();
+        let editor = tab.editor.read(cx);
+        let active = active_index == Some(index);
+        let dirty = editor.is_dirty();
+        let reveal_close_on_hover = match (active, dirty) {
+            (true, false) => None,
+            (false, true) => Some(TAB_CLOSE_HOVER_GROUP.into()),
+            _ => Some(group.clone()),
+        };
+        let close_hover = if active {
+            rgb(theme.hover)
+        } else {
+            inactive_hover_tint
+        };
+        let path = editor.path().or(tab.requested_path.as_deref());
+        let name = path
+            .and_then(|p| p.file_name())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| editor.display_name());
+        let file_icon = file_icons::for_document(editor, path);
+        let workspace_id = cx.entity_id();
+        let drag = DraggedTab {
+            workspace: workspace_id,
+            id,
+            name: name.clone(),
+            file_icon,
+            dirty,
+            pinned,
+            size: Size::default(),
+        };
+        let owner = cx.entity().downgrade();
+        let (scroll, local_index) = self.tab_scroll_position(index);
+        let scroll = scroll.clone();
+        div()
+            .id(("file-tab", id))
+            .group(group)
+            .debug_selector(move || format!("file-tab-{id}"))
+            .relative()
+            .max_w(ui::u(TAB_MAX_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .px_2()
+            .gap_2()
+            .rounded_t(ui::u(8.))
+            .text_color(rgb(if active { theme.text } else { theme.muted }))
+            .when(active, |tab| tab.bg(rgb(theme.background)))
+            .when(!active, |tab| {
+                tab.hover(|style| style.bg(inactive_hover_tint))
+            })
+            .when(
+                active_index.is_some_and(|active| active + 1 == index),
+                |tab| tab.child(active_tab_foot(true, theme.background)),
+            )
+            .when(active_index == Some(index + 1), |tab| {
+                tab.child(active_tab_foot(false, theme.background))
+            })
+            .cursor_pointer()
+            .on_drag(drag, move |drag, _, window, cx| {
+                let mut preview = drag.clone();
+                preview.size = scroll.bounds_for_item(local_index).unwrap().size;
+                let _ = owner.update(cx, |workspace, cx| {
+                    workspace.activate(drag.id, window, cx);
+                });
+                cx.new(|_| preview)
+            })
+            .can_drop(move |value, _, _| {
+                value
+                    .downcast_ref::<DraggedTab>()
+                    .is_some_and(|drag| drag.workspace == workspace_id && drag.id != id)
+            })
+            .child(tab_insertion_line(workspace_id, Some(id), theme))
+            .on_drop(
+                cx.listener(move |workspace, drag: &DraggedTab, window, cx| {
+                    let (scroll, local_index) = workspace.tab_scroll_position(index);
+                    let after = tab_drop_after(scroll, local_index, window.mouse_position().x);
+                    workspace.move_tab(drag, index + usize::from(after), pinned, cx);
+                }),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workspace.open_tab_menu(id, event.position, window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .size(ui::u(16.))
+                    .debug_selector(move || format!("tab-icon-{id}-{}", file_icon.path()))
+                    .child(file_icon.element(rgb(theme.muted).into())),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("tab-label-{id}"))
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui::u(12.))
+                    .child(name),
+            )
+            .child(
+                tab_action_slot(pinned, dirty, reveal_close_on_hover, theme)
+                    .id((if pinned { "unpin-tab" } else { "close-tab" }, id))
+                    .group(TAB_CLOSE_HOVER_GROUP)
+                    .debug_selector(move || {
+                        if pinned {
+                            format!("unpin-tab-{id}")
+                        } else {
+                            format!("close-tab-{id}")
+                        }
+                    })
+                    .when(pinned, |button| {
+                        button.tooltip(|_, cx| ui::text_tooltip(i18n::t!("tabs.unpin"), cx))
+                    })
+                    .rounded_md()
+                    .hover(|style| style.bg(close_hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |workspace, _, window, cx| {
+                        cx.stop_propagation();
+                        if pinned {
+                            workspace.toggle_pin(id, cx);
+                        } else {
+                            workspace.close_tab(id, window, cx);
+                        }
+                    })),
+            )
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                cx.stop_propagation();
+                workspace.activate(id, window, cx)
+            }))
+    }
+
     /// Tabs belong to the document column, not the draggable title bar.
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let active_index = self.tabs.iter().position(|tab| tab.id == self.active);
-        let after_active = active_index.map(|index| index + 1);
-        // Tint each hovered surface separately so the close target stands out
-        // from the tab, even in themes where `hover` and `tab_bar` match.
-        let inactive_hover_tint = rgb(theme.text).opacity(0.08);
+        let all_pinned = self.pinned_count == self.tabs.len();
         div()
+            .id("file-tabs")
+            .debug_selector(|| "file-tabs".into())
             .h(ui::u(ui::PANEL_HEADER_HEIGHT))
             .flex_none()
             .flex()
             .min_w_0()
+            .bg(rgb(theme.tab_bar))
+            .when(ui::card_layout(cx), |bar| bar.rounded_t(ui::u(7.)))
+            .on_click(cx.listener(|workspace, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    workspace.add_tab(None, window, cx);
+                }
+            }))
+            .when(self.pinned_count > 0, |bar| {
+                bar.child(
+                    div()
+                        .id("pinned-tabs")
+                        .h_full()
+                        .min_w_0()
+                        // Keep ordinary tabs reachable even when many tabs are pinned.
+                        .max_w(relative(if all_pinned { 1. } else { 0.5 }))
+                        .flex()
+                        .gap(ui::u(TAB_GAP))
+                        .overflow_x_scroll()
+                        .track_scroll(&self.pinned_scroll)
+                        .children(
+                            (0..self.pinned_count).map(|i| self.file_tab(i, active_index, cx)),
+                        ),
+                )
+            })
             .child(
                 div()
-                    .id("file-tabs")
-                    .debug_selector(|| "file-tabs".into())
+                    .id("unpinned-tabs")
+                    .h_full()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
                     .flex()
-                    .items_center()
-                    .bg(rgb(theme.tab_bar))
-                    // GPUI's overflow clip is rectangular; round the painted
-                    // child surface too so it cannot cover the outer card corners.
-                    .when(ui::card_layout(cx), |bar| bar.rounded_t(ui::u(7.)))
                     .gap(ui::u(TAB_GAP))
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
-                    .on_click(cx.listener(|workspace, event: &ClickEvent, window, cx| {
-                        if event.click_count() == 2 {
-                            workspace.add_tab(None, window, cx);
-                        }
-                    }))
-                    .children(self.tabs.iter().enumerate().map(|(index, tab)| {
-                        let id = tab.id;
-                        let group: SharedString = format!("file-tab-{id}").into();
-                        let editor = tab.editor.read(cx);
-                        let active = active_index == Some(index);
-                        let dirty = editor.is_dirty();
-                        let reveal_close_on_hover = match (active, dirty) {
-                            (true, false) => None,
-                            (false, true) => Some(TAB_CLOSE_HOVER_GROUP.into()),
-                            _ => Some(group.clone()),
-                        };
-                        let close_hover = if active {
-                            rgb(theme.hover)
-                        } else {
-                            inactive_hover_tint
-                        };
-                        let path = editor.path().or(tab.requested_path.as_deref());
-                        let name = path
-                            .and_then(|p| p.file_name())
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| editor.display_name());
-                        let file_icon = file_icons::for_document(editor, path);
-                        let workspace_id = cx.entity_id();
-                        let drag = DraggedTab {
-                            workspace: workspace_id,
-                            id,
-                            name: name.clone(),
-                            file_icon,
-                            dirty,
-                            size: Size::default(),
-                        };
-                        let owner = cx.entity().downgrade();
-                        let scroll = self.tab_scroll.clone();
-                        div()
-                            .id(("file-tab", id))
-                            .group(group)
-                            .debug_selector(move || format!("file-tab-{id}"))
-                            .relative()
-                            .max_w(ui::u(TAB_MAX_WIDTH))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .px_2()
-                            .gap_2()
-                            .rounded_t(ui::u(8.))
-                            .text_color(rgb(if active { theme.text } else { theme.muted }))
-                            .when(active, |tab| tab.bg(rgb(theme.background)))
-                            .when(!active, |tab| {
-                                tab.hover(|style| style.bg(inactive_hover_tint))
-                            })
-                            .when(after_active == Some(index), |tab| {
-                                tab.child(active_tab_foot(true, theme.background))
-                            })
-                            .when(active_index == Some(index + 1), |tab| {
-                                tab.child(active_tab_foot(false, theme.background))
-                            })
-                            .cursor_pointer()
-                            .on_drag(drag, move |drag, _, window, cx| {
-                                let mut preview = drag.clone();
-                                preview.size = scroll.bounds_for_item(index).unwrap().size;
-                                let _ = owner.update(cx, |workspace, cx| {
-                                    workspace.activate(drag.id, window, cx);
-                                });
-                                cx.new(|_| preview)
-                            })
-                            .can_drop(move |value, _, _| {
-                                value.downcast_ref::<DraggedTab>().is_some_and(|drag| {
-                                    drag.workspace == workspace_id && drag.id != id
-                                })
-                            })
-                            .child(tab_insertion_line(workspace_id, Some(id), theme))
-                            .on_drop(cx.listener(
-                                move |workspace, drag: &DraggedTab, window, cx| {
-                                    let after = tab_drop_after(
-                                        &workspace.tab_scroll,
-                                        index,
-                                        window.mouse_position().x,
-                                    );
-                                    workspace.move_tab(drag, index + usize::from(after), cx);
-                                },
-                            ))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(
-                                    move |workspace, event: &MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        workspace.open_tab_menu(id, event.position, window, cx);
-                                    },
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(ui::u(16.))
-                                    .debug_selector(move || {
-                                        format!("tab-icon-{id}-{}", file_icon.path())
-                                    })
-                                    .child(file_icon.element(rgb(theme.muted).into())),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("tab-label-{id}"))
-                                    .flex_shrink_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(ui::u(12.))
-                                    .child(name),
-                            )
-                            .child(
-                                tab_close_slot(dirty, reveal_close_on_hover, theme)
-                                    .id(("close-tab", id))
-                                    .group(TAB_CLOSE_HOVER_GROUP)
-                                    .debug_selector(move || format!("close-tab-{id}"))
-                                    .rounded_md()
-                                    .hover(|style| style.bg(close_hover))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |workspace, _, window, cx| {
-                                        cx.stop_propagation();
-                                        workspace.close_tab(id, window, cx);
-                                    })),
-                            )
-                            .on_click(cx.listener(move |workspace, _, window, cx| {
-                                cx.stop_propagation();
-                                workspace.activate(id, window, cx)
-                            }))
-                    }))
+                    .children(
+                        (self.pinned_count..self.tabs.len())
+                            .map(|i| self.file_tab(i, active_index, cx)),
+                    )
                     // Keep blank space reachable even when the tabs overflow.
                     .child(
                         div()
@@ -404,9 +454,10 @@ impl Workspace {
                             .h_full()
                             .flex_1()
                             .flex_shrink_0()
-                            .when(after_active == Some(self.tabs.len()), |blank| {
-                                blank.child(active_tab_foot(true, theme.background))
-                            })
+                            .when(
+                                active_index.is_some_and(|i| i + 1 == self.tabs.len()),
+                                |blank| blank.child(active_tab_foot(true, theme.background)),
+                            )
                             .can_drop({
                                 let workspace_id = cx.entity_id();
                                 move |value, _, _| {
@@ -417,7 +468,7 @@ impl Workspace {
                             })
                             .child(tab_insertion_line(cx.entity_id(), None, theme))
                             .on_drop(cx.listener(|workspace, drag: &DraggedTab, _, cx| {
-                                workspace.move_tab(drag, workspace.tabs.len(), cx);
+                                workspace.move_tab(drag, workspace.tabs.len(), false, cx);
                             })),
                     ),
             )
@@ -482,46 +533,62 @@ impl Workspace {
     }
 }
 
-fn tab_close_slot(
+fn tab_action_slot(
+    pinned: bool,
     dirty: bool,
     reveal_close_on_hover: Option<SharedString>,
     theme: theme::Theme,
 ) -> Div {
-    // Both symbols share one hit target. Only their visibility changes on hover.
-    div()
+    let slot = div()
         .size(ui::u(24.))
         .flex_none()
         .relative()
         .flex()
         .items_center()
-        .justify_center()
-        .when(dirty, |slot| {
-            slot.child(
-                div()
-                    .size(ui::u(6.))
-                    .rounded_full()
-                    .bg(rgb(theme.text))
-                    .when_some(reveal_close_on_hover.clone(), |dot, group| {
-                        dot.group_hover(group, |style| style.opacity(0.))
-                    }),
-            )
-        })
-        .when(!dirty || reveal_close_on_hover.is_some(), |slot| {
-            slot.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when_some(reveal_close_on_hover, |close, group| {
-                        close
-                            .opacity(0.)
-                            .group_hover(group, |style| style.opacity(1.))
-                    })
-                    .child(icon(WindowIcon::Close, theme.muted)),
-            )
-        })
+        .justify_center();
+    if pinned {
+        return slot
+            .child(ui::Icon::Pin.element(rgb(theme.muted).into()))
+            .when(dirty, |slot| {
+                slot.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .size(ui::u(5.))
+                        .rounded_full()
+                        .bg(rgb(theme.text)),
+                )
+            });
+    }
+    // Both symbols share one hit target. Only their visibility changes on hover.
+    slot.when(dirty, |slot| {
+        slot.child(
+            div()
+                .size(ui::u(6.))
+                .rounded_full()
+                .bg(rgb(theme.text))
+                .when_some(reveal_close_on_hover.clone(), |dot, group| {
+                    dot.group_hover(group, |style| style.opacity(0.))
+                }),
+        )
+    })
+    .when(!dirty || reveal_close_on_hover.is_some(), |slot| {
+        slot.child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(reveal_close_on_hover, |close, group| {
+                    close
+                        .opacity(0.)
+                        .group_hover(group, |style| style.opacity(1.))
+                })
+                .child(icon(WindowIcon::Close, theme.muted)),
+        )
+    })
 }
 
 fn tab_drop_after(scroll: &ScrollHandle, index: usize, x: Pixels) -> bool {
@@ -644,6 +711,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pinned_tab_stays_visible_while_normal_tabs_scroll(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(super::Workspace::with_empty_document);
+        visual.simulate_resize(size(px(800.), px(600.)));
+        workspace.update_in(visual, |w, window, cx| {
+            w.toggle_pin(0, cx);
+            for _ in 0..18 {
+                w.add_tab(None, window, cx);
+            }
+            w.activate(1, window, cx);
+        });
+        visual.run_until_parked();
+        let pinned = visual.debug_bounds("file-tab-0").unwrap();
+        workspace.update_in(visual, |w, window, cx| w.activate(18, window, cx));
+        visual.run_until_parked();
+        workspace.read_with(visual, |w, _| assert!(w.tab_scroll.offset().x < px(0.)));
+        assert_eq!(visual.debug_bounds("file-tab-0"), Some(pinned));
+        assert!(
+            visual
+                .debug_bounds("file-tabs")
+                .unwrap()
+                .contains(&pinned.center())
+        );
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
     fn dragging_tabs_reorders_without_replacing_editors(cx: &mut gpui::TestAppContext) {
         use gpui::*;
         cx.update(theme::init);
@@ -651,6 +746,7 @@ mod tests {
             let mut workspace = super::Workspace::with_empty_document(window, cx);
             workspace.add_tab(None, window, cx);
             workspace.add_tab(None, window, cx);
+            workspace.toggle_pin(0, cx);
             workspace
         });
         visual.simulate_resize(size(px(1200.), px(700.)));
@@ -662,20 +758,24 @@ mod tests {
                 .map(|tab| (tab.id, tab.editor.clone()))
                 .collect::<Vec<_>>()
         });
-        for (source, target, fraction, active, expected) in [
-            ("tab-label-0", "file-tab-2", 0.75, 0, vec![1, 2, 0]),
-            ("tab-label-0", "file-tab-1", 0.25, 0, vec![0, 1, 2]),
-            ("tab-label-1", "tab-bar-empty", 0.5, 1, vec![0, 2, 1]),
+        for (source, target, fraction, active, pinned, expected) in [
+            // Crossing the boundary can change pin state without changing the order.
+            ("tab-label-1", "file-tab-0", 0.75, 1, 2, vec![0, 1, 2]),
+            ("tab-label-1", "file-tab-2", 0.25, 1, 1, vec![0, 1, 2]),
+            ("tab-label-0", "file-tab-2", 0.75, 0, 0, vec![1, 2, 0]),
+            ("tab-label-0", "file-tab-1", 0.25, 0, 0, vec![0, 1, 2]),
+            ("tab-label-1", "tab-bar-empty", 0.5, 1, 0, vec![0, 2, 1]),
             (
                 "tab-label-0",
                 "workspace-window-title",
                 0.5,
                 0,
+                0,
                 vec![0, 2, 1],
             ),
-            ("tab-label-0", "file-tab-0", 0.5, 0, vec![0, 2, 1]),
-            ("tab-label-1", "file-tab-0", 0.75, 1, vec![0, 1, 2]),
-            ("tab-label-0", "file-tab-2", 0.25, 0, vec![1, 0, 2]),
+            ("tab-label-0", "file-tab-0", 0.5, 0, 0, vec![0, 2, 1]),
+            ("tab-label-1", "file-tab-0", 0.75, 1, 0, vec![0, 1, 2]),
+            ("tab-label-0", "file-tab-2", 0.25, 0, 0, vec![1, 0, 2]),
         ] {
             visual.run_until_parked();
             let start = visual.debug_bounds(source).unwrap().center();
@@ -716,6 +816,7 @@ mod tests {
             });
             visual.run_until_parked();
             workspace.read_with(visual, |workspace, cx| {
+                assert_eq!(workspace.pinned_count, pinned);
                 assert_eq!(
                     workspace.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
                     expected

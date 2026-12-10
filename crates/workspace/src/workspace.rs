@@ -42,6 +42,8 @@ enum SessionExit {
 pub struct Workspace {
     pub(super) update_indicator: Entity<UpdateIndicator>,
     pub(super) tabs: Vec<Tab>,
+    /// Fixed tabs occupy the prefix of `tabs`; all document navigation uses this same order.
+    pub(super) pinned_count: usize,
     pub(super) active: usize,
     empty_focus: FocusHandle,
     empty_open_pending: bool,
@@ -49,6 +51,7 @@ pub struct Workspace {
     next_id: usize,
     next_untitled: usize,
     pub(super) tab_scroll: ScrollHandle,
+    pub(super) pinned_scroll: ScrollHandle,
     pub(super) window_drag_pending: bool,
     pub(super) app_menu_trigger_focus: FocusHandle,
     pub(super) app_menu: Option<super::app_menu::AppMenu>,
@@ -94,6 +97,7 @@ impl Workspace {
         let mut workspace = Self {
             update_indicator,
             tabs: Vec::new(),
+            pinned_count: 0,
             active: 0,
             empty_focus: cx.focus_handle(),
             empty_open_pending: false,
@@ -101,6 +105,7 @@ impl Workspace {
             next_id: 0,
             next_untitled: 1,
             tab_scroll: ScrollHandle::new(),
+            pinned_scroll: ScrollHandle::new(),
             window_drag_pending: false,
             // Keep the welcome page's primary actions first in tab order.
             app_menu_trigger_focus: cx.focus_handle().tab_index(1).tab_stop(true),
@@ -246,6 +251,7 @@ impl Workspace {
                     cx,
                 );
             }
+            workspace.pinned_count = state.auxiliary.pinned_count.min(workspace.tabs.len());
             if let Some(tab) = workspace.tabs.get(state.active) {
                 workspace.activate(tab.id, window, cx);
             }
@@ -347,7 +353,8 @@ impl Workspace {
         let mut documents = Vec::new();
         let mut files = self.file_views.clone();
         let mut active = 0;
-        for tab in &self.tabs {
+        let mut pinned_count = 0;
+        for (index, tab) in self.tabs.iter().enumerate() {
             let snapshot = match tab.editor.read(cx) {
                 DocumentRef::Drawing(editor) => {
                     let mut snapshot = editor.recovery_snapshot(window)?;
@@ -388,6 +395,8 @@ impl Workspace {
             if tab.id == self.active {
                 active = documents.len();
             }
+            // Discarding an untitled edit above can omit a pinned document.
+            pinned_count += usize::from(index < self.pinned_count);
             documents.push(snapshot);
         }
         Ok(super::session::Snapshot {
@@ -395,6 +404,7 @@ impl Workspace {
             active,
             documents,
             auxiliary: super::session::Auxiliary {
+                pinned_count,
                 window: None,
                 files,
                 docks: Some(self.docks.snapshot()),
@@ -1022,8 +1032,35 @@ impl Workspace {
         self.active = id;
         self.folders.selected = self.tabs[index].path(cx).map(ToOwned::to_owned);
         self.reveal_selected(cx);
-        self.tab_scroll.scroll_to_item(index);
+        self.scroll_to_tab(index);
         window.focus(&self.tabs[index].editor.read(cx).focus_handle(), cx);
+        cx.notify();
+    }
+
+    pub(super) fn is_tab_pinned(&self, id: usize) -> bool {
+        self.tabs[..self.pinned_count]
+            .iter()
+            .any(|tab| tab.id == id)
+    }
+
+    /// Move to a final vector index and join the destination group, preserving the editor and focus.
+    pub(super) fn reposition_tab(
+        &mut self,
+        from: usize,
+        to: usize,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let was_pinned = from < self.pinned_count;
+        if from == to && was_pinned == pinned {
+            return;
+        }
+        self.pinned_count = self.pinned_count - usize::from(was_pinned) + usize::from(pinned);
+        if from != to {
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+        }
+        self.scroll_to_tab(to);
         cx.notify();
     }
 
@@ -1115,6 +1152,12 @@ impl Workspace {
     }
 
     pub(super) fn close_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_tab_pinned(id) {
+            if let Some(tab) = self.tabs.get(self.pinned_count) {
+                self.activate(tab.id, window, cx);
+            }
+            return;
+        }
         self.confirm_close(Some(vec![id]), window, cx);
     }
 
@@ -1201,6 +1244,9 @@ impl Workspace {
             super::session::FileView::remember(&mut self.file_views, view);
         }
         let tab = self.tabs.remove(index);
+        if index < self.pinned_count {
+            self.pinned_count -= 1;
+        }
         if tab.editor.read(cx).path().is_some()
             && let Some(path) = &tab.requested_path
         {
@@ -1280,7 +1326,7 @@ impl Render for Workspace {
                 .iter()
                 .position(|tab| tab.id == self.active)
                 .unwrap_or(0);
-            self.tab_scroll.scroll_to_item(index);
+            self.scroll_to_tab(index);
             self.window_drag_pending = false;
             self.docks.cancel_drag();
         }
@@ -1315,6 +1361,7 @@ impl Render for Workspace {
             .track_focus(&self.empty_focus)
             .on_action(cx.listener(Self::toggle_command_palette))
             .on_action(cx.listener(Self::close_tabs_action))
+            .on_action(cx.listener(Self::toggle_pin_action))
             .when(!palette_open, |content| {
                 content
                     .on_key_down(cx.listener(Self::workspace_key_down))
@@ -1846,6 +1893,10 @@ mod tests {
         visual.run_until_parked();
         visual.simulate_keystrokes("ctrl-n");
         visual.simulate_input("recover me");
+        workspace.update_in(visual, |workspace, window, cx| {
+            workspace.toggle_pin(workspace.active, cx);
+            workspace.add_tab(None, window, cx);
+        });
         visual
             .executor()
             .advance_clock(std::time::Duration::from_secs(1));
@@ -1876,8 +1927,9 @@ mod tests {
             );
             let snapshot = workspace.session_snapshot(window, cx).unwrap();
             assert_eq!(snapshot.roots, vec![root]);
-            assert_eq!(snapshot.active, 0);
-            assert_eq!(snapshot.documents.len(), 1);
+            assert_eq!(snapshot.active, 1);
+            assert_eq!(snapshot.documents.len(), 2);
+            assert_eq!(workspace.pinned_count, 1);
             let super::session::DocumentSnapshot::Text(document) = &snapshot.documents[0] else {
                 panic!("expected a text document");
             };

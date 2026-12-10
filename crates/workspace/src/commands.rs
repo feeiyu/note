@@ -86,17 +86,25 @@ impl Category {
                 items.push(I::new("app_menu.save", Save).key("mod+S").group());
                 items.push(I::new("app_menu.save_as", SaveAs));
                 items.push(I::new("app_menu.export_pdf", ExportPdf));
-                items.extend(crate::tab_menu::ITEMS.into_iter().map(|(scope, label, _)| {
-                    match scope {
-                        CloseScope::Current => I::new("app_menu.close_tab", Close(scope))
-                            .key("mod+W")
-                            .group(),
-                        // Close All's binding only works within the tab context menu.
-                        CloseScope::All => I::new(label, Close(scope)),
-                        _ => I::new(label, Close(scope)).binding(),
-                    }
-                }));
+                items.extend(
+                    crate::tab_menu::CLOSE_ITEMS
+                        .into_iter()
+                        .map(|(scope, label, _)| {
+                            match scope {
+                                CloseScope::Current => I::new("app_menu.close_tab", Close(scope))
+                                    .key("mod+W")
+                                    .group(),
+                                // Close All's binding only works within the tab context menu.
+                                CloseScope::All => I::new(label, Close(scope)),
+                                _ => I::new(label, Close(scope)).binding(),
+                            }
+                        }),
+                );
                 items.extend([
+                    Item {
+                        label: i18n::Message::new(workspace.pin_label(workspace.active)),
+                        ..I::new("tabs.pin", TogglePinTab).binding()
+                    },
                     I::new("settings.title", Settings).binding().group(),
                     I::new("app_menu.quit", CloseWindow).group(),
                 ]);
@@ -349,6 +357,7 @@ pub(super) enum Command {
     SaveAs,
     ExportPdf,
     Close(CloseScope),
+    TogglePinTab,
     Edit(TextCommand, Option<CanvasCommand>),
     Search(bool),
     SearchMatch(bool),
@@ -416,6 +425,7 @@ impl Command {
                         .is_empty()
             }
             Cycle(_) => document.is_some() && workspace.tabs.len() > 1,
+            TogglePinTab => document.is_some(),
             Edit(command, canvas) => {
                 text().is_some_and(|editor| editor.supports_command(*command))
                     || (canvas.is_some()
@@ -507,7 +517,9 @@ impl Workspace {
                 }
             }
             ExportPdf => self.export_pdf(window, cx),
+            Close(CloseScope::Current) => self.close_tab(self.active, window, cx),
             Close(scope) => self.close_tabs_action(&CloseTabs { scope }, window, cx),
+            TogglePinTab => self.toggle_pin(self.active, cx),
             Edit(text, canvas) => match self.active_menu_document() {
                 Some(DocumentView::Text(editor)) => {
                     editor.update(cx, |editor, cx| editor.execute(text, cx));

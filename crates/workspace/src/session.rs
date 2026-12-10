@@ -45,6 +45,8 @@ impl Session {
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Auxiliary {
+    #[serde(default)]
+    pub pinned_count: usize,
     pub window: Option<WindowState>,
     pub files: Vec<FileView>,
     #[serde(default)]
