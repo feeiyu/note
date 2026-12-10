@@ -122,9 +122,10 @@ impl Updater {
             indicator.ready_version().map(str::to_owned)
         });
         let current = ready.clone().unwrap_or_else(|| self.version.to_owned());
+        let proxy = cx.update(|cx| settings::get(cx).proxy.clone());
         let check = cx
             .background_executor()
-            .spawn(async move { auto_update::check(&current) })
+            .spawn(async move { auto_update::check(&current, proxy.url()) })
             .await;
         let manual = self.phase.get() == Phase::Manual;
         let asset = match check {

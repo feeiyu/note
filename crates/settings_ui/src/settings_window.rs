@@ -237,15 +237,17 @@ enum Page {
     Editor,
     Typography,
     ThemeStyle,
+    Network,
     Shortcuts,
 }
 
 impl Page {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Appearance,
         Self::Editor,
         Self::Typography,
         Self::ThemeStyle,
+        Self::Network,
         Self::Shortcuts,
     ];
 
@@ -255,6 +257,7 @@ impl Page {
             Self::Editor => t!("settings.editor"),
             Self::Typography => t!("settings.typography"),
             Self::ThemeStyle => t!("settings.theme_style"),
+            Self::Network => t!("settings.network"),
             Self::Shortcuts => t!("shortcuts.title"),
         }
     }
@@ -265,6 +268,7 @@ impl Page {
             Self::Editor => "editor",
             Self::Typography => "typography",
             Self::ThemeStyle => "theme-style",
+            Self::Network => "network",
             Self::Shortcuts => "shortcuts",
         }
     }
@@ -297,6 +301,7 @@ impl Page {
                 Field::UiScale,
                 Field::AutoUpdate,
             ],
+            Self::Network => &[Field::Proxy],
             Self::Editor => &[
                 Field::SourceMode,
                 Field::PreviewTrigger(PreviewEditTrigger::Caret),
@@ -363,6 +368,7 @@ impl Page {
 enum Field {
     Language,
     AutoUpdate,
+    Proxy,
     Theme,
     SourceMode,
     PreviewTrigger(PreviewEditTrigger),
@@ -447,7 +453,7 @@ impl Field {
     }
 
     fn is_text(self) -> bool {
-        matches!(self, Self::MathColor | Self::VimInsertExit)
+        matches!(self, Self::MathColor | Self::VimInsertExit | Self::Proxy)
     }
 
     // Keep validation and stepping aligned with the settings' supported values,
@@ -505,6 +511,7 @@ impl Field {
         match self {
             Self::Language => "language",
             Self::AutoUpdate => "auto_update",
+            Self::Proxy => "proxy",
             Self::Theme => "theme",
             Self::SourceMode => "source_mode",
             Self::PreviewTrigger(trigger) => match trigger {
@@ -567,6 +574,7 @@ impl Field {
         match self {
             Self::Language => "language.title",
             Self::AutoUpdate => "settings.auto_update",
+            Self::Proxy => "settings.proxy",
             Self::Theme => "common.theme",
             Self::SourceMode => "settings.source_mode",
             Self::PreviewTrigger(trigger) => match trigger {
@@ -629,6 +637,7 @@ impl Field {
         match self {
             Self::Language => "language.description",
             Self::AutoUpdate => "settings.auto_update_description",
+            Self::Proxy => "settings.proxy_description",
             Self::Theme => "settings.theme_description",
             Self::SourceMode => "settings.source_description",
             Self::PreviewTrigger(_) => "settings.preview_trigger_description",
@@ -695,12 +704,15 @@ impl Field {
             self,
             Self::Language
                 | Self::Theme
+                | Self::AutoUpdate
                 | Self::CardLayout
                 | Self::UiFont
                 | Self::UiSize
                 | Self::UiScale
         ) {
             "外观 appearance 深色 浅色"
+        } else if self == Self::Proxy {
+            "网络 network"
         } else if matches!(
             self,
             Self::BufferFont
@@ -899,6 +911,7 @@ impl Field {
             Self::MathPrediction => &[("math-off", t!("common.off")), ("math-on", t!("common.on"))],
             Self::MathColor => &[("math-color-auto", "auto")],
             Self::VimInsertExit => &[("vim-insert-exit", "j k")],
+            Self::Proxy => &[("proxy-environment", t!("settings.proxy_environment"))],
             _ => unreachable!(),
         };
         options
@@ -955,7 +968,7 @@ impl Field {
             Self::MathSize => {
                 usize::from(value.math_prediction.font_size - *settings::FONT_SIZES.start())
             }
-            Self::MathColor | Self::VimInsertExit => 0,
+            Self::MathColor | Self::VimInsertExit | Self::Proxy => 0,
             Self::VimMode => usize::from(value.vim_mode),
             Self::CodeIndentStyle => {
                 usize::from(value.code_indent_style == settings::CodeIndentStyle::Tab)
@@ -1094,6 +1107,7 @@ impl Field {
             Self::ToolbarShortcutHints => value.toolbar_shortcut_hints = index == 1,
             Self::CursorAnimation => value.cursor_animation = index == 1,
             Self::AutoUpdate => value.auto_update = index == 1,
+            Self::Proxy => value.proxy = Default::default(),
             Self::CursorTrailStrength => value.cursor_trail_strength = index as f32 / 100.,
             Self::UiFont => value.interface.ui_font_family = fonts[index].clone(),
             Self::UiSize => {
@@ -1167,7 +1181,7 @@ impl SettingsWindow {
             cx.new(|cx| editor::TextInput::standalone("", cx).localized("settings.search_fonts"));
         let number_input = cx.new(|cx| {
             editor::TextInput::standalone("", cx)
-                .localized("settings.enter_number")
+                .localized("settings.enter_value")
                 .centered(13.)
         });
         let font_subscription = cx.observe(&font_search, |this, _, cx| {
@@ -1578,7 +1592,14 @@ impl SettingsWindow {
             return;
         };
         let text = self.number_input.read(cx).text.to_string();
-        let valid = if field == Field::VimInsertExit {
+        let valid = if field == Field::Proxy {
+            if let Ok(proxy) = settings::ProxySetting::try_from(text) {
+                settings::update(cx, |value| value.proxy = proxy);
+                settings::error(cx).is_none()
+            } else {
+                false
+            }
+        } else if field == Field::VimInsertExit {
             if settings::validate_vim_insert_exit(text.trim()).is_ok() {
                 settings::update(cx, |value| value.vim_insert_exit = text.trim().into());
                 settings::error(cx).is_none()
@@ -1637,6 +1658,8 @@ impl SettingsWindow {
         let selected = field.selected(value, &self.font_names, theme.name);
         let number_label = if field == Field::VimInsertExit {
             value.vim_insert_exit.clone()
+        } else if field == Field::Proxy {
+            value.proxy.url().unwrap_or_default().to_owned()
         } else if field == Field::MathColor {
             value
                 .math_prediction
@@ -1701,20 +1724,20 @@ impl SettingsWindow {
             let control = div()
                 .id(field.key())
                 .debug_selector(move || format!("settings-number-{}", field.key()))
-                .w(ui::u(
-                    if matches!(
-                        field,
-                        Field::HeadingLineHeight
-                            | Field::ListLineHeight
-                            | Field::QuoteLineHeight
-                            | Field::TableLineHeight
-                            | Field::VimInsertExit
-                    ) {
-                        144.
-                    } else {
-                        114.
-                    },
-                ))
+                .w(ui::u(if field == Field::Proxy {
+                    210.
+                } else if matches!(
+                    field,
+                    Field::HeadingLineHeight
+                        | Field::ListLineHeight
+                        | Field::QuoteLineHeight
+                        | Field::TableLineHeight
+                        | Field::VimInsertExit
+                ) {
+                    144.
+                } else {
+                    114.
+                }))
                 .h(ui::u(28.))
                 .flex()
                 .items_center()
@@ -1783,8 +1806,13 @@ impl SettingsWindow {
                             )
                         })
                         .when(self.number_open != Some(field), |control| {
+                            let label = if field == Field::Proxy && number_label.is_empty() {
+                                t!("settings.proxy_environment").to_owned()
+                            } else {
+                                number_label.clone()
+                            };
                             control.child(
-                                stepper_segment("number-value", number_label.clone(), theme)
+                                stepper_segment("number-value", label, theme)
                                     .w_full()
                                     .debug_selector(move || {
                                         format!("settings-choice-{}", field.key())
@@ -3000,6 +3028,44 @@ mod tests {
             settings::init_at(path.clone(), cx);
             assert!(settings::get(cx).math_prediction.font_family.is_none());
             window.remove_window();
+        });
+    }
+
+    #[gpui::test]
+    fn update_proxy_saves_rejects_invalid_edits_and_clears(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        cx.update(|cx| {
+            theme::init(cx);
+            super::init(cx);
+            settings::init_at(path.clone(), cx);
+        });
+        let (view, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        assert!(visual.debug_bounds("settings-choice-proxy").is_none());
+        let network = visual.debug_bounds("settings-nav-network").unwrap();
+        visual.simulate_click(network.center(), Default::default());
+        assert!(visual.debug_bounds("settings-choice-proxy").is_some());
+        visual.simulate_keystrokes("ctrl-f");
+        visual.simulate_input("网络 proxy");
+        let trigger = visual.debug_bounds("settings-choice-proxy").unwrap();
+        visual.simulate_click(trigger.center(), Default::default());
+        visual.simulate_input("127.0.0.1:7890");
+        visual.simulate_keystrokes("enter");
+        visual.update(|_, cx| {
+            settings::init_at(path.clone(), cx);
+            assert_eq!(settings::get(cx).proxy.url(), Some("http://127.0.0.1:7890"));
+        });
+        visual.simulate_click(trigger.center(), Default::default());
+        visual.simulate_input("http://");
+        visual.simulate_keystrokes("enter");
+        visual.update(|_, cx| {
+            assert!(view.read(cx).number_input.read(cx).error);
+            assert_eq!(settings::get(cx).proxy.url(), Some("http://127.0.0.1:7890"));
+        });
+        visual.simulate_keystrokes("ctrl-a backspace enter");
+        visual.update(|_, cx| {
+            settings::init_at(path.clone(), cx);
+            assert_eq!(settings::get(cx).proxy.url(), None);
         });
     }
 

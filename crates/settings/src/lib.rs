@@ -4,9 +4,11 @@ use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod proxy;
 pub mod shortcuts;
 mod units;
 pub use i18n::{Language, Locale};
+pub use proxy::ProxySetting;
 pub use units::{
     BuiltinUnitRule, OutputUnit, UnitRule, default_unit_rules, validate as validate_unit_rules,
 };
@@ -188,6 +190,7 @@ pub struct PreviewEditing {
 pub struct Settings {
     pub language: Language,
     pub auto_update: bool,
+    pub proxy: ProxySetting,
     pub theme: Appearance,
     pub theme_overrides: theme::ThemeOverrides,
     pub source_mode: bool,
@@ -240,6 +243,7 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             auto_update: true,
+            proxy: ProxySetting::default(),
             theme: Appearance::default(),
             theme_overrides: Default::default(),
             source_mode: false,

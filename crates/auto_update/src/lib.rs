@@ -107,7 +107,19 @@ pub struct Available {
     installation: install::Installation,
 }
 
-pub fn check(current_version: &str) -> Result<Check> {
+fn update_client(proxy: Option<&str>, no_proxy: Option<reqwest::NoProxy>) -> Result<Client> {
+    let mut builder = Client::builder()
+        .https_only(true)
+        .user_agent(concat!("Note-updater/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300));
+    if let Some(url) = proxy {
+        builder = builder.proxy(reqwest::Proxy::all(url)?.no_proxy(no_proxy));
+    }
+    Ok(builder.build()?)
+}
+
+pub fn check(current_version: &str, proxy: Option<&str>) -> Result<Check> {
     if CHANNEL == Channel::Dev {
         return Ok(Check::Unsupported);
     }
@@ -115,12 +127,7 @@ pub fn check(current_version: &str) -> Result<Check> {
         return Ok(Check::Unsupported);
     };
     let current = Version::parse(current_version)?;
-    let client = Client::builder()
-        .https_only(true)
-        .user_agent(concat!("Note-updater/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(300))
-        .build()?;
+    let client = update_client(proxy, reqwest::NoProxy::from_env())?;
     let mut latest: Option<Candidate> = None;
     // GitHub lists by creation time, not version, and /latest excludes previews.
     for page in 1.. {
@@ -240,6 +247,42 @@ fn copy_verified(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn https_updates_tunnel_through_proxy_unless_host_is_excluded() {
+        use std::net::{TcpListener, TcpStream};
+
+        // Use the same loopback endpoint for the proxy and the origin. The first
+        // bytes distinguish an HTTP CONNECT tunnel from a direct TLS handshake.
+        for excluded in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let bypass = if excluded {
+                reqwest::NoProxy::from_string("127.0.0.1")
+            } else {
+                None
+            };
+            let client = update_client(Some(&format!("http://{addr}")), bypass).unwrap();
+            let request = std::thread::spawn(move || {
+                let _ = client
+                    .get(format!("https://{addr}/"))
+                    .timeout(Duration::from_secs(3))
+                    .send();
+                // Also wake accept if the client failed before opening a socket.
+                let _ = TcpStream::connect(addr);
+            });
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut prefix = [0; 8];
+            peer.read_exact(&mut prefix).unwrap();
+            if excluded {
+                assert_eq!(prefix[0], 0x16); // TLS handshake
+            } else {
+                assert_eq!(&prefix, b"CONNECT ");
+            }
+            drop(peer);
+            request.join().unwrap();
+        }
+    }
 
     #[test]
     fn channel_requires_matching_tag_and_release_flags() {

@@ -6937,6 +6937,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "theme",
+ "url",
 ]
 
 [[package]]

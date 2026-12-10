@@ -12,7 +12,7 @@ Press **Esc**, **Ctrl+W** (**Cmd+W** on macOS), or use the window close button
 to close settings without closing or changing your documents.
 
 The sidebar (226 logical pixels at default UI sizing, capped in narrow windows)
-contains search and Appearance, Editor, Typography, Theme Style, and Keyboard Shortcuts
+contains search and Appearance, Editor, Typography, Theme Style, Network, and Keyboard Shortcuts
 category navigation. Search matches
 Chinese labels and English keys (for example `theme`, `vim_mode`, `tab_size`); **Ctrl+F / Cmd+F**
 focuses the search field. The right pane contains the user-settings scope,
@@ -26,11 +26,12 @@ Controls follow the setting's type:
 | Dropdown | Theme uses flat menu rows with a checkmark on the current choice |
 | Font picker | Search installed fonts by name (case-insensitive), preview each name in its font, and select with the mouse or Up/Down + Enter; Esc dismisses the picker |
 | Number | Click the value to edit in place without changing the row layout, press Enter or click outside to save, or Esc to cancel. The −/+ buttons step through supported values without exceeding bounds. Invalid values are not saved. Optional line heights also accept `继承正文` |
-| Text | Click to edit, Enter or click outside to save, Esc to cancel; used for the Vim Insert escape sequence and prediction color |
+| Text | Click to edit, Enter or click outside to save, Esc to cancel; used for the update proxy, Vim Insert escape sequence, and prediction color |
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `auto_update` | `true` | **Appearance → Automatic updates**. Check and download in the background on Stable and Preview. Installing always requires clicking the title bar button. Manual checks still work when disabled. |
+| `proxy` | `""` | **Network → Update proxy**. Used for both manual and background checks and their package downloads, starting with the next check. Leave blank to keep environment proxy discovery. Examples: `http://127.0.0.1:7890`, `socks5h://localhost:1080`. A bare `host:port` uses HTTP. Supports HTTP, HTTPS, SOCKS4/4a and SOCKS5/5h; `NO_PROXY` exclusions still apply. Do not include credentials. |
 | `theme` | `"light"` | `"dark"` (One Dark), `"light"` (One Light), or `"system"`; applies immediately to all windows. The legacy `"github_markdown"` value also selects One Light |
 | `ui_font_family` | `".SystemUIFont"` | UI font for custom title bars, tabs, sidebars, menus, search fields and dialogs; installed-font picker and system fallback |
 | `ui_font_size` | `13` | Integer 10–24 logical pixels at 100% UI scale. Controls and spacing grow with the font |
