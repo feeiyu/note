@@ -119,6 +119,16 @@ impl Properties {
     }
 
     pub fn parse(snapshot: &Snapshot) -> Option<Self> {
+        Self::read(snapshot, true)
+    }
+
+    /// Block spacing needs the same acceptance rules as the card, but none of
+    /// its labels, list items, or byte ranges for editing individual fields.
+    pub(super) fn block_lines(snapshot: &Snapshot) -> Option<Range<usize>> {
+        Self::read(snapshot, false).map(|header| header.lines)
+    }
+
+    fn read(snapshot: &Snapshot, collect_fields: bool) -> Option<Self> {
         let rope = &snapshot.rope;
         let delimiter = |row| {
             let line = rope.line(row);
@@ -132,10 +142,6 @@ impl Properties {
             .find(|&row| delimiter(row))?;
         let base = rope.line_to_byte(1);
         let body = rope.byte_slice(base..rope.line_to_byte(close)).to_string();
-        let mut parser = Parser::new();
-        parser
-            .set_language(&tree_sitter_yaml::LANGUAGE.into())
-            .ok()?;
         let mut result = Self {
             lines: 0..close + 1,
             fields: Vec::new(),
@@ -154,6 +160,10 @@ impl Properties {
         {
             return Some(result);
         }
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_yaml::LANGUAGE.into())
+            .ok()?;
         let tree = parser.parse(&body, None)?;
         let root = tree.root_node();
         if root.has_error() {
@@ -168,14 +178,17 @@ impl Properties {
         result.indent = mapping.start_position().column;
         for pair in children(mapping) {
             let key = pair.child_by_field_name("key")?;
+            let colon = (0..pair.child_count())
+                .filter_map(|i| pair.child(i))
+                .find(|c| c.kind() == ":")?;
+            if !collect_fields {
+                continue;
+            }
             let key = display_value(&body[key.byte_range()]);
             let value = pair.child_by_field_name("value");
             let mut list = value
                 .and_then(only)
                 .and_then(|node| list(node, &body, base));
-            let colon = (0..pair.child_count())
-                .filter_map(|i| pair.child(i))
-                .find(|c| c.kind() == ":")?;
             if value.is_none() && list_property(&key) {
                 list = Some(Value::List {
                     items: Vec::new(),
@@ -373,7 +386,16 @@ mod tests {
     #[test]
     fn leading_yaml_only_and_edits_address_original_utf8_bytes() {
         let s = "---\r\ntitle: 中文\r\ntags:\r\n  - 测试\r\n  - two # keep\r\nmore: [one, two]\r\n---\r\n# 正文";
-        let parse = |s: &str| Properties::parse(&Buffer::new(Rope::from_str(s)).snapshot());
+        let parse = |s: &str| {
+            let snapshot = Buffer::new(Rope::from_str(s)).snapshot();
+            let card = Properties::parse(&snapshot);
+            assert_eq!(
+                Properties::block_lines(&snapshot),
+                card.as_ref().map(|card| card.lines.clone()),
+                "{s}"
+            );
+            card
+        };
         let p = parse(s).unwrap();
         assert_eq!(p.lines, 0..7);
         let Value::List { items, append } = &p.fields[1].value else {

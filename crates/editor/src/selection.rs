@@ -30,6 +30,29 @@ fn logical_line(rope: &Rope, row: usize) -> Range<usize> {
     rope.line_to_char(row)..rope.line_to_char(row + 1)
 }
 
+/// Snap a half-open selection out to whole rendered objects. If both ends
+/// touch the same object, its first lookup already gives the complete range.
+pub(super) fn expand_atomic_range(
+    mut range: Range<usize>,
+    object_at: impl Fn(usize) -> Option<Range<usize>>,
+) -> Range<usize> {
+    if range.is_empty() {
+        return range;
+    }
+    if let Some(object) = object_at(range.start) {
+        if range.end <= object.end {
+            return object;
+        }
+        range.start = object.start;
+    }
+    if range.len() > 1
+        && let Some(object) = object_at(range.end - 1)
+    {
+        range.end = object.end;
+    }
+    range
+}
+
 impl Editor {
     /// Host selections are half-open; Vim Visual endpoints are inclusive.
     /// Keep text-entry modes unchanged so selecting there still replaces text.
@@ -320,6 +343,25 @@ mod tests {
     use super::{logical_line, projected_word, selection_endpoints};
     use language::Projection;
     use text::Rope;
+
+    #[test]
+    fn atomic_selection_expands_only_the_glyphs_it_overlaps() {
+        for (selection, expected) in [
+            (3..3, 3..3),
+            (3..4, 2..5),
+            (3..8, 2..8),
+            (5..9, 5..11),
+            (4..9, 2..11),
+            (5..8, 5..8),
+        ] {
+            assert_eq!(
+                super::expand_atomic_range(selection, |at| {
+                    [2..5, 8..11].into_iter().find(|r| r.contains(&at))
+                }),
+                expected
+            );
+        }
+    }
 
     #[gpui::test]
     fn vim_normal_click_at_line_end_matches_l_without_clipping_selections(

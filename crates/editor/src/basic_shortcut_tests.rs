@@ -31,6 +31,128 @@ pub(super) fn focused_editor<'a>(
 }
 
 #[gpui::test]
+fn thematic_break_is_one_character_with_two_insertion_edges(cx: &mut TestAppContext) {
+    use gpui::{EntityInputHandler, IntoElement, point, px, size};
+    cx.update(theme::init);
+    let source = "前文\r\n\r\n---\r\n\r\n后文";
+    let first = 6;
+    let last = 9;
+    for (keys, expected) in [
+        ("left right", first),
+        ("right", last),
+        ("right left", first),
+        ("right right left", last),
+        ("up down", first),
+    ] {
+        let (editor, visual) =
+            focused_editor(cx, source, |e| (e.anchor, e.cursor) = (first, first));
+        visual.draw(point(px(0.), px(0.)), size(px(900.), px(500.)), |_, _| {
+            editor.clone().into_any_element()
+        });
+        editor.read_with(visual, |e, _| {
+            let row = e.painted.iter().find(|r| r.projection.rule).unwrap();
+            let rope = e.buffer.rope();
+            for at in [first, last] {
+                let pt = row.position(rope.char_to_byte(at));
+                let hit = e.mouse_hit(pt).unwrap();
+                assert_eq!((hit.insertion, hit.caret), (at, at));
+            }
+            assert!(
+                row.selection_background(&(row.source_byte..row.source_byte))
+                    .is_empty()
+            );
+            assert!(
+                row.selection_background(&(row.source_byte..row.source_end))[0]
+                    .size
+                    .width
+                    > px(100.)
+            );
+        });
+        visual.simulate_keystrokes(keys);
+        editor.read_with(visual, |e, _| assert_eq!(e.cursor, expected, "{keys}"));
+    }
+    for (keys, expected) in [
+        ("delete", "前文\r\n\r\n\r\n\r\n后文"),
+        ("right backspace", "前文\r\n\r\n\r\n\r\n后文"),
+        ("shift-right delete", "前文\r\n\r\n\r\n\r\n后文"),
+    ] {
+        let (editor, visual) =
+            focused_editor(cx, source, |e| (e.anchor, e.cursor) = (first, first));
+        visual.simulate_keystrokes(keys);
+        assert_eq!(text(&editor, visual), expected, "{keys}");
+        visual.simulate_keystrokes("ctrl-z");
+        assert_eq!(text(&editor, visual), source, "{keys}");
+    }
+    for (at, body) in [(first, "中文---"), (last, "---中文")] {
+        let (editor, visual) = focused_editor(cx, source, |e| (e.anchor, e.cursor) = (at, at));
+        visual.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.replace_and_mark_text_in_range(None, "中", None, window, cx);
+                e.replace_text_in_range(None, "中文", window, cx);
+            })
+        });
+        assert_eq!(text(&editor, visual), source.replace("---", body));
+    }
+}
+
+#[gpui::test]
+fn thematic_break_vim_edits_and_navigation(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let source = "a\n\n***\n\nb";
+    for (keys, expected) in [
+        ("j l h i z", "a\n\nz***\n\nb"),
+        ("j a z", "a\n\n***z\n\nb"),
+        ("j a escape x", "a\n\n\n\nb"),
+        ("j v d", "a\n\n\n\nb"),
+        ("j d f *", "a\n\n\n\nb"),
+        ("j v c z", "a\n\nz\n\nb"),
+        ("j r z", "a\n\nz\n\nb"),
+        ("j shift-r z", "a\n\nz\n\nb"),
+        ("j shift-r z backspace", source),
+        ("j d d", "a\n\n\nb"),
+        ("j j k x", "a\n\n\n\nb"),
+    ] {
+        let (editor, visual) = focused_editor(cx, source, |_| {});
+        visual.simulate_keystrokes("f6");
+        visual.simulate_keystrokes(keys);
+        assert_eq!(text(&editor, visual), expected, "{keys}");
+    }
+}
+
+#[gpui::test]
+fn thematic_break_edges_insert_text_in_place_and_enter_opens_a_paragraph(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    for (at, expected) in [(1, "\na---"), (4, "\n---a")] {
+        let (editor, visual) = focused_editor(cx, "\n---", |e| (e.anchor, e.cursor) = (at, at));
+        visual.simulate_keystrokes("a");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), expected);
+            assert_eq!(e.cursor, at + 1);
+            assert!(!e.project_row(1, 0).1.rule);
+        });
+        visual.simulate_keystrokes("ctrl-z");
+        assert_eq!(text(&editor, visual), "\n---");
+    }
+    let doc = "top\n***\nbottom";
+    for (at, keys, expected) in [
+        (4, "q", "top\nq***\nbottom"),
+        (7, "q", "top\n***q\nbottom"),
+        (4, "enter q", "top\n\nq\n\n***\nbottom"),
+        (7, "enter q", "top\n***\n\nq\n\nbottom"),
+    ] {
+        let (editor, visual) = focused_editor(cx, doc, |e| (e.anchor, e.cursor) = (at, at));
+        visual.simulate_keystrokes(keys);
+        assert_eq!(text(&editor, visual), expected, "{at}: {keys}");
+    }
+    let (editor, visual) = focused_editor(cx, doc, |e| {
+        e.source_mode = true;
+        (e.anchor, e.cursor) = (4, 4);
+    });
+    visual.simulate_keystrokes("right delete");
+    assert_eq!(text(&editor, visual), "top\n**\nbottom");
+}
+
+#[gpui::test]
 fn only_markdown_schedules_analysis_and_media_polling(cx: &mut TestAppContext) {
     cx.update(theme::init);
     let _plain = cx.new(|cx| Editor::plain_text(None, cx));

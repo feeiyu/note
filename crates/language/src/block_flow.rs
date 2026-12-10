@@ -26,6 +26,7 @@ pub enum BlockKind {
         end: usize,
     },
     Rule,
+    Properties,
     Formula,
     Image,
 }

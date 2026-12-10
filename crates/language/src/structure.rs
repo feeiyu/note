@@ -346,6 +346,15 @@ impl BlockIndex {
                     } else {
                         index.flow.rows_mut(depth).push(lines, BlockKind::Paragraph);
                     }
+                } else if kind == "minus_metadata"
+                    && crate::front_matter::Properties::block_lines(source) == Some(lines.clone())
+                {
+                    // The properties card is one rendered block. Its separator
+                    // must not also be laid out as a full editable blank row.
+                    index
+                        .flow
+                        .rows_mut(depth)
+                        .push(lines, BlockKind::Properties);
                 } else {
                     index.index_outer_block(flow_source, tree, node, lines, depth, cancelled)?;
                 }

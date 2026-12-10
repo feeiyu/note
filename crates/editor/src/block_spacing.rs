@@ -145,9 +145,11 @@ impl Editor {
         cx: &App,
     ) -> Pixels {
         let block_margin = |kind| match kind {
-            BlockKind::Paragraph | BlockKind::Text | BlockKind::List | BlockKind::UnclosedFence => {
-                BlockMargin::Paragraph
-            }
+            BlockKind::Paragraph
+            | BlockKind::Text
+            | BlockKind::List
+            | BlockKind::Properties
+            | BlockKind::UnclosedFence => BlockMargin::Paragraph,
             BlockKind::Heading | BlockKind::Setext { .. } => BlockMargin::Heading,
             BlockKind::Quote => BlockMargin::Quote,
             BlockKind::Table => BlockMargin::Table,

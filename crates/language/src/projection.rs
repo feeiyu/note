@@ -186,6 +186,15 @@ impl Projection {
     /// Reserve one em for a painted checkbox, independent of its checked state.
     pub const TASK_CELL: &'static str = "\u{2003}";
 
+    /// Local source bytes covered by the painted rule, not its container prefix.
+    /// The rule terminates the projected row and is mapped by its final glyph.
+    pub fn rule_source(&self) -> Option<&Range<usize>> {
+        if !self.rule {
+            return None;
+        }
+        self.glyphs.last().map(|g| &g.source)
+    }
+
     /// Source bytes, display bytes, and TeX used for an inline preview.
     /// Prefetch and paint must use the same projected text as their cache key.
     pub fn inline_formulae(&self) -> impl Iterator<Item = (&Range<usize>, Range<usize>, &str)> {
@@ -586,7 +595,7 @@ impl Projection {
             return result;
         }
         // Definitions remain editable rather than becoming blank rows.
-        if result.rich.text.is_empty() && !result.rule && source.trim_start().starts_with('[') {
+        if result.rich.text.is_empty() && source.trim_start().starts_with('[') {
             result.append(source, 0..source.len(), source, Style::Comment);
         }
         // Paragraph trailing whitespace is also a real insertion position.
@@ -926,7 +935,13 @@ impl Projection {
                     self.task = Some((range, checked));
                     self.bullet = Some(Self::TASK_CELL.into());
                 }
-                Event::Rule if body_start.is_some() => self.rule = true,
+                Event::Rule if body_start.is_some() => {
+                    // One invisible layout cell, painted at the full text width.
+                    // Its two insertion boundaries enclose the entire spelling.
+                    self.rule = true;
+                    self.append(" ", range.start..source.len(), source, Style::Text);
+                    return false;
+                }
                 _ => {}
             }
         }
@@ -1622,6 +1637,15 @@ mod tests {
                 }
                 assert_eq!(Projection::plain(&source, false).rich.text, source);
             }
+        }
+    }
+
+    #[test]
+    fn rule_spelling_excludes_the_container_but_includes_trailing_spaces() {
+        for (source, start) in [("---", 0), ("> ***  ", 2), ("1. ___", 3)] {
+            let p = Projection::markdown(source, false);
+            assert_eq!(p.rule_source(), Some(&(start..source.len())), "{source}");
+            assert!(Projection::plain(source, false).rule_source().is_none());
         }
     }
 

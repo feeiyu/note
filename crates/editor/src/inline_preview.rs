@@ -37,12 +37,10 @@ impl Editor {
         } else {
             (&mut endpoints.head, &mut endpoints.anchor)
         };
-        if let Some(range) = self.inline_preview_range(*first) {
-            *first = range.start;
-        }
-        if let Some(range) = self.inline_preview_range(*last) {
-            *last = range.end - 1;
-        }
+        let range = crate::selection::expand_atomic_range(*first..*last + 1, |at| {
+            self.inline_preview_range(at).or_else(|| self.rule_at(at))
+        });
+        (*first, *last) = (range.start, range.end - 1);
     }
 
     pub(super) fn inline_preview_bytes(&self, position: usize) -> Option<Range<usize>> {

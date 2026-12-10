@@ -485,7 +485,7 @@ impl Editor {
                         range.start
                     }
                 } else {
-                    position.destination(rope, e.head)
+                    self.vim_insert_destination(position, e.head)
                 };
                 if !self.vim.is_visual()
                     && position == InsertPosition::Cursor
@@ -516,6 +516,15 @@ impl Editor {
         self.vim.set_mode(Some(Mode::Insert));
         self.install_cursor_endpoints(endpoints);
         self.cursor_set_changed(true, cx);
+    }
+
+    pub(super) fn vim_insert_destination(&self, position: InsertPosition, head: usize) -> usize {
+        if position == InsertPosition::After
+            && let Some(rule) = self.rule_at(head)
+        {
+            return rule.end;
+        }
+        position.destination(self.buffer.rope(), head)
     }
 
     fn can_add_cursors(&self) -> bool {
@@ -699,12 +708,13 @@ impl Editor {
             return true;
         }
         let (start, projection) = self.project_position(range.start);
-        if projection.rule {
-            return false;
-        }
-        // Don't select invisible words (e.g. a link destination).
         let start_byte = rope.char_to_byte(range.start).saturating_sub(start);
         let end_byte = rope.char_to_byte(range.end).saturating_sub(start);
+        if let Some(rule) = projection.rule_source() {
+            return (start_byte..end_byte) == *rule
+                || (range.is_empty() && (start_byte == rule.start || start_byte == rule.end));
+        }
+        // Don't select invisible words (e.g. a link destination).
         range.is_empty()
             || projection
                 .glyphs
@@ -957,13 +967,14 @@ impl Editor {
         {
             self.record_vim_input(range, value, range.start + value.chars().count());
         }
-        self.apply_cursor_edits(
+        let inserted = self.apply_cursor_edits(
             ranges
                 .into_iter()
                 .map(|range| {
                     let edit = CursorEdit::replace(range, value.to_owned());
                     if composing {
-                        edit
+                        self.plan_structural_input(&edit.range, value, edit.caret)
+                            .map_or(edit, |(planned, _)| planned)
                     } else {
                         self.plan_user_edit(edit, self.vim.is_visual(), false)
                     }
@@ -971,7 +982,18 @@ impl Editor {
                 .collect(),
             composing,
             cx,
-        )
+        )?;
+        if composing {
+            // The generated paragraph separators aren't IME text. Each
+            // post-edit head is at the end of its own composition payload.
+            let len = value.chars().count();
+            let mut marks = self
+                .cursor_endpoints()
+                .map(|e| e.head.saturating_sub(len)..e.head);
+            Some((marks.next()?, marks.collect()))
+        } else {
+            Some(inserted)
+        }
     }
 
     pub(super) fn apply_cursor_edits(
@@ -1297,7 +1319,13 @@ impl Editor {
         let edits: Vec<_> = ranges
             .into_iter()
             .map(|range| {
-                let end = if range.is_empty() && self.empty_code_body(&range).is_none() {
+                let end = if range.is_empty()
+                    && count > 0
+                    && let Some(rule) = self.rule_at(range.start)
+                    && range.start == rule.start
+                {
+                    rule.end
+                } else if range.is_empty() && self.empty_code_body(&range).is_none() {
                     ::vim::operation_range(
                         rope,
                         range.start,

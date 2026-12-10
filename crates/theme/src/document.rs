@@ -48,7 +48,8 @@ impl DocumentStyle {
         quote_paragraph_margin: 12,
         table_margin: 20,
         mermaid_margin: 15,
-        rule_margin: 16,
+        // A rule already occupies a full caret row; only add a small outer gap.
+        rule_margin: 4,
         formula_margin: 16,
         image_margin: 12,
     };

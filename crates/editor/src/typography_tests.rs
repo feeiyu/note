@@ -61,6 +61,38 @@ fn switching_built_in_themes_keeps_rendered_and_source_line_heights(cx: &mut Tes
 }
 
 #[gpui::test]
+fn rules_keep_their_caret_row_but_use_a_compact_outer_gap(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    for (prefix, first_rule) in [("", None), ("Before\n\n", Some(2))] {
+        let source = format!("{prefix}---\n---\n\nhello\n\n---");
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, &source, cx));
+        visual.draw(point(px(0.), px(0.)), size(px(800.), px(500.)), |_, _| {
+            editor.clone().into_any_element()
+        });
+        editor.read_with(visual, |e, _| {
+            let row = |n| e.painted.iter().find(|r| r.row == n).unwrap();
+            let gap = |a, b| row(b).bounds.top() - row(a).bounds.bottom();
+            let hello = prefix.lines().count() + 3;
+            if let Some(first) = first_rule {
+                assert!(row(first).projection.rule && row(first + 1).projection.rule);
+                assert_eq!(gap(first, first + 1), px(4.));
+                assert_eq!(gap(first + 1, hello), px(4.));
+            } else {
+                // At the very start of a document the pair is empty YAML front matter.
+                assert!(row(0).properties.is_some());
+                assert_eq!(gap(0, hello), px(12.), "use the paragraph margin");
+            }
+            assert_eq!(gap(hello, hello + 2), px(4.));
+            assert_eq!(
+                row(hello + 2).bounds.size.height,
+                row(hello).bounds.size.height
+            );
+            assert_eq!(e.buffer.rope().to_string(), source);
+        });
+    }
+}
+
+#[gpui::test]
 fn block_spacing_reflows_by_theme_and_keeps_full_height_blank_rows(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| {
@@ -602,7 +634,7 @@ const BLOCKS_AFTER_PROSE: &[(&str, usize, f32)] = &[
     ("```text\nExample\n```", 1, 16.),
     ("|  name|  age|\n| --- | --- |\n|  liu|  12|", 0, 20.),
     ("> Quoted", 0, 12.),
-    ("***", 0, 16.),
+    ("***", 0, 4.),
 ];
 
 #[gpui::test]

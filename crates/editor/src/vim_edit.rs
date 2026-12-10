@@ -441,6 +441,9 @@ impl Editor {
         ch: char,
         count: usize,
     ) -> Option<CursorEdit> {
+        if let Some(rule) = self.rule_at(start) {
+            return (count == 1).then(|| CursorEdit::with_caret(rule, ch.to_string(), 0));
+        }
         let rope = self.buffer.rope();
         let end = line_bounds(rope, rope.char_to_line(start)).end;
         let mut p = start;

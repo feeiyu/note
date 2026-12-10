@@ -445,9 +445,13 @@ impl Editor {
         {
             let cursor = snapshot.rope.char_to_byte(active_caret);
             if cursor >= start && cursor <= start + source.len() {
-                // A caret inside a thematic break must remain editable too:
-                // empty bold markers (`****`) initially parse as a break.
-                if projection.rule && cursor > start && cursor < start + source.trim_end().len() {
+                // Only an explicit empty bold draft may expose the interior
+                // of a rule; ordinary navigation can't open its source.
+                if projection.rule
+                    && self.empty_bold == Some((snapshot.revision, active_caret))
+                    && self.cursor == active_caret
+                    && !self.vim.is_visual()
+                {
                     projection = Projection::plain(&source, false);
                 } else {
                     projection = projection.reveal_inline(&source, cursor - start);
@@ -521,6 +525,34 @@ impl Editor {
     /// Vim's `0` and first-nonblank insertion start in the body, not on a list marker.
     pub(super) fn rendered_line_insert_start(&self, first_nonblank: usize) -> usize {
         self.map_rendered_caret(first_nonblank, true)
+    }
+
+    /// Character offsets of the atomic glyph, excluding any quote/list prefix.
+    /// The projection, not a line beginning with `---`, decides whether this
+    /// is a rule (rather than code, front matter, a table, or a Setext heading).
+    fn rendered_rule(&self, position: usize) -> Option<Range<usize>> {
+        if self.source_mode || !self.is_markdown() {
+            return None;
+        }
+        let rope = self.buffer.rope();
+        let row = rope.char_to_line(position);
+        let end = self.line_end(row);
+        if end == rope.line_to_char(row)
+            || !matches!(rope.char(end - 1), '-' | '*' | '_' | ' ' | '\t')
+            || self
+                .collapsed_properties_at(&self.buffer.snapshot(), row)
+                .is_some()
+        {
+            return None;
+        }
+        let (base, p) = self.project_position(position);
+        let rule = p.rule_source()?;
+        Some(rope.byte_to_char(base + rule.start)..rope.byte_to_char(base + rule.end))
+    }
+
+    /// Characterwise commands act on the glyph, not the insertion point after it.
+    pub(super) fn rule_at(&self, at: usize) -> Option<Range<usize>> {
+        self.rendered_rule(at).filter(|rule| rule.contains(&at))
     }
 
     fn map_rendered_caret(&self, position: usize, line_insert_start: bool) -> usize {
@@ -690,7 +722,7 @@ impl Editor {
         cursor: usize,
         cx: &mut Context<Self>,
     ) -> usize {
-        if let Some((edit, start)) = self.plan_virtual_body(
+        if let Some((edit, start)) = self.plan_structural_input(
             &range,
             text,
             cursor.saturating_sub(range.start).min(text.chars().count()),
@@ -708,7 +740,7 @@ impl Editor {
         start
     }
 
-    fn plan_virtual_body(
+    pub(super) fn plan_structural_input(
         &self,
         range: &Range<usize>,
         text: &str,
@@ -721,6 +753,31 @@ impl Editor {
         let snapshot = self.buffer.snapshot();
         let row = snapshot.rope.char_to_line(range.start);
         let block = self.edit_block_context(&snapshot, row);
+        // Only a paragraph break needs space around the rule. Ordinary text
+        // is inserted at the source boundary, even when that unformats it.
+        if matches!(text, "\n" | "\r\n")
+            && text == self.vim_eol_at(range.start)
+            && let Some(rule) = self.rendered_rule(range.start)
+            && (range.start == rule.start || range.start == rule.end)
+        {
+            let rope = &snapshot.rope;
+            let container = rope.slice(rope.line_to_char(row)..rule.start);
+            let newline = format!("{text}{container}");
+            let before = range.start == rule.start;
+            let adjacent = if before {
+                row.checked_sub(1)
+            } else {
+                (row + 1 < rope.len_lines()).then_some(row + 1)
+            };
+            let outer_gap = usize::from(adjacent.is_some_and(|row| {
+                !language::is_container_blank(&snapshot, row, block.quote_depth)
+            }));
+            let offset = newline.chars().count() * if before { outer_gap } else { 2 };
+            return Some((
+                CursorEdit::with_caret(range.clone(), newline.repeat(2 + outer_gap), offset),
+                range.start + offset,
+            ));
+        }
         let (at, prefix, suffix) = self.virtual_fence_body(row, &block).or_else(|| {
             self.blank_code_padding(row, &block)
                 .map(|(at, prefix)| (at, prefix, ""))
@@ -809,7 +866,7 @@ impl Editor {
                 return edit;
             }
         }
-        self.plan_virtual_body(&range, &edit.text, edit.caret)
+        self.plan_structural_input(&range, &edit.text, edit.caret)
             .map_or(edit, |(edit, _)| edit)
     }
 
@@ -935,7 +992,7 @@ impl Editor {
                 continue;
             }
             let (_, projection) = self.project_row(row, 0);
-            if !projection.rule && !crate::code_block::hidden_fence(&projection.rich.block) {
+            if !crate::code_block::hidden_fence(&projection.rich.block) {
                 return Some(row);
             }
         }
@@ -1106,9 +1163,6 @@ impl Editor {
             return planned(range);
         }
         let (start, projection) = self.project_position_with_caret(at, at);
-        if projection.rule {
-            return raw(range);
-        }
         let row_start = rope.line_to_char(row);
         let in_cell = self.cell_at(at).is_some();
         let edge = rope.byte_to_char(start + projection.display_to_source(0));
@@ -1599,6 +1653,10 @@ impl Editor {
         }
         let row = self.buffer.rope().char_to_line(self.cursor);
         let projection = self.project_row(row, 0).1;
+        if projection.rule {
+            self.insert_text(self.vim_eol(), cx);
+            return;
+        }
         let snapshot = self.buffer.snapshot();
         let paragraph_on_enter = self.paragraph_break_on_enter();
         if paragraph_on_enter
@@ -1905,7 +1963,11 @@ impl Editor {
     pub(crate) fn format_inline(&mut self, marker: &'static str, cx: &mut Context<Self>) {
         let range = self.inline_format_range();
         let edit = self.inline_marker_edit(&range, marker);
+        let empty_bold = range.is_empty() && marker == "**" && edit.text == "****";
         self.apply_inline_marker_edit(edit, range.len(), false, cx);
+        if empty_bold {
+            self.empty_bold = Some((self.buffer.snapshot().revision, self.cursor));
+        }
     }
 
     pub(super) fn inline_format_range(&self) -> Range<usize> {
@@ -1961,6 +2023,21 @@ impl Editor {
 mod tests {
     use super::Editor;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn stored_four_star_rule_is_not_an_empty_bold_draft(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, "****", cx));
+        visual.update(|_, cx| {
+            editor.update(cx, |e, cx| {
+                e.source_mode = true;
+                (e.anchor, e.cursor) = (2, 2);
+                e.toggle_mode(cx);
+                assert_eq!(e.rendered_rule(e.cursor), Some(0..4));
+                assert_eq!(e.cursor, 0);
+            });
+        });
+    }
 
     #[gpui::test]
     fn empty_inline_formats_keep_caret_inside_and_accept_text(cx: &mut TestAppContext) {

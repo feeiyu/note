@@ -301,7 +301,17 @@ impl Editor {
         }
         let targets: Vec<_> = targets
             .into_iter()
-            .map(|target| target.map(|(range, linewise)| (self.language_clip(range), linewise)))
+            .map(|target| {
+                target.map(|(range, linewise)| {
+                    let range = if linewise {
+                        range
+                    } else {
+                        // Source motions such as df- can stop inside a rule.
+                        crate::selection::expand_atomic_range(range, |at| self.rule_at(at))
+                    };
+                    (self.language_clip(range), linewise)
+                })
+            })
             .collect();
         let rope = self.buffer.rope();
         let linewise = targets.iter().flatten().all(|(_, linewise)| *linewise);
@@ -587,7 +597,7 @@ impl Editor {
                     let at = if before {
                         e.head
                     } else {
-                        InsertPosition::After.destination(rope, e.head)
+                        self.vim_insert_destination(InsertPosition::After, e.head)
                     };
                     self.plan_character_paste(at..at, value)
                 }

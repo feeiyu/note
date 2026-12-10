@@ -149,6 +149,8 @@ pub struct Editor {
     pending_fence: Option<usize>,
     fence_completion: Option<usize>,
     autoclose: (u64, Vec<(usize, char)>),
+    /// An empty bold insertion (`**|**`) is a draft, not a focused thematic break.
+    empty_bold: Option<(u64, usize)>,
     pub(crate) painted: Vec<surface::PaintedRow>,
     pub(crate) bounds: Option<Bounds<Pixels>>,
     pub(crate) analysis: Option<Analysis>,
@@ -341,6 +343,7 @@ impl Editor {
             pending_fence: None,
             fence_completion: None,
             autoclose: (0, Vec::new()),
+            empty_bold: None,
             painted: Vec::new(),
             bounds: None,
             analysis: None,

@@ -279,7 +279,22 @@ impl PaintedRow {
                 .is_some_and(|diagram| diagram.collapsed)
     }
 
+    fn shows_text_caret(&self, block: bool) -> bool {
+        !(self.is_preview() || block && self.projection.rule)
+    }
+
     pub fn position(&self, byte: usize) -> Point<Pixels> {
+        if let Some(rule) = self.projection.rule_source() {
+            let body = self.rule_body_bounds();
+            return point(
+                if byte >= self.source_byte + rule.end {
+                    body.right() - px(2.)
+                } else {
+                    body.left()
+                },
+                body.top(),
+            );
+        }
         if self.marker.is_some()
             && self.projection.bullet_start == byte.checked_sub(self.source_byte)
         {
@@ -314,6 +329,9 @@ impl PaintedRow {
             ..self
                 .projection
                 .source_to_display(selected.end.saturating_sub(self.source_byte));
+        if self.projection.rule && !range.is_empty() {
+            return vec![self.rule_body_bounds()];
+        }
         let mut rects = self.layout.selection_background(
             range,
             self.origin,
@@ -342,7 +360,21 @@ impl PaintedRow {
         self.cursor_index_at(point, false)
     }
 
+    fn rule_body_bounds(&self) -> Bounds<Pixels> {
+        Bounds::new(
+            self.origin,
+            size(
+                (self.bounds.right() - self.origin.x).max(px(2.)),
+                px(self.layout.line_height()),
+            ),
+        )
+    }
+
     pub(super) fn cursor_index_at(&self, point: Point<Pixels>, block: bool) -> usize {
+        if let Some(rule) = self.projection.rule_source() {
+            let after = !block && point.x >= self.rule_body_bounds().center().x;
+            return self.source_byte + if after { rule.end } else { rule.start };
+        }
         if let Some((range, bounds)) = self
             .layout
             .inline_preview_bounds(self.origin)
@@ -1703,7 +1735,7 @@ impl Editor {
         };
         let (position, caret_clip, caret_size, block_content) = caret_item
             .map(|index| &painted[index])
-            .filter(|item| !item.projection.rule && !item.is_preview())
+            .filter(|item| item.shows_text_caret(block))
             .filter(|_| self.selected_code_block().is_none())
             .and_then(|item| caret_geometry(item, caret_byte, window))
             .map_or(
@@ -1714,7 +1746,7 @@ impl Editor {
         let mut carets = Vec::new();
         if !additional.is_empty() {
             for (index, item) in painted.iter().enumerate().rev() {
-                if item.projection.rule || item.is_preview() || item.language.is_some() {
+                if !item.shows_text_caret(block) || item.language.is_some() {
                     continue;
                 }
                 let start = rope.byte_to_char(item.source_byte);
@@ -1990,12 +2022,23 @@ impl Editor {
                             ));
                         }
                         if projection.rule {
+                            let body = item.rule_body_bounds();
+                            let active = self.vim.mode() == Some(vim::Mode::Normal)
+                                && self.focus.is_focused(window)
+                                && (Some(index) == caret_item || {
+                                    let start = rope.byte_to_char(item.source_byte);
+                                    let i =
+                                        additional.partition_point(|c| c.endpoints.head < start);
+                                    additional.get(i).is_some_and(|c| {
+                                        item.contains(rope.char_to_byte(c.endpoints.head))
+                                    })
+                                });
                             window.paint_quad(fill(
                                 Bounds::new(
-                                    item.origin + point(px(0.), px(item.layout.line_height() / 2.)),
-                                    size(item.bounds.size.width, px(1.)),
+                                    point(body.left(), body.center().y),
+                                    size(body.size.width, px(if active { 3. } else { 1. })),
                                 ),
-                                rgb(theme.rule),
+                                rgb(if active { theme.accent } else { theme.rule }),
                             ));
                         }
                         if matches!(projection.heading, 1 | 2) {

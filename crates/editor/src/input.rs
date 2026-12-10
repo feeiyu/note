@@ -331,11 +331,10 @@ impl Editor {
                     self.painted.iter().rfind(|row| row.language.is_none())
                 }
             })?;
-        if row.projection.rule
-            || row
-                .diagram
-                .as_ref()
-                .is_some_and(|d| d.bounds.contains(&position))
+        if row
+            .diagram
+            .as_ref()
+            .is_some_and(|d| d.bounds.contains(&position))
         {
             return None;
         }
