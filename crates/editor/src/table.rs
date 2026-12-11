@@ -333,9 +333,15 @@ impl Editor {
     }
 
     pub(crate) fn table_at(&self, row: usize) -> Option<TableInfo> {
+        if self.source_mode {
+            return None;
+        }
+        self.markdown_table_at(row)
+    }
+
+    pub(super) fn markdown_table_at(&self, row: usize) -> Option<TableInfo> {
         let snapshot = self.buffer.snapshot();
-        if self.source_mode
-            || self.editing_properties_at(row)
+        if self.editing_properties_at(row)
             || self.collapsed_properties_at(&snapshot, row).is_some()
             || self.display_math_at(&snapshot, row).is_some()
         {

@@ -1744,7 +1744,7 @@ impl Editor {
             );
         let additional = self.additional_cursors();
         let mut carets = Vec::new();
-        if !additional.is_empty() {
+        if !additional.is_empty() && self.visual_block().is_none() {
             for (index, item) in painted.iter().enumerate().rev() {
                 if !item.shows_text_caret(block) || item.language.is_some() {
                     continue;

@@ -6,6 +6,7 @@ use ::vim::{Command, EditAction, Mode, line_bounds};
 
 pub(super) const LINE_REGISTER: &str = "note.vim.linewise.v1";
 pub(super) const CHAR_REGISTER: &str = "note.vim.characterwise.v1";
+pub(super) const BLOCK_REGISTER: &str = "note.vim.blockwise.v1";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct RegisterParts {
@@ -17,23 +18,25 @@ pub(super) struct RegisterParts {
 pub(super) fn vim_clipboard_parts(
     item: &ClipboardItem,
     text: &str,
-) -> (Option<bool>, Vec<Range<usize>>) {
+) -> (Option<&'static str>, Vec<Range<usize>>) {
+    let known_kind = |kind: &str| {
+        [LINE_REGISTER, CHAR_REGISTER, BLOCK_REGISTER]
+            .into_iter()
+            .find(|&known| known == kind)
+    };
     if let [ClipboardEntry::String(entry)] = item.entries()
         && let Some(parts) = entry.metadata_json::<RegisterParts>()
-        && matches!(parts.kind.as_str(), LINE_REGISTER | CHAR_REGISTER)
+        && let Some(kind) = known_kind(&parts.kind)
+        && !parts.ranges.is_empty()
         && parts
             .ranges
             .iter()
             .all(|range| text.get(range.clone()).is_some())
     {
-        return (Some(parts.kind == LINE_REGISTER), parts.ranges);
+        return (Some(kind), parts.ranges);
     }
     (
-        match item.metadata().map(String::as_str) {
-            Some(LINE_REGISTER) => Some(true),
-            Some(CHAR_REGISTER) => Some(false),
-            _ => None,
-        },
+        item.metadata().and_then(|kind| known_kind(kind.as_str())),
         Vec::new(),
     )
 }
@@ -59,9 +62,15 @@ struct Insertion {
 struct Change {
     command: Command,
     search: Option<search::VimSearch>,
-    selection: Option<(usize, bool)>,
+    selection: Option<SelectionShape>,
     insertions: Vec<Insertion>,
     revision: u64,
+}
+
+#[derive(Clone, Copy)]
+enum SelectionShape {
+    Linear { size: usize, linewise: bool },
+    Block { rows: usize, columns: usize },
 }
 
 #[derive(Default)]
@@ -115,6 +124,12 @@ impl Editor {
         }
         self.finish_vim_change();
         let selection = self.vim.is_visual().then(|| {
+            if let Some(block) = self.visual_block() {
+                return SelectionShape::Block {
+                    rows: self.additional_cursors().len() + 1,
+                    columns: block.rect.width(),
+                };
+            }
             let range = self.selection();
             let indent = matches!(
                 command,
@@ -137,7 +152,7 @@ impl Editor {
             } else {
                 range.end - range.start
             };
-            (size, linewise)
+            SelectionShape::Linear { size, linewise }
         });
         self.vim_session.recording = Some(Change {
             command,
@@ -223,7 +238,14 @@ impl Editor {
         }
         self.vim_session.replaying = true;
         self.buffer.begin_group();
-        if let Some((size, linewise)) = change.selection {
+        if let Some(SelectionShape::Block { rows, columns }) = change.selection {
+            let mut block = crate::vim_block::BlockSelection::new(self, self.cursor, self.cursor);
+            if rows > 1 {
+                block.move_by(self, ::vim::Motion::Down, rows - 1);
+            }
+            block.rect.head.column = block.rect.anchor.column + columns - 1;
+            self.install_visual_block(block);
+        } else if let Some(SelectionShape::Linear { size, linewise }) = change.selection {
             let rope = self.buffer.rope();
             let selections = self
                 .cursor_endpoints()

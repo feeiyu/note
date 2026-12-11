@@ -6,6 +6,7 @@ use ::vim::{InsertPosition, Mode, Occurrences, Operator, normal_position};
 #[derive(Default)]
 pub(super) struct MultiCursor {
     additional: Vec<Cursor>,
+    block: Option<(crate::vim_block::BlockSelection, Range<usize>)>,
     primary_goal: Option<usize>,
     primary_id: u64,
     next_id: u64,
@@ -184,6 +185,10 @@ impl Editor {
     }
 
     pub(super) fn clear_multi_cursor(&mut self) {
+        if self.visual_block().is_some() {
+            self.vim.set_mode(Some(Mode::Normal));
+            self.anchor = self.cursor;
+        }
         let epoch = self
             .multi_cursor
             .epoch
@@ -252,6 +257,35 @@ impl Editor {
         )
     }
 
+    pub(super) fn visual_block(&self) -> Option<&crate::vim_block::BlockSelection> {
+        self.multi_cursor
+            .block
+            .as_ref()
+            .filter(|_| self.vim.mode() == Some(Mode::VisualBlock))
+            .map(|(block, _)| block)
+    }
+
+    pub(super) fn primary_block_range(&self) -> Option<Range<usize>> {
+        self.multi_cursor
+            .block
+            .as_ref()
+            .filter(|_| self.vim.mode() == Some(Mode::VisualBlock))
+            .map(|(_, range)| range.clone())
+    }
+
+    /// Materialize one ordinary selection per row for painting, clipboard,
+    /// and parallel edits. Only the active corner drives block motions.
+    pub(super) fn install_visual_block(&mut self, mut block: crate::vim_block::BlockSelection) {
+        let rect = block.rect;
+        let rows =
+            std::iter::once(rect.head.row).chain(rect.rows().filter(|&r| r != rect.head.row));
+        let cursors: Vec<_> = rows.filter_map(|row| block.cursor(self, row)).collect();
+        let primary = cursors[0].range.clone();
+        self.vim.set_mode(Some(Mode::VisualBlock));
+        self.install_cursors(cursors);
+        self.multi_cursor.block = Some((block, primary));
+    }
+
     /// Keep the primary identity when selections converge. Motions retain
     /// each cursor's direction and desired column until it merges.
     pub(super) fn install_cursor_endpoints(&mut self, mut endpoints: Vec<Endpoints>) {
@@ -262,22 +296,30 @@ impl Editor {
                 self.expand_inline_visual_endpoints(endpoint);
             }
         }
+        let cursors = endpoints
+            .into_iter()
+            .map(|endpoints| Cursor {
+                range: endpoints.range(&self.vim, rope),
+                endpoints,
+            })
+            .collect();
+        self.install_cursors(cursors);
+    }
+
+    fn install_cursors(&mut self, cursors: Vec<Cursor>) {
+        self.multi_cursor.block = None;
         self.multi_cursor.epoch = self.multi_cursor.epoch.wrapping_add(1);
-        let mut cursors: Vec<_> = endpoints
+        let rope = self.buffer.rope();
+        let mode = self.vim.mode();
+        let mut cursors: Vec<_> = cursors
             .into_iter()
             .enumerate()
-            .map(|(index, mut endpoints)| {
-                if endpoints.id == 0 {
+            .map(|(index, mut cursor)| {
+                if cursor.endpoints.id == 0 {
                     self.multi_cursor.next_id = self.multi_cursor.next_id.max(1) + 1;
-                    endpoints.id = self.multi_cursor.next_id;
+                    cursor.endpoints.id = self.multi_cursor.next_id;
                 }
-                (
-                    Cursor {
-                        range: endpoints.range(&self.vim, rope),
-                        endpoints,
-                    },
-                    index == 0,
-                )
+                (cursor, index == 0)
             })
             .collect();
         cursors.sort_unstable_by_key(|(cursor, _)| (cursor.range.start, cursor.range.end));
@@ -338,7 +380,7 @@ impl Editor {
     }
 
     pub(super) fn cursor_history(&self) -> text::SelectionState {
-        if self.has_multi_cursor() {
+        if self.has_multi_cursor() && self.visual_block().is_none() {
             text::SelectionState::Multiple {
                 primary: (self.cursor, self.anchor),
                 additional: self
@@ -430,6 +472,28 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let previous = self.vim.mode();
+        let rope = self.buffer.rope();
+        if mode == Some(Mode::VisualBlock) {
+            let head = normal_position(rope, self.cursor);
+            let anchor = if self.vim.is_visual() {
+                self.anchor
+            } else {
+                head
+            };
+            self.install_visual_block(crate::vim_block::BlockSelection::new(self, anchor, head));
+            self.cursor_set_changed(false, cx);
+            return;
+        }
+        if let Some(block) = self.visual_block() {
+            // v/V/o and Escape operate on the corners, not the projection of
+            // the rectangle on the last row.
+            let snapshot = self.buffer.snapshot();
+            (self.anchor, self.cursor) = (
+                block.offset(&snapshot, block.rect.anchor),
+                block.offset(&snapshot, block.rect.head),
+            );
+            self.multi_cursor.additional.clear();
+        }
         if mode == Some(Mode::Normal) {
             self.finish_inline_edit();
         }
@@ -472,16 +536,17 @@ impl Editor {
     }
 
     pub(super) fn insert_at_cursors(&mut self, position: InsertPosition, cx: &mut Context<Self>) {
-        let rope = self.buffer.rope();
         let endpoints = self
             .cursor_endpoints()
-            .map(|e| {
+            .zip(self.cursor_ranges())
+            .map(|(e, range)| {
                 let head = if self.vim.is_visual() {
-                    let range = e.range(&self.vim, rope);
                     if position == InsertPosition::After {
                         if self.vim.mode() == Some(Mode::VisualLine) {
-                            let row =
-                                rope.char_to_line(range.end.saturating_sub(1).max(range.start));
+                            let row = self
+                                .buffer
+                                .rope()
+                                .char_to_line(range.end.saturating_sub(1).max(range.start));
                             self.line_end(row)
                         } else {
                             range.end
@@ -933,7 +998,8 @@ impl Editor {
     }
 
     pub(super) fn copy_cursors(&self, cx: &mut Context<Self>) {
-        self.copy_cursor_ranges(self.cursor_ranges().collect(), None, cx);
+        let register = self.visual_block().map(|_| super::vim_edit::BLOCK_REGISTER);
+        self.copy_cursor_ranges(self.cursor_ranges().collect(), register, cx);
     }
 
     pub(super) fn copy_cursor_ranges(
@@ -942,7 +1008,10 @@ impl Editor {
         register: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        ranges.retain(|r| !r.is_empty());
+        let block = register == Some(super::vim_edit::BLOCK_REGISTER);
+        if !block {
+            ranges.retain(|r| !r.is_empty());
+        }
         ranges.sort_unstable_by_key(|range| range.start);
         if ranges.is_empty() {
             return;
@@ -950,8 +1019,8 @@ impl Editor {
         let linewise = register == Some(super::vim_edit::LINE_REGISTER);
         let mut text = String::new();
         let mut parts = Vec::new();
-        for range in ranges {
-            if !text.is_empty() && (!linewise || !text.ends_with('\n')) {
+        for (i, range) in ranges.into_iter().enumerate() {
+            if i > 0 && (!linewise || !text.ends_with('\n')) {
                 text.push('\n');
             }
             let start = text.len();
@@ -961,7 +1030,7 @@ impl Editor {
             }
         }
         cx.write_to_clipboard(if let Some(register) = register {
-            if parts.len() > 1 {
+            if parts.len() > 1 || block {
                 ClipboardItem::new_string_with_json_metadata(
                     text,
                     super::vim_edit::RegisterParts {

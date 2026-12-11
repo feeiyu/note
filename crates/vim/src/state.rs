@@ -9,11 +9,12 @@ pub enum Mode {
     Replace,
     Visual,
     VisualLine,
+    VisualBlock,
 }
 
 impl Mode {
     pub fn is_visual(self) -> bool {
-        matches!(self, Self::Visual | Self::VisualLine)
+        matches!(self, Self::Visual | Self::VisualLine | Self::VisualBlock)
     }
 }
 
@@ -138,6 +139,13 @@ impl Vim {
 
     pub fn selection(&self, rope: &Rope, anchor: usize, cursor: usize) -> Option<Range<usize>> {
         match self.mode? {
+            // Each block row is a separate selection. An empty slice at
+            // the end of a short row must never select its line ending.
+            Mode::VisualBlock => {
+                let end = cursor.max(anchor);
+                let eol = line_bounds(rope, rope.char_to_line(end)).end;
+                Some(anchor.min(cursor)..text::grapheme_boundary(rope, end, true).min(eol))
+            }
             Mode::Visual => {
                 Some(anchor.min(cursor)..text::grapheme_boundary(rope, anchor.max(cursor), true))
             }
@@ -162,6 +170,7 @@ impl Vim {
             Some(Mode::Replace) => "REPLACE (F6)",
             Some(Mode::Visual) => "VISUAL (F6)",
             Some(Mode::VisualLine) => "VISUAL LINE (F6)",
+            Some(Mode::VisualBlock) => "VISUAL BLOCK (F6)",
         }
     }
 

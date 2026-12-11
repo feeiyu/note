@@ -124,6 +124,19 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
+        if !self.vim.accepts_text()
+            && key.key == "q"
+            && key.modifiers.control
+            && key.modifiers.number_of_modifiers() == 1
+        {
+            let target = if self.vim.mode() == Some(Mode::VisualBlock) {
+                Mode::Normal
+            } else {
+                Mode::VisualBlock
+            };
+            self.execute_vim_command(Command::SetMode(Some(target)), cx);
+            return true;
+        }
         if self.vim.mode() == Some(Mode::Normal)
             && key.key == "tab"
             && !key.modifiers.control
@@ -246,6 +259,7 @@ impl Editor {
         if changes {
             self.begin_vim_change(command);
         }
+        let block = self.visual_block().is_some();
         match command {
             Command::PassThrough | Command::Consumed => {}
             Command::SelectOccurrences { .. } | Command::InsertOnSelectedLines(_) => {
@@ -301,6 +315,12 @@ impl Editor {
                 self.vim_search(kind, backward, count, operator, cx);
             }
         }
+        if block && self.vim.mode() == Some(Mode::Normal) && self.has_multi_cursor() {
+            // The row selections were one rectangle, not independent Normal carets.
+            let first = self.cursor_endpoints().min_by_key(|e| e.head).unwrap();
+            self.install_cursor_endpoints(vec![first]);
+            self.reveal_cursor();
+        }
         if changes && !matches!(self.vim.mode(), Some(Mode::Insert | Mode::Replace)) {
             self.finish_vim_change();
         }
@@ -311,6 +331,398 @@ impl Editor {
 mod tests {
     use super::{Editor, Mode};
     use gpui::{point, px, size};
+
+    #[gpui::test]
+    fn visual_block_stops_on_empty_rows_but_not_rendered_gaps(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        for source_mode in [false, true] {
+            let (editor, visual) =
+                crate::basic_shortcut_tests::focused_editor(cx, "ab\n\n\ncd", |e| {
+                    e.source_mode = source_mode;
+                    e.vim.set_mode(Some(Mode::Normal));
+                    crate::selection::wait_for_selection_index(e);
+                });
+            visual.simulate_resize(size(px(900.), px(500.)));
+            let rows: Vec<usize> =
+                editor.read_with(visual, |e, _| e.painted.iter().map(|r| r.row).collect());
+            assert_eq!(
+                rows,
+                if source_mode {
+                    vec![0, 1, 2, 3]
+                } else {
+                    vec![0, 1, 3]
+                }
+            );
+            visual.simulate_keystrokes("l ctrl-q");
+            for (key, row) in rows
+                .iter()
+                .skip(1)
+                .map(|&r| ("j", r))
+                .chain(rows.iter().rev().skip(1).map(|&r| ("k", r)))
+            {
+                visual.simulate_keystrokes(key);
+                visual.update(|window, cx| {
+                    let e = editor.read(cx);
+                    assert_eq!(e.buffer.rope().char_to_line(e.cursor), row);
+                    let bounds = e.painted.iter().find(|r| r.row == row).unwrap().bounds;
+                    let caret = e.cursor_targets.focused(window).unwrap();
+                    assert!(bounds.contains(&caret.position.unwrap()));
+                });
+            }
+            visual.simulate_keystrokes("3 j y");
+            editor.read_with(visual, |_, cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().unwrap(),
+                    if source_mode { "b\n\n\nd" } else { "b\n\nd" }
+                );
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn visual_block_edits_only_selected_columns(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "abcd\r\nx\r\n\r\nα👩‍💻e\u{301}z";
+        for source_mode in [true, false] {
+            let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+                e.source_mode = source_mode;
+                e.vim.set_mode(Some(Mode::Normal));
+            });
+            visual.simulate_keystrokes("l ctrl-q l 3 j");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.vim.mode(), Some(Mode::VisualBlock));
+                assert!(e.status_summary().contains("VISUAL BLOCK"));
+                let mut slices: Vec<_> = e.cursor_ranges().collect();
+                slices.sort_by_key(|r| r.start);
+                assert_eq!(
+                    slices
+                        .iter()
+                        .map(|r| e.buffer.rope().slice(r.clone()).to_string())
+                        .collect::<Vec<_>>(),
+                    if source_mode {
+                        vec!["bc", "", "", "👩‍💻e\u{301}"]
+                    } else {
+                        vec!["bc", "", "👩‍💻e\u{301}"]
+                    }
+                );
+            });
+            visual.simulate_keystrokes("o d");
+            editor.read_with(visual, |e, cx| {
+                assert_eq!(e.buffer.rope().to_string(), "ad\r\nx\r\n\r\nαz");
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().unwrap(),
+                    if source_mode {
+                        "bc\n\n\n👩‍💻e\u{301}"
+                    } else {
+                        "bc\n\n👩‍💻e\u{301}"
+                    }
+                );
+                assert_eq!(e.vim.mode(), Some(Mode::Normal));
+                assert!(!e.has_multi_cursor());
+            });
+            visual.simulate_keystrokes("u");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), source);
+                assert!(!e.has_multi_cursor());
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn visual_block_tracks_table_column_and_cell_offset(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "|姓名 | 年龄 | 城市 |\n|------|------|------|\n| Alice | 28 | Beijing |\n| Bob | 6 | Shanghai |\n| Carol | 25 | Shenzhen |";
+        for source_mode in [false, true] {
+            let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+                e.source_mode = source_mode;
+                e.vim.set_mode(Some(Mode::Normal));
+                e.cursor = source[..source.find("Beijing").unwrap()].chars().count();
+                e.anchor = e.cursor;
+                crate::selection::wait_for_selection_index(e);
+            });
+            visual.simulate_keystrokes("ctrl-q j j");
+            editor.read_with(visual, |e, _| {
+                let mut ranges: Vec<_> = e.cursor_ranges().collect();
+                ranges.sort_by_key(|r| r.start);
+                assert_eq!(
+                    ranges
+                        .into_iter()
+                        .map(|r| e.buffer.rope().slice(r).to_string())
+                        .collect::<Vec<_>>(),
+                    ["B", "S", "S"]
+                );
+            });
+            visual.simulate_keystrokes("l o l y");
+            editor.read_with(visual, |_, cx| {
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "e\nh\nh");
+            });
+            visual.simulate_keystrokes("ctrl-q 2 down right d");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(
+                    e.buffer.rope().to_string(),
+                    source
+                        .replace("Beijing", "Bjing")
+                        .replace("Shanghai", "Snghai")
+                        .replace("Shenzhen", "Snzhen")
+                );
+            });
+            visual.simulate_keystrokes("u");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), source)
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn visual_block_word_motions_stay_in_the_table_column(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "|姓名 | 年龄 | 城市 |\n|------|------|------|\n| Alice | 28 | Beijing |\n| Bob | 6 | Shanghai |\n| Carol | 25 | Shenzhen |\n";
+        for source_mode in [false, true] {
+            for (cities, keys, expected) in [
+                ("Shenzhen", "ctrl-q j j w", "Beijing\nShanghai\nShenzhen"),
+                // An internal word boundary still takes precedence over the cell edge.
+                ("New York", "ctrl-q 2 j w", "Beiji\nShang\nNew Y"),
+                ("New York", "ctrl-q 2 j 2 w b", "Beiji\nShang\nNew Y"),
+            ] {
+                let source = source.replace("Shenzhen", cities);
+                let (editor, visual) =
+                    crate::basic_shortcut_tests::focused_editor(cx, &source, |e| {
+                        e.source_mode = source_mode;
+                        e.vim.set_mode(Some(Mode::Normal));
+                        e.cursor = source[..source.find("Beijing").unwrap()].chars().count();
+                        e.anchor = e.cursor;
+                        crate::selection::wait_for_selection_index(e);
+                    });
+                visual.simulate_keystrokes(keys);
+                visual.simulate_keystrokes("y");
+                editor.read_with(visual, |e, cx| {
+                    assert_eq!(
+                        cx.read_from_clipboard().unwrap().text().as_deref(),
+                        Some(expected),
+                        "{keys} source_mode={source_mode}"
+                    );
+                    assert_eq!(e.buffer.rope().to_string(), source);
+                });
+                visual.update(|window, _| window.remove_window());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn visual_block_keeps_row_origins_across_table_edges(cx: &mut gpui::TestAppContext) {
+        use gpui::IntoElement;
+        cx.update(theme::init);
+        let table = "|姓名 | 年龄 | 城市 |\n|------|------|------|\n| Alice | 28 | Beijing |\n| Bob | 6 | Shanghai |\n| Carol | 25 | Shenzhen |";
+        for suffix in ["\n", "\n\n- After the table", ""] {
+            let source = format!("Before the table\n\n{table}{suffix}");
+            let at = |s: &str| source[..source.find(s).unwrap()].chars().count();
+            for source_mode in [false, true] {
+                let (editor, visual) =
+                    crate::basic_shortcut_tests::focused_editor(cx, &source, |e| {
+                        e.source_mode = source_mode;
+                        e.vim.set_mode(Some(Mode::Normal));
+                        e.cursor = at("Beijing");
+                        e.anchor = e.cursor;
+                        crate::selection::wait_for_selection_index(e);
+                    });
+                let mut extended = vec!["Beijing", "Shanghai", "Shenzhen"];
+                let head = match suffix {
+                    "" => at("Shenzhen") + 7,
+                    "\n" => {
+                        extended.push("");
+                        source.chars().count()
+                    }
+                    _ if source_mode => {
+                        extended.push("");
+                        at("- After") - 1
+                    }
+                    _ => {
+                        extended.push("After th");
+                        at("After") + 7
+                    }
+                };
+                let mut reversed = vec!["Before t"];
+                if source_mode {
+                    reversed.push("");
+                }
+                reversed.push("城市");
+                reversed.extend(&extended);
+                for (keys, head, expected) in [
+                    ("ctrl-q j j w j", head, extended),
+                    ("o 9 9 up 0", at("Before"), reversed),
+                ] {
+                    visual.simulate_keystrokes(keys);
+                    visual.draw(point(px(0.), px(0.)), size(px(900.), px(500.)), |_, _| {
+                        editor.clone().into_any_element()
+                    });
+                    visual.update(|window, cx| {
+                        let e = editor.read(cx);
+                        let rope = e.buffer.rope();
+                        let mut ranges = e.cursor_ranges().collect::<Vec<_>>();
+                        ranges.sort_by_key(|r| r.start);
+                        assert_eq!(
+                            ranges
+                                .into_iter()
+                                .map(|r| rope.slice(r).to_string())
+                                .collect::<Vec<_>>(),
+                            expected,
+                            "{keys} suffix={suffix:?}"
+                        );
+                        assert_eq!(e.cursor, head);
+                        let target = e.cursor_targets.focused(window).unwrap();
+                        assert!(target.block_content.is_some());
+                        let row = e
+                            .painted
+                            .iter()
+                            .find(|r| r.contains(rope.char_to_byte(head)))
+                            .unwrap();
+                        assert!(row.bounds.contains(&target.position.unwrap()));
+                    });
+                }
+                visual.update(|window, _| window.remove_window());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn visual_block_remembers_two_tables_and_rendered_list_bodies(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "| Key | City |\n|---|---|\n| a | 北京 |\n\n- **项目**\n\n1. [清单](url)\n\n| Name | Price |\n|---|---|\n| Fruit | 12 |\n\nEnd";
+        let at = |s: &str| source[..source.find(s).unwrap()].chars().count();
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+            e.vim.set_mode(Some(Mode::Normal));
+            e.cursor = at("北京");
+            e.anchor = e.cursor;
+            crate::selection::wait_for_selection_index(e);
+        });
+        visual.simulate_keystrokes("ctrl-q");
+        for (key, word) in [
+            ("j", "项目"),
+            ("j", "清单"),
+            ("j", "Name"),
+            ("j", "Fruit"),
+            ("j", "End"),
+            ("k", "Fruit"),
+            ("k", "Name"),
+            ("k", "清单"),
+            ("k", "项目"),
+            ("k", "北京"),
+        ] {
+            visual.simulate_keystrokes(key);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.cursor, at(word), "{key} to {word}")
+            });
+        }
+        visual.simulate_keystrokes("5 j d");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(
+                e.buffer.rope().to_string(),
+                source
+                    .replace("北京", "京")
+                    .replace("项目", "目")
+                    .replace("清单", "单")
+                    .replace("Name", "ame")
+                    .replace("Fruit", "ruit")
+                    .replace("End", "nd")
+            );
+        });
+        visual.simulate_keystrokes("u");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), source)
+        });
+    }
+
+    #[gpui::test]
+    fn visual_block_skips_table_separator_and_missing_cells(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "| title | 香港岛 |\r\n|---|---|\r\n| Alice | 上海市 |\r\n| B | x |\r\n| no city |\r\n| C | 深圳市 |";
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+            e.vim.set_mode(Some(Mode::Normal));
+            e.cursor = source[..source.find('市').unwrap()].chars().count();
+            e.anchor = e.cursor;
+            crate::selection::wait_for_selection_index(e);
+        });
+        // The active end on the short cell is an empty range before its
+        // padding. A must insert there, not one grapheme past it.
+        visual.simulate_keystrokes("ctrl-q j shift-a Q escape");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(
+                e.buffer.rope().to_string(),
+                source.replace("上海市", "上海市Q").replace("x |", "xQ |")
+            );
+        });
+        visual.simulate_keystrokes("u escape");
+        editor.update(visual, |e, _| {
+            e.cursor = source[..source.find('市').unwrap()].chars().count();
+            e.anchor = e.cursor;
+        });
+        visual.simulate_keystrokes("ctrl-q k o 2 j x");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(
+                e.buffer.rope().to_string(),
+                source.replace(['岛', '市'], "")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn visual_block_shortcut_is_scoped_to_vim_command_modes(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        for mode in [
+            None,
+            Some(Mode::Insert),
+            Some(Mode::Replace),
+            Some(Mode::Normal),
+        ] {
+            let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, "abc", |e| {
+                e.vim.set_mode(mode);
+            });
+            let keys = if mode == Some(Mode::Normal) {
+                "alt-q ctrl-shift-q"
+            } else {
+                "ctrl-q"
+            };
+            visual.simulate_keystrokes(keys);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.vim.mode(), mode);
+                assert_eq!(e.buffer.rope().to_string(), "abc");
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn visual_block_switches_kinds_and_edits_parallel_rows(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        for (keys, expected) in [
+            ("l ctrl-q j l shift-i X escape", "aXbcd\neXfgh\nijkl"),
+            ("l ctrl-q j l shift-a X escape", "abcXd\nefgXh\nijkl"),
+            ("l ctrl-q j l c X escape", "aXd\neXh\nijkl"),
+            ("l v j ctrl-q l o v d", "ah\nijkl"),
+            ("l ctrl-q j ctrl-q x", "abcd\negh\nijkl"),
+            ("l ctrl-q j escape x", "abcd\negh\nijkl"),
+            ("l ctrl-q j l y shift-g shift-p", "abcd\nefgh\nbcijkl\nfg"),
+            (
+                "l ctrl-q down right y shift-g $ p",
+                "abcd\nefgh\nijklbc\n    fg",
+            ),
+            ("l ctrl-q j l d .", "a\ne\nijkl"),
+        ] {
+            let source = "abcd\nefgh\nijkl";
+            let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+                e.source_mode = true;
+                e.vim.set_mode(Some(Mode::Normal));
+            });
+            visual.simulate_keystrokes(keys);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), expected, "{keys}")
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
 
     #[gpui::test]
     fn code_visual_indent_uses_tabs_counts_and_undo(cx: &mut gpui::TestAppContext) {

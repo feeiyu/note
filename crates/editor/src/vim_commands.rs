@@ -2,7 +2,7 @@
 //! against the same rope, then committed as one editor transaction.
 use super::*;
 use crate::multi_cursor::{CursorEdit, Endpoints};
-use crate::vim_edit::{CHAR_REGISTER, LINE_REGISTER, vim_clipboard_parts};
+use crate::vim_edit::{BLOCK_REGISTER, CHAR_REGISTER, LINE_REGISTER, vim_clipboard_parts};
 use ::vim::{
     EditAction, InsertPosition, Mode, Motion, Object, Operator, Target, VisualOperation,
     line_bounds, operation_range,
@@ -163,6 +163,12 @@ impl MotionRows {
 
 impl Editor {
     pub(super) fn swap_vim_selection_ends(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut block) = self.visual_block().cloned() {
+            std::mem::swap(&mut block.rect.anchor, &mut block.rect.head);
+            self.install_visual_block(block);
+            self.cursor_set_changed(true, cx);
+            return;
+        }
         let endpoints = self
             .cursor_endpoints()
             .map(|e| Endpoints {
@@ -217,6 +223,18 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let visible = !self.source_mode && self.code_language.is_none();
+        if let Some(mut block) = self.visual_block().cloned() {
+            block.move_by(self, motion, count);
+            if let Some(field) = self.code_language_range() {
+                let head = block
+                    .offset(&self.buffer.snapshot(), block.rect.head)
+                    .clamp(field.start, field.end);
+                block.move_to(self, head);
+            }
+            self.install_visual_block(block);
+            self.cursor_set_changed(true, cx);
+            return;
+        }
         if visible
             && motion == Motion::Down
             && !self.vim.is_visual()
@@ -299,11 +317,12 @@ impl Editor {
         if targets.iter().all(Option::is_none) {
             return;
         }
+        let block = self.visual_block().is_some();
         let targets: Vec<_> = targets
             .into_iter()
             .map(|target| {
                 target.map(|(range, linewise)| {
-                    let range = if linewise {
+                    let range = if linewise || block {
                         range
                     } else {
                         // Source motions such as df- can stop inside a rule.
@@ -315,7 +334,9 @@ impl Editor {
             .collect();
         let rope = self.buffer.rope();
         let linewise = targets.iter().flatten().all(|(_, linewise)| *linewise);
-        let register = if linewise {
+        let register = if block {
+            BLOCK_REGISTER
+        } else if linewise {
             LINE_REGISTER
         } else {
             CHAR_REGISTER
@@ -356,7 +377,7 @@ impl Editor {
                     .chars()
                     .count();
                 let edit = CursorEdit::with_caret(plan.range, plan.replacement, caret);
-                if linewise || edit.range.is_empty() {
+                if linewise || block || edit.range.is_empty() {
                     edit
                 } else {
                     self.plan_user_edit(edit, true, operator == Operator::Change)
@@ -524,7 +545,17 @@ impl Editor {
         let Some(value) = item.text().filter(|s| !s.is_empty()) else {
             return;
         };
-        let (linewise, parts) = vim_clipboard_parts(&item, &value);
+        let (kind, parts) = vim_clipboard_parts(&item, &value);
+        let block_register = kind == Some(BLOCK_REGISTER);
+        if block_register
+            && !self.vim.is_visual()
+            && !self.has_multi_cursor()
+            && self.code_language.is_none()
+        {
+            self.paste_vim_block(&value, before, count, cx);
+            return;
+        }
+        let linewise = kind.map(|kind| kind == LINE_REGISTER);
         let additional = self.additional_cursors();
         let primary_rank =
             additional.partition_point(|entry| entry.range.start < self.selection().start);
@@ -536,13 +567,15 @@ impl Editor {
             .zip(self.cursor_ranges())
             .enumerate()
             .map(|(i, (e, range))| {
-                let value = if parts.len() == additional.len() + 1 {
+                let value = if parts.len() == additional.len() + 1
+                    || (block_register && !parts.is_empty() && self.visual_block().is_some())
+                {
                     let rank = if i == 0 {
                         primary_rank
                     } else {
                         i - usize::from(i <= primary_rank)
                     };
-                    &value[parts[rank].clone()]
+                    &value[parts[rank % parts.len()].clone()]
                 } else {
                     value.as_str()
                 };
@@ -606,7 +639,9 @@ impl Editor {
         if visual {
             self.copy_cursor_ranges(
                 self.cursor_ranges().collect(),
-                Some(if visual_line {
+                Some(if self.visual_block().is_some() {
+                    BLOCK_REGISTER
+                } else if visual_line {
                     LINE_REGISTER
                 } else {
                     CHAR_REGISTER
@@ -624,11 +659,58 @@ impl Editor {
         edit
     }
 
+    fn paste_vim_block(&mut self, value: &str, before: bool, count: usize, cx: &mut Context<Self>) {
+        use ::vim::BlockPoint;
+        let rope = self.buffer.rope();
+        let at = if before {
+            self.cursor
+        } else {
+            self.vim_insert_destination(InsertPosition::After, self.cursor)
+        };
+        let origin = BlockPoint::at(rope, at);
+        let mut edits = Vec::new();
+        let mut extension = String::new();
+        for (i, text) in value.split('\n').enumerate() {
+            let point = BlockPoint {
+                row: origin.row + i,
+                ..origin
+            };
+            if point.row >= rope.len_lines() {
+                extension.push_str(self.vim_eol());
+                extension.push_str(&" ".repeat(origin.column));
+                extension.push_str(&text.repeat(count));
+            } else {
+                let at = point.offset(rope);
+                let padding = origin.column - BlockPoint::at(rope, at).column;
+                let value = " ".repeat(padding) + &text.repeat(count);
+                edits.push(CursorEdit::with_caret(at..at, value, padding));
+            }
+        }
+        if !extension.is_empty() {
+            let end = rope.len_chars();
+            if let Some(last) = edits.last_mut().filter(|e| e.range.start == end) {
+                last.text.push_str(&extension);
+            } else {
+                edits.push(CursorEdit::with_caret(end..end, extension, 0));
+            }
+        }
+        self.apply_cursor_edits(edits, false, cx);
+        self.install_cursor_endpoints(vec![Endpoints::caret(self.cursor)]);
+    }
+
     pub(super) fn move_vim_cursors_to_matches(
         &mut self,
         positions: Vec<Option<usize>>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(mut block) = self.visual_block().cloned() {
+            if let Some(Some(position)) = positions.first() {
+                block.move_to(self, *position);
+                self.install_visual_block(block);
+                self.cursor_set_changed(true, cx);
+            }
+            return;
+        }
         let endpoints = self
             .cursor_endpoints()
             .zip(positions)

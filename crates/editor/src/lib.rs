@@ -59,6 +59,7 @@ mod toolbar;
 #[cfg(test)]
 mod typography_tests;
 mod vim;
+mod vim_block;
 mod vim_commands;
 mod vim_edit;
 mod vim_yank;
@@ -660,6 +661,9 @@ impl Editor {
     }
 
     fn selection(&self) -> Range<usize> {
+        if let Some(range) = self.primary_block_range() {
+            return self.language_clip(range);
+        }
         if let Some(range) = self
             .vim
             .selection(self.buffer.rope(), self.anchor, self.cursor)

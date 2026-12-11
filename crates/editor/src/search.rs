@@ -443,6 +443,7 @@ impl Editor {
                         // Preview highlights are enough for multiple cursors.
                         // Only the confirmed search may move or merge the set.
                         if !editor.has_multi_cursor()
+                            && editor.visual_block().is_none()
                             && let Some(position) = editor.vim_match_position(
                                 prompt.cursor,
                                 prompt.backward,
@@ -489,7 +490,7 @@ impl Editor {
             return;
         }
         if self.search.vim_results {
-            if self.has_multi_cursor() {
+            if self.has_multi_cursor() || self.visual_block().is_some() {
                 if self.search.vim_prompt.is_none() {
                     let positions = self
                         .cursor_endpoints()

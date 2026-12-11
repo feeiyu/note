@@ -3,7 +3,7 @@
 Press **F6** in the document to toggle Vim for the current tab. This override
 is not persisted. The persistent `vim_mode` setting (default `false`) controls
 documents opened afterward. The status bar displays NORMAL, INSERT, REPLACE,
-VISUAL, or VISUAL LINE.
+VISUAL, VISUAL LINE, or VISUAL BLOCK.
 
 Normal and Visual use a block cursor sized to the displayed grapheme, with
 inverse text like Zed. Insert, Vim-off, and search inputs retain a thin bar.
@@ -29,7 +29,8 @@ line or table-cell edge. In source mode the markers are ordinary characters.
 | Insert `j k` | Normal mode, like `Esc`; configurable with `vim_insert_exit` |
 | `v` | Toggle characterwise Visual mode (inclusive, reversible selection) |
 | `V` (Shift+V) | Toggle linewise Visual mode, including complete logical lines and their line endings |
-| Visual `v`, `V`, `o` | Switch selection kind without losing the anchor; repeat the current kind to exit; `o` swaps endpoints |
+| `Ctrl+Q` | Toggle Visual Block. Use `h j k l` or the arrows to select a rectangle. |
+| Visual `v`, `V`, `Ctrl+Q`, `o` | Switch selection kind without losing the anchor; repeat the current kind to exit; `o` swaps endpoints |
 | `g l` | In Normal mode, select the current word and its next whole-word occurrence. In Visual mode, add the next match; repeat to add more. |
 | `g L` | Like `g l`, but add the previous occurrence. |
 | `g >` / `g <` | Replace the newest selection with the next / previous occurrence, without changing the older selections. |
@@ -71,6 +72,25 @@ between table cells; a cross-cell Visual selection includes intervening Markdown
 Visual Line selects logical source lines, not soft-wrapped screen rows.
 `y` copies the selected range, `d` removes the selected lines, and `c` leaves
 an empty insertion line. Linewise changes preserve LF/CRLF line endings.
+
+Visual Block uses logical source rows in both editor views, not soft wraps or
+pixel positions. Each grapheme (including a tab) occupies one source column.
+Short rows are clipped at end of line and no row slice includes a newline.
+`j` / `k` can cross between prose, lists and multiple Markdown tables. Each
+table remembers its own column: starting in a cell uses that column; entering
+a new table vertically uses its first column. Returning to a table preserves
+the same alignment. Within that table, offsets start at each cell's content;
+`w` on the last word stops at the last character, not at the pipe.
+
+Prose rows share a text-relative origin. In rendered view column zero is the
+first body character, not a list bullet, heading marker, or quote prefix. In
+source view these markers are literal. `j` / `k` stop on visible empty lines;
+only a paragraph separator rendered as spacing has no caret stop. Source view
+keeps every blank line. Table delimiters and rows missing the selected cell
+are still skipped. Skipped rows aren't copied or edited.
+`I` / `A` insert at the left / right edge of each slice; `c` replaces the slices
+together. `y` and `d` copy the rows in document order. At a single Normal caret,
+`p` / `P` paste that block across successive rows, padding short lines as needed.
 
 In rendered Markdown, Normal-mode `j` / `k` and `↑` / `↓` skip the code block's
 language field. In Insert mode, `↑` / `↓` can enter the field without leaving
@@ -240,5 +260,5 @@ toggling in both rendered and source modes; the redundant Python smoke
 script has been removed. See [testing](testing.md).
 
 This is not a full Vim port: marks/jump lists, named/numbered registers, macros,
-Visual Block, Ex commands, general custom keymaps, and vimrc are not implemented.
+Ex commands, general custom keymaps, and vimrc are not implemented.
 Only the Insert-to-Normal mapping described above is configurable.

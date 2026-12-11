@@ -57,10 +57,7 @@ impl Editor {
     /// Host selections are half-open; Vim Visual endpoints are inclusive.
     /// Keep text-entry modes unchanged so selecting there still replaces text.
     pub(super) fn adopt_host_selection(&mut self) {
-        if matches!(
-            self.vim.mode(),
-            Some(vim::Mode::Normal | vim::Mode::Visual | vim::Mode::VisualLine)
-        ) {
+        if !self.vim.accepts_text() {
             if self.anchor == self.cursor {
                 self.vim.set_mode(Some(vim::Mode::Normal));
             } else {

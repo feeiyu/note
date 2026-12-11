@@ -209,6 +209,7 @@ impl Editor {
                     vim::Mode::Replace => "REPLACE",
                     vim::Mode::Visual => "VISUAL",
                     vim::Mode::VisualLine => "VISUAL LINE",
+                    vim::Mode::VisualBlock => "VISUAL BLOCK",
                 };
                 format!("{label} · {position}")
             }

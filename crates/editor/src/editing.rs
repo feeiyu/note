@@ -302,6 +302,11 @@ impl Editor {
         self.project_row_inner(row, column, true, Some(self.cursor))
     }
 
+    /// A block row's alignment must not depend on which end currently has focus.
+    pub(super) fn project_block_row(&self, row: usize) -> (usize, Projection) {
+        self.project_row_inner(row, 0, true, None)
+    }
+
     pub(crate) fn project_display_row(&self, row: usize, column: usize) -> (usize, Projection) {
         self.project_row_inner(row, column, false, Some(self.cursor))
     }
