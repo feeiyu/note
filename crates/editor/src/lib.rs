@@ -27,6 +27,7 @@ mod layout;
 mod list;
 #[cfg(test)]
 mod list_tests;
+mod markdown_link;
 mod math_expression;
 mod math_prediction;
 mod media;
@@ -84,12 +85,18 @@ pub(crate) const GUTTER: f32 = 72.;
 
 pub enum EditorEvent {
     OpenFiles(Vec<PathBuf>),
+    OpenMarkdownLink {
+        path: PathBuf,
+        heading: Option<String>,
+    },
     FileLoaded,
     NewFile,
     CloseFile,
     CycleTab(isize),
     ExternalChange,
-    ShowComments { focus_draft: bool },
+    ShowComments {
+        focus_draft: bool,
+    },
     Saved,
 }
 
@@ -185,6 +192,7 @@ pub struct Editor {
     recovery_selection: Option<(usize, usize)>,
     recovery_scroll: Option<ScrollPosition>,
     pending_search_result: Option<(usize, Range<usize>)>,
+    pending_link_heading: Option<String>,
     external: external::ExternalState,
     comments: comments::Comments,
     status: String,
@@ -377,6 +385,7 @@ impl Editor {
             recovery_selection: None,
             recovery_scroll: None,
             pending_search_result: None,
+            pending_link_heading: None,
             external: Default::default(),
             comments: Default::default(),
             status: i18n::t!("status.ready").into(),
@@ -651,6 +660,7 @@ impl Editor {
             if self.accept_display_analysis(result) && self.waiting_for_first_analysis {
                 self.waiting_for_first_analysis = false;
             }
+            self.apply_pending_link_heading(cx);
             cx.notify();
         }
         if let Some(preview) = self.worker.as_ref().and_then(LanguageWorker::take_preview)
@@ -1117,7 +1127,10 @@ impl Editor {
                                 editor.reveal_search_result(line, columns, cx);
                             }
                         }
-                        Err(error) => editor.status = i18n::t!("status.open_failed", error = error),
+                        Err(error) => {
+                            editor.pending_link_heading = None;
+                            editor.status = i18n::t!("status.open_failed", error = error);
+                        }
                     }
                     cx.notify();
                 })

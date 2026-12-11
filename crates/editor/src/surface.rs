@@ -51,8 +51,12 @@ impl Editor {
         })
     }
 
-    pub(crate) fn link_at(&self, pointer: Point<Pixels>) -> Option<&str> {
-        self.displayed_link_at(pointer)?.external_url()
+    pub(super) fn link_at(&self, pointer: Point<Pixels>) -> Option<markdown_link::Target> {
+        let link = self.displayed_link_at(pointer)?;
+        let target = markdown_link::Target::parse(&link.destination)?;
+        // Embedded sticky notes do not own a document tab or a relative file base.
+        (!matches!(target, markdown_link::Target::Document(..)) || self.embedded.is_none())
+            .then_some(target)
     }
 
     pub(crate) fn footnote_at(&self, pointer: Point<Pixels>) -> Option<usize> {
@@ -2518,9 +2522,9 @@ impl Editor {
         if !event.modifiers.shift
             && (event.modifiers.control || event.modifiers.platform)
             && event.click_count == 1
-            && let Some(url) = self.link_at(event.position)
+            && let Some(target) = self.link_at(event.position)
         {
-            cx.open_url(url);
+            self.follow_link(target, cx);
             cx.stop_propagation();
             return;
         }
@@ -3802,7 +3806,12 @@ mod tests {
                 let link = &row.projection.links[0];
                 let target = row.layout.selection(link.display.clone(), row.origin)[0].center();
                 assert_eq!(e.surface_cursor(target), CursorStyle::PointingHand);
-                assert_eq!(e.link_at(target), Some("https://zed.dev"));
+                assert_eq!(
+                    e.link_at(target),
+                    Some(crate::markdown_link::Target::External(
+                        "https://zed.dev".into()
+                    ))
+                );
                 let outside = row.origin + point(row.bounds.size.width, px(10.));
                 assert!(e.link_at(outside).is_none());
                 e.mouse_down(

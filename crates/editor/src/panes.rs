@@ -339,12 +339,16 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reveal_heading_row(row, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    pub(super) fn reveal_heading_row(&mut self, row: usize, cx: &mut Context<Self>) {
         let row = row.min(self.buffer.rope().len_lines() - 1);
         self.top = row;
         self.column = 0;
         self.top_offset = 0.;
         self.move_cursor(self.visual_edge(row, false), false, cx);
-        window.focus(&self.focus, cx);
     }
 
     pub(super) fn toggle_outline_panel(&mut self, cx: &mut Context<Self>) {

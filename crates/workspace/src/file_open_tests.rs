@@ -11,6 +11,86 @@ use text::Rope;
 
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="red"/></svg>"#;
 
+#[gpui::test]
+fn markdown_document_links_navigate_reuse_tabs_and_confirm_creation(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        settings::update(cx, |settings| settings.source_mode = false);
+    });
+    let root = tempfile::tempdir().unwrap();
+    let source =
+        "# Home\n\n[other][ref]\n\n[local](#home)\n\n[new](sub/new)\n\n[ref]: guide%20book#安装-1";
+    let guide = "# 安装\n\nintro\n\n## **安装**\n";
+    let home = root.path().join("home.md");
+    let target = root.path().join("guide book.md");
+    std::fs::write(&home, source).unwrap();
+    std::fs::write(&target, guide).unwrap();
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(vec![home], window, cx));
+    visual.simulate_resize(size(px(1000.), px(760.)));
+    let editor = workspace.read_with(visual, |w, _| w.tabs[0].editor.text().unwrap().clone());
+    let follow = |label: &str, visual: &mut gpui::VisualTestContext| {
+        visual.run_until_parked();
+        let offset = source.find(label).unwrap() + 1;
+        let point = editor.update_in(visual, |e, window, cx| {
+            e.bounds_for_range(offset..offset, Default::default(), window, cx)
+                .unwrap()
+                .center()
+        });
+        visual.simulate_click(
+            point,
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        visual.run_until_parked();
+    };
+    visual.run_until_parked();
+    let toggle = visual
+        .debug_bounds("toggle-outline-panel")
+        .unwrap()
+        .center();
+    visual.simulate_click(toggle, Default::default());
+    wait_for_outline_heading(visual, true);
+    for _ in 0..2 {
+        follow("other", visual);
+        wait_for_outline_heading(visual, true);
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.tabs.len(), 2);
+            let active = w.active_menu_document().unwrap().text().unwrap().read(cx);
+            assert_eq!(
+                active.path(),
+                Some(target.canonicalize().unwrap().as_path())
+            );
+            assert!(active.recovery_view().0 >= guide[..guide.find("##").unwrap()].chars().count());
+            assert!(!active.is_dirty());
+        });
+        visual.simulate_keystrokes("ctrl-shift-tab");
+    }
+    visual.simulate_keystrokes("ctrl-end");
+    follow("local", visual);
+    assert!(editor.read_with(visual, |e, _| e.recovery_view().0 < "# Home".len()));
+
+    let new = root.path().join("sub/new.md");
+    follow("new", visual);
+    visual.simulate_prompt_answer(i18n::t!("common.cancel"));
+    visual.run_until_parked();
+    assert!(!new.parent().unwrap().exists());
+    follow("new", visual);
+    visual.simulate_prompt_answer(i18n::t!("files.new_file"));
+    visual.run_until_parked();
+    assert_eq!(std::fs::read(&new).unwrap(), b"");
+    workspace.read_with(visual, |w, cx| {
+        assert_eq!(w.tabs.len(), 3);
+        assert_eq!(
+            w.active_menu_document().unwrap().read(cx).path(),
+            Some(new.canonicalize().unwrap().as_path())
+        );
+    });
+    visual.update(|window, _| window.remove_window());
+}
+
 pub(super) fn wait_for_outline_heading(visual: &mut gpui::VisualTestContext, visible: bool) {
     // The Markdown worker runs on a native thread; the view polls its result
     // on the GPUI test clock.

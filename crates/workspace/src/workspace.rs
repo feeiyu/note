@@ -828,6 +828,9 @@ impl Workspace {
                             workspace.open_path(path.clone(), window, cx);
                         }
                     }
+                    EditorEvent::OpenMarkdownLink { path, heading } => {
+                        workspace.follow_markdown_link(path.clone(), heading.clone(), window, cx)
+                    }
                     EditorEvent::FileLoaded => workspace.file_loaded(id),
                     EditorEvent::ExternalChange => {
                         let name = editor.read(cx).display_name();
@@ -988,7 +991,7 @@ impl Workspace {
 
     /// `path` and the requested paths in the tab list are already canonical;
     /// tab lookup must not query the filesystem (particularly for network drives).
-    fn open_file_tab(
+    pub(super) fn open_file_tab(
         &mut self,
         path: PathBuf,
         regular_file: bool,

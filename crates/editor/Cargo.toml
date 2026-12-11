@@ -10,6 +10,8 @@ benchmarks = ["test-support", "dep:serde_json", "dep:gpui_platform"]
 
 [dependencies]
 file_paths.workspace = true
+percent-encoding = "2"
+url = "2"
 i18n.workspace = true
 text.workspace = true
 note_comments.workspace = true

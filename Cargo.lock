@@ -1817,6 +1817,7 @@ dependencies = [
  "media",
  "mermaid",
  "note_comments",
+ "percent-encoding",
  "regex",
  "serde",
  "serde_json",
@@ -1827,6 +1828,7 @@ dependencies = [
  "ui",
  "unicode-linebreak",
  "unicode-segmentation",
+ "url",
  "vim",
 ]
 
