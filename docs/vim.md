@@ -36,6 +36,7 @@ line or table-cell edge. In source mode the markers are ordinary characters.
 | `g a` | Select all occurrences of the current word or Visual selection. The current match stays primary. |
 | Visual `I` / `A` | Start Insert before / after each selected range, without replacing it. |
 | Visual `g I` / `g A` | Start Insert at the first nonblank character / end of each selected logical line. |
+| Normal `Tab` / `Shift+Tab` | Jump to the start of the next / previous cell in a rendered table. Wrap between rows, skip the delimiter row, and stop at the table boundary without editing. |
 | `h j k l`, arrows | Logical lines in source mode; visible-line/code-block/table navigation in rendered mode |
 | `w b e`, `W B E` | Word start/back/end; uppercase ignores punctuation |
 | `0`, `^`, `$` | Start, first nonblank, last character of line |
@@ -80,6 +81,12 @@ After `g l`, use `c` to replace all selections, `d` or `x` to delete them,
 or `y` to copy them. Use `I` or `A` to add text without replacing the matches:
 `g l g l A` appends at the end of up to three occurrences.
 `g I` and `g A` work in both Visual and Visual Line, including reversed selections.
+In a rendered table, `g I` inserts at the start of the first cell on each selected
+row, and `g A` appends to the last cell. Both skip the header delimiter row.
+Returning to Normal with `Esc` at the start of a cell leaves the cursor on its
+first character. Normal `A` then appends inside the last cell of each cursor's
+row, before the closing pipe.
+`g l` can match text in different cells, but a match cannot span cell boundaries.
 
 Visual and Insert preserve the cursor set when you return to Normal with
 `Esc` (or the configured Insert exit sequence). In Normal, motions, operators,

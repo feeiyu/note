@@ -446,11 +446,16 @@ impl Editor {
                     };
                 }
                 let mut head = e.head;
-                if escape
-                    && matches!(previous, Some(Mode::Insert | Mode::Replace))
-                    && head > rope.line_to_char(rope.char_to_line(head))
-                {
-                    head = text::grapheme_boundary(rope, head, false);
+                if escape && matches!(previous, Some(Mode::Insert | Mode::Replace)) {
+                    let start = self.cell_at(head).map_or_else(
+                        || rope.line_to_char(rope.char_to_line(head)),
+                        |(_, cell)| rope.byte_to_char(cell.bytes.start),
+                    );
+                    head = if head > start {
+                        text::grapheme_boundary(rope, head, false).max(start)
+                    } else {
+                        start
+                    };
                 }
                 if mode == Some(Mode::Normal) {
                     head = self.vim_normal_at(head);
@@ -501,9 +506,7 @@ impl Editor {
                 // Normal `a` advances one source grapheme. That can land
                 // inside a rendered marker (e.g. between `-` and its space).
                 // Visual `A` already has the selection's exclusive end.
-                let head = if position == InsertPosition::First {
-                    self.rendered_line_insert_start(head)
-                } else if (position == InsertPosition::After && !self.vim.is_visual())
+                let head = if (position == InsertPosition::After && !self.vim.is_visual())
                     || self.code_language.is_some()
                 {
                     self.rendered_caret(head)
@@ -524,7 +527,24 @@ impl Editor {
         {
             return rule.end;
         }
-        position.destination(self.buffer.rope(), head)
+        let rope = self.buffer.rope();
+        let raw = position.destination(rope, head);
+        // Vim line edges belong to the visible row. Never insert on the
+        // other side of its outer pipe, even after returning to Normal.
+        if matches!(position, InsertPosition::First | InsertPosition::End)
+            && let Some((_, cell)) = self.cell_at(raw)
+        {
+            return rope.byte_to_char(if position == InsertPosition::First {
+                cell.bytes.start
+            } else {
+                cell.bytes.end
+            });
+        }
+        if position == InsertPosition::First {
+            self.rendered_line_insert_start(raw)
+        } else {
+            raw
+        }
     }
 
     fn can_add_cursors(&self) -> bool {
@@ -698,16 +718,27 @@ impl Editor {
         let snapshot = self.buffer.snapshot();
         let rope = &snapshot.rope;
         let row = rope.char_to_line(range.start);
-        if !self.editable_cursor_block(&snapshot, row) {
-            return false;
-        }
-        if self
-            .plain_edit_body(row)
-            .is_some_and(|body| body.range.contains(&range.start) && range.end <= body.range.end)
-        {
-            return true;
-        }
-        let (start, projection) = self.project_position(range.start);
+        let (start, projection) = if self.editable_cursor_block(&snapshot, row) {
+            if self.plain_edit_body(row).is_some_and(|body| {
+                body.range.contains(&range.start) && range.end <= body.range.end
+            }) {
+                return true;
+            }
+            self.project_position(range.start)
+        } else {
+            // A table is not an editable text block, but each rendered cell
+            // is. cell_at also snaps pipes and padding to the nearest cell.
+            let Some((_, cell)) = self.cell_at(range.start) else {
+                return false;
+            };
+            if rope.char_to_byte(range.start) < cell.bytes.start
+                || rope.char_to_byte(range.end) > cell.bytes.end
+            {
+                return false;
+            }
+            let (base, _, projection) = self.project_cell(&cell);
+            (base, projection)
+        };
         let start_byte = rope.char_to_byte(range.start).saturating_sub(start);
         let end_byte = rope.char_to_byte(range.end).saturating_sub(start);
         if let Some(rule) = projection.rule_source() {
@@ -823,16 +854,10 @@ impl Editor {
         let primary_row = rope.char_to_line(self.cursor);
         let mut positions = Vec::new();
         for row in rows {
-            let raw = edge.destination(rope, rope.line_to_char(row));
-            if !self.editable_cursor_range(&(raw..raw)) {
-                continue;
-            }
-            let position = if edge == InsertPosition::First {
-                self.rendered_line_insert_start(raw)
-            } else {
-                raw
-            };
-            if rope.char_to_line(position) == row {
+            let position = self.vim_insert_destination(edge, rope.line_to_char(row));
+            if rope.char_to_line(position) == row
+                && self.editable_cursor_range(&(position..position))
+            {
                 positions.push((row, position..position));
             }
         }
@@ -1954,6 +1979,137 @@ mod tests {
     }
 
     #[gpui::test]
+    fn table_line_insert_escape_and_normal_append(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "|姓名 | 年龄 | 城市 |\n|------|------|------|\n| Alice | 28 | Beijing |\n| Bob | 32 | Shanghai |\n| Carol | 25 | Shenzhen |";
+        let (editor, visual) = focused_editor(cx, source, |e| {
+            e.vim.set_mode(Some(Mode::Normal));
+            e.cursor = source[..source.find("Alice").unwrap()].chars().count();
+            e.anchor = e.cursor;
+            crate::selection::wait_for_selection_index(e);
+        });
+        draw(&editor, visual);
+        visual.simulate_keystrokes("shift-v j j g shift-i escape");
+        for (keys, column, end, mode) in [
+            ("", 0, false, Mode::Normal),
+            ("shift-a", 2, true, Mode::Insert),
+        ] {
+            if !keys.is_empty() {
+                visual.simulate_keystrokes(keys);
+            }
+            draw(&editor, visual);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.vim.mode(), Some(mode));
+                assert_eq!(e.buffer.rope().to_string(), source);
+                let mut rows = Vec::new();
+                for cursor in e.cursor_endpoints() {
+                    let (_, cell) = e.cell_at(cursor.head).unwrap();
+                    rows.push(cell.row);
+                    assert_eq!(cell.column, column);
+                    let byte = e.buffer.rope().char_to_byte(cursor.head);
+                    assert_eq!(
+                        byte,
+                        if end {
+                            cell.bytes.end
+                        } else {
+                            cell.bytes.start
+                        }
+                    );
+                    let painted = e
+                        .painted
+                        .iter()
+                        .find(|p| {
+                            p.row == cell.row && p.table.as_ref().is_some_and(|(_, c)| *c == column)
+                        })
+                        .unwrap();
+                    assert_eq!(painted.source_byte, cell.bytes.start);
+                    assert!(painted.contains(byte));
+                }
+                rows.sort_unstable();
+                assert_eq!(rows, [2, 3, 4]);
+            });
+        }
+        visual.simulate_keystrokes("1 escape");
+        editor.read_with(visual, |e, _| {
+            let expected = source
+                .replace("Beijing", "Beijing1")
+                .replace("Shanghai", "Shanghai1")
+                .replace("Shenzhen", "Shenzhen1");
+            assert_eq!(e.buffer.rope().to_string(), expected);
+        });
+        visual.simulate_keystrokes("u");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), source)
+        });
+    }
+
+    #[gpui::test]
+    fn rendered_table_multicursor_commands(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "| 甲 | cat |\n| --- | --- |\n| cat | 乙 |\n| 丙 | 丁 |";
+        for (keys, mode, count, expected) in [
+            (
+                "v 2 j g shift-i",
+                Mode::Insert,
+                3,
+                "| x甲 | cat |\n| --- | --- |\n| xcat | 乙 |\n| x丙 | 丁 |",
+            ),
+            (
+                "v 2 j o g shift-a",
+                Mode::Insert,
+                3,
+                "| 甲 | catx |\n| --- | --- |\n| cat | 乙x |\n| 丙 | 丁x |",
+            ),
+            (
+                "g l",
+                Mode::Visual,
+                2,
+                "| 甲 | x |\n| --- | --- |\n| x | 乙 |\n| 丙 | 丁 |",
+            ),
+        ] {
+            let (editor, visual) = focused_editor(cx, source, |e| {
+                e.source_mode = false;
+                e.vim.set_mode(Some(Mode::Normal));
+                e.cursor = source[..source.find("cat").unwrap()].chars().count();
+                e.anchor = e.cursor;
+                crate::selection::wait_for_selection_index(e);
+            });
+            draw(&editor, visual);
+            visual.simulate_keystrokes(keys);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.vim.mode(), Some(mode), "{keys}");
+                assert_eq!(e.cursor_ranges().count(), count, "{keys}");
+                assert!(!e.editable_cursor_range(&(0..1))); // outer pipe
+                assert!(!e.editable_cursor_range(&(2..9))); // spans two cells
+            });
+            if mode == Mode::Visual {
+                visual.simulate_keystrokes("c");
+                draw(&editor, visual);
+                editor.read_with(visual, |e, _| {
+                    for caret in e.cursor_endpoints() {
+                        let byte = e.buffer.rope().char_to_byte(caret.head);
+                        assert!(
+                            e.painted
+                                .iter()
+                                .any(|p| p.table.is_some() && p.contains(byte))
+                        );
+                    }
+                });
+            }
+            visual.simulate_input("x");
+            visual.simulate_keystrokes("escape");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), expected)
+            });
+            visual.simulate_keystrokes("u");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), source)
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
     fn rendered_matches_and_edits_are_independent_of_viewport(cx: &mut gpui::TestAppContext) {
         use ::vim::{Command, Occurrences, Operator};
         use text::Rope;
@@ -1961,10 +2117,13 @@ mod tests {
         cx.update(theme::init);
         let prefix = "**needle**\n\n";
         let filler = "unmatched text\n".repeat(450);
-        let hidden = "\n[link](https://example.test/needle)\n\n![needle](image.png)\n\n| needle | other |\n| --- | --- |\n\n```mermaid\ngraph TD; needle-->B\n```\n\n";
-        let visible = "```rust\nneedle\n```\n\n## needle\n";
+        let hidden = "\n[link](https://example.test/needle)\n\n![needle](image.png)\n\n```mermaid\ngraph TD; needle-->B\n```\n\n";
+        let visible = "| needle | other |\n| --- | --- |\n\n```rust\nneedle\n```\n\n## needle\n";
         let source = format!("{prefix}{filler}{hidden}{visible}");
-        let expected = format!("**x**\n\n{filler}{hidden}```rust\nx\n```\n\n## x\n");
+        let expected = format!(
+            "**x**\n\n{filler}{hidden}{}",
+            visible.replace("needle", "x")
+        );
         for top in [0, 450] {
             let (editor, visual) = focused_editor(cx, &source, |e| {
                 e.vim.set_mode(Some(Mode::Normal));
@@ -1986,7 +2145,7 @@ mod tests {
                         },
                         cx,
                     );
-                    assert_eq!(e.cursor_ranges().count(), 3);
+                    assert_eq!(e.cursor_ranges().count(), 4);
                     e.execute_vim_command(Command::Operate(Operator::Change), cx);
                     e.replace_cursors("x", cx);
                     e.execute_vim_command(Command::Escape, cx);

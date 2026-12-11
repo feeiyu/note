@@ -390,9 +390,19 @@ impl Editor {
     fn cell_source(&self, cell: &TableCell, caret: usize) -> (Range<usize>, String, Option<usize>) {
         let rope = self.buffer.rope();
         let mut range = cell.bytes.clone();
-        for position in [caret, self.anchor] {
-            let byte = rope.char_to_byte(position);
-            if byte >= cell.slot.start && byte <= cell.slot.end {
+        let slot = rope.byte_to_char(cell.slot.start)..=rope.byte_to_char(cell.slot.end);
+        let additional = self.additional_cursors();
+        let first = additional.partition_point(|c| c.endpoints.head < *slot.start());
+        // Keep secondary carets visible when their cells are all padding
+        // (e.g. between `gl c` and the first character of replacement text).
+        for position in [caret, self.anchor].into_iter().chain(
+            additional[first..]
+                .iter()
+                .map(|c| c.endpoints.head)
+                .take_while(|head| *head <= *slot.end()),
+        ) {
+            if slot.contains(&position) {
+                let byte = rope.char_to_byte(position);
                 range.start = range.start.min(byte);
                 range.end = range.end.max(byte);
             }
@@ -594,6 +604,33 @@ impl Editor {
         self.reveal_cursor();
         self.request_analysis(false);
         cx.notify();
+    }
+
+    /// Normal-mode Tab is a motion, not the structural Tab used while typing:
+    /// keep each caret and never select text or materialize a cell or row.
+    pub(super) fn vim_table_tab(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let mut in_table = false;
+        let endpoints = self
+            .cursor_endpoints()
+            .map(|e| {
+                let Some((table, cell)) = self.cell_at(e.head) else {
+                    return e;
+                };
+                in_table = true;
+                let Some(next) = self.table_arrow_cell(&table, &cell, forward, false) else {
+                    return e;
+                };
+                e.collapse(self.vim_normal_at(self.buffer.rope().byte_to_char(next.bytes.start)))
+            })
+            .collect();
+        if !in_table {
+            return false;
+        }
+        self.finish_vim_change();
+        self.vim.set_mode(Some(vim::Mode::Normal)); // Cancel pending counts and operators.
+        self.install_cursor_endpoints(endpoints);
+        self.cursor_set_changed(true, cx);
+        true
     }
 
     pub(crate) fn table_navigate(
@@ -1260,6 +1297,37 @@ mod tests {
                 text::grapheme_boundary(editor.buffer.rope(), editor.cursor, true)
             );
         });
+    }
+
+    #[gpui::test]
+    fn vim_normal_tab_moves_each_caret_without_editing(cx: &mut TestAppContext) {
+        use crate::multi_cursor::Endpoints;
+        cx.update(theme::init);
+        let source = "| 姓名 | 城市 |\n| --- | --- |\n| Alice | 北京 |\n| Bob |";
+        let at = |word: &str| source[..source.find(word).unwrap()].chars().count();
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+            e.vim.set_mode(Some(vim::Mode::Normal));
+            e.install_cursor_endpoints(vec![
+                Endpoints::caret(at("姓名") + 1),
+                Endpoints::caret(at("Alice") + 2),
+            ]);
+            crate::selection::wait_for_selection_index(e);
+        });
+        for (keys, expected) in [
+            ("tab", ["城市", "北京"]),
+            ("tab", ["Alice", "Bob"]),
+            ("tab", ["北京", "Bob"]),
+            ("shift-tab", ["Alice", "北京"]),
+            ("shift-tab", ["城市", "Alice"]),
+        ] {
+            visual.simulate_keystrokes(keys);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.vim.mode(), Some(vim::Mode::Normal));
+                let carets: Vec<_> = e.cursor_endpoints().map(|c| (c.head, c.anchor)).collect();
+                assert_eq!(carets, expected.map(|word| (at(word), at(word))));
+                assert_eq!(e.buffer.rope().to_string(), source);
+            });
+        }
     }
 
     #[gpui::test]

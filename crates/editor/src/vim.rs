@@ -124,6 +124,15 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
+        if self.vim.mode() == Some(Mode::Normal)
+            && key.key == "tab"
+            && !key.modifiers.control
+            && !key.modifiers.platform
+            && !key.modifiers.alt
+            && self.vim_table_tab(!key.modifiers.shift, cx)
+        {
+            return true;
+        }
         if matches!(self.vim.mode(), Some(Mode::Insert | Mode::Replace))
             && matches!(
                 key.key.as_str(),
