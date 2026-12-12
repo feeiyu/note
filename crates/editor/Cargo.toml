@@ -10,8 +10,8 @@ benchmarks = ["test-support", "dep:serde_json", "dep:gpui_platform"]
 
 [dependencies]
 file_paths.workspace = true
-percent-encoding = "2"
-url = "2"
+percent-encoding.workspace = true
+url.workspace = true
 i18n.workspace = true
 text.workspace = true
 note_comments.workspace = true
@@ -25,19 +25,24 @@ drawing.workspace = true
 drawing_ui.workspace = true
 vim.workspace = true
 gpui.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-regex = "1"
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json = { version = "1", optional = true }
-unicode-linebreak = "0.1"
-unicode-segmentation = "1"
-gpui_platform = { workspace = true, optional = true }
+chrono.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde.features = ["rc"]
+serde_json.workspace = true
+serde_json.optional = true
+unicode-linebreak.workspace = true
+unicode-segmentation.workspace = true
+gpui_platform.workspace = true
+gpui_platform.optional = true
 
 [dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-tempfile = "3"
-gpui = { workspace = true, features = ["test-support"] }
-serde_json = "1"
+image.workspace = true
+image.features = ["jpeg", "gif", "webp"]
+tempfile.workspace = true
+gpui.workspace = true
+gpui.features = ["test-support"]
+serde_json.workspace = true
 
 [[example]]
 name = "performance"

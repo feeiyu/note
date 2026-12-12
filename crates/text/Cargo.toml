@@ -7,5 +7,5 @@ license.workspace = true
 [dependencies]
 ropey.workspace = true
 tree-sitter.workspace = true
-tempfile = "3"
-unicode-segmentation = "1.12"
+tempfile.workspace = true
+unicode-segmentation.workspace = true

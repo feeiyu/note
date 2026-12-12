@@ -11,15 +11,17 @@ mermaid.workspace = true
 text.workspace = true
 theme.workspace = true
 ui.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
-resvg = { version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }
-ratex-layout = "0.1.16"
-ratex-parser = "0.1.16"
-ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
-ratex-types = "0.1.16"
-tempfile = "3"
-ureq = "3.6"
-url = "2"
+image.workspace = true
+image.features = ["jpeg", "gif", "webp", "bmp", "ico"]
+resvg.workspace = true
+ratex-layout.workspace = true
+ratex-parser.workspace = true
+ratex-svg.workspace = true
+ratex-types.workspace = true
+tempfile.workspace = true
+ureq.workspace = true
+url.workspace = true
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+gpui.workspace = true
+gpui.features = ["test-support"]

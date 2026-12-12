@@ -6,9 +6,9 @@ license.workspace = true
 
 [dependencies]
 auto_update.workspace = true
-async-channel = "2"
+async-channel.workspace = true
 release_channel.workspace = true
-log = "0.4"
+log.workspace = true
 i18n.workspace = true
 ui.workspace = true
 workspace.workspace = true
@@ -16,7 +16,7 @@ theme.workspace = true
 settings.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-env_logger = "0.11"
+env_logger.workspace = true
 
 [build-dependencies]
-embed-resource = "3.0.12"
+embed-resource.workspace = true

@@ -12,10 +12,10 @@ media.workspace = true
 mermaid.workspace = true
 pulldown-cmark.workspace = true
 text.workspace = true
-tempfile = "3"
-typst = "0.15.1"
-typst-kit = { version = "0.15.1", features = ["scan-fonts"] }
-typst-pdf = "0.15.1"
+tempfile.workspace = true
+typst.workspace = true
+typst-kit.workspace = true
+typst-pdf.workspace = true
 
 [dev-dependencies]
-hayro-syntax = { version = "0.7", default-features = false, features = ["std"] }
+hayro-syntax.workspace = true

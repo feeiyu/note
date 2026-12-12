@@ -7,22 +7,24 @@ license.workspace = true
 [dependencies]
 file_paths.workspace = true
 drawing.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono.workspace = true
 gpui.workspace = true
-lyon = "1"
-roughr = { package = "roughr-merman", version = "=0.12.3", default-features = false }
+lyon.workspace = true
+roughr.workspace = true
 ui.workspace = true
 text.workspace = true
 theme.workspace = true
 settings.workspace = true
 i18n.workspace = true
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-unicode-segmentation = "1"
-usvg = { version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+image.features = ["jpeg", "gif", "webp"]
+unicode-segmentation.workspace = true
+usvg.workspace = true
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-tempfile = "3"
-serde_json = "1"
+gpui.workspace = true
+gpui.features = ["test-support"]
+tempfile.workspace = true
+serde_json.workspace = true

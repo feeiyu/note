@@ -11,8 +11,9 @@ theme.workspace = true
 settings.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = "0.13.2"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+x11rb.workspace = true
+image.workspace = true
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+gpui.workspace = true
+gpui.features = ["test-support"]
