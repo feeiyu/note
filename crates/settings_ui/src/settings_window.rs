@@ -1806,8 +1806,12 @@ impl SettingsWindow {
                             )
                         })
                         .when(self.number_open != Some(field), |control| {
-                            let label = if field == Field::Proxy && number_label.is_empty() {
-                                t!("settings.proxy_environment").to_owned()
+                            let label = if field == Field::Proxy {
+                                if number_label.is_empty() {
+                                    t!("settings.proxy_environment").to_owned()
+                                } else {
+                                    value.proxy.to_string()
+                                }
                             } else {
                                 number_label.clone()
                             };
@@ -3049,18 +3053,22 @@ mod tests {
         visual.simulate_input("网络 proxy");
         let trigger = visual.debug_bounds("settings-choice-proxy").unwrap();
         visual.simulate_click(trigger.center(), Default::default());
-        visual.simulate_input("127.0.0.1:7890");
+        let proxy = "https://user:p%40ss@127.0.0.1:7890";
+        visual.simulate_input(proxy);
         visual.simulate_keystrokes("enter");
         visual.update(|_, cx| {
             settings::init_at(path.clone(), cx);
-            assert_eq!(settings::get(cx).proxy.url(), Some("http://127.0.0.1:7890"));
+            assert_eq!(settings::get(cx).proxy.url(), Some(proxy));
         });
         visual.simulate_click(trigger.center(), Default::default());
+        visual.update(|_, cx| {
+            assert_eq!(view.read(cx).number_input.read(cx).text.to_string(), proxy);
+        });
         visual.simulate_input("http://");
         visual.simulate_keystrokes("enter");
         visual.update(|_, cx| {
             assert!(view.read(cx).number_input.read(cx).error);
-            assert_eq!(settings::get(cx).proxy.url(), Some("http://127.0.0.1:7890"));
+            assert_eq!(settings::get(cx).proxy.url(), Some(proxy));
         });
         visual.simulate_keystrokes("ctrl-a backspace enter");
         visual.update(|_, cx| {

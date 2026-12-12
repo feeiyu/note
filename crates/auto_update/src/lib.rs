@@ -249,7 +249,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn https_updates_tunnel_through_proxy_unless_host_is_excluded() {
+    fn https_updates_authenticate_to_proxy_unless_host_is_excluded() {
+        use std::io::{BufRead, BufReader};
         use std::net::{TcpListener, TcpStream};
 
         // Use the same loopback endpoint for the proxy and the origin. The first
@@ -262,7 +263,8 @@ mod tests {
             } else {
                 None
             };
-            let client = update_client(Some(&format!("http://{addr}")), bypass).unwrap();
+            let client =
+                update_client(Some(&format!("http://user:p%40ss@{addr}")), bypass).unwrap();
             let request = std::thread::spawn(move || {
                 let _ = client
                     .get(format!("https://{addr}/"))
@@ -278,6 +280,16 @@ mod tests {
                 assert_eq!(prefix[0], 0x16); // TLS handshake
             } else {
                 assert_eq!(&prefix, b"CONNECT ");
+                let mut headers = BufReader::new(&mut peer)
+                    .lines()
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty());
+                assert!(headers.any(|line| {
+                    line.split_once(':').is_some_and(|(name, value)| {
+                        name.eq_ignore_ascii_case("proxy-authorization")
+                            && value.trim() == "Basic dXNlcjpwQHNz" // user:p@ss
+                    })
+                }));
             }
             drop(peer);
             request.join().unwrap();
