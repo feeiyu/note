@@ -5,7 +5,7 @@
 
 ## 从源码运行
 
-在仓库根目录运行。需要 Rust 1.95（由 [`rust-toolchain.toml`](../rust-toolchain.toml) 固定）、
+在仓库根目录运行。需要 Rust 1.100.0（由 [`rust-toolchain.toml`](../rust-toolchain.toml) 固定）、
 系统字体和可用的 GPU 图形会话。
 
 ```sh
@@ -19,7 +19,8 @@ XKB、Wayland/X11 开发库等）和 Vulkan 驱动。文件选择器使用系统
 需要可用的 `xdg-desktop-portal` 后端。主要的实机验证环境为 Linux X11/XWayland，
 平台与图形诊断边界见[测试说明](testing.md)。
 
-[`Cargo.toml`](../Cargo.toml) 中的 `gpui` 和 `gpui_platform` 固定到同一 Zed 提交。
+[`Cargo.toml`](../Cargo.toml) 中的 `gpui` 和 `gpui_platform` 固定到独立仓库
+[`zed-industries/gpui`](https://github.com/zed-industries/gpui) 的同一提交。
 更新时保持两者一致并保留 `Cargo.lock`；首次构建需要联网获取 Git 依赖。
 Linux 使用上游 wgpu 的设备丢失恢复流程，但不能保证所有 GPU 挂起都可恢复。
 选择设备及恢复日志输出到 stderr，可用以下方式增加诊断信息：

@@ -674,8 +674,8 @@ mod tests {
     use crate::vim::Mode;
     use ::media::PreviewButton;
     use gpui::{
-        Entity, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
-        ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px, size,
+        Entity, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
+        TestAppContext, TouchPhase, VisualTestContext, point, px, size,
     };
     use std::time::{Duration, Instant};
     use text::{Buffer, Rope};
@@ -1457,7 +1457,7 @@ mod tests {
         }
 
         let position = visual.update(|window, _| window.mouse_position());
-        visual.simulate_event(ScrollWheelEvent {
+        visual.simulate_event(ScrollEvent {
             position,
             delta: ScrollDelta::Pixels(point(px(0.), px(-500.))),
             touch_phase: TouchPhase::Moved,

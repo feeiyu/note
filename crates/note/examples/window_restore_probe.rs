@@ -38,10 +38,11 @@ fn main() {
                 );
             }
             let restored_size = restored.map(|bounds| bounds.get_bounds().size);
-            cx.open_window(
+            let open = cx.open_window(
                 WindowOptions {
-                    window_bounds: restored
-                        .or_else(|| Some(WindowBounds::centered(size(px(1440.), px(920.)), cx))),
+                    window_bounds: restored.or_else(|| {
+                        Some(WindowBounds::centered(None, size(px(1440.), px(920.)), cx))
+                    }),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Note recovery diagnostic".into()),
                         ..Default::default()
@@ -50,7 +51,7 @@ fn main() {
                     focus: false,
                     ..ui::app_window_options()
                 },
-                |window, cx| {
+                move |window, cx| {
                     let workspace = cx.new(|cx| {
                         workspace::Workspace::from_session(Vec::new(), session, window, cx)
                     });
@@ -92,8 +93,9 @@ fn main() {
                     });
                     workspace
                 },
-            )
-            .unwrap();
+            );
+            cx.spawn(async move |_| open.await.expect("open recovery window"))
+                .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

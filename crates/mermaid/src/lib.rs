@@ -164,7 +164,7 @@ fn rasterize(vector: Arc<Vector>, scale: f32, max_side: f32) -> Result<Raster, i
         &mut pixmap.as_mut(),
     );
     let mut pixels = pixmap.take();
-    for p in pixels.chunks_exact_mut(4) {
+    for p in pixels.as_chunks_mut::<4>().0 {
         let alpha = u32::from(p[3]);
         for channel in &mut p[..3] {
             *channel = (u32::from(*channel) * 255 + alpha / 2)
@@ -250,7 +250,7 @@ mod tests {
         let raster = render(&diagram.source, PALETTE).expect("render the LSP class diagram");
         assert!(raster.width > 0 && raster.width <= 1600);
         assert!(raster.height > 0 && raster.height <= 1600);
-        assert!(raster.pixels.chunks_exact(4).any(|p| p[3] != 0));
+        assert!(raster.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
     }
 
     #[test]
@@ -292,7 +292,7 @@ mod tests {
                 raster.pixels.len(),
                 raster.width as usize * raster.height as usize * 4
             );
-            assert!(raster.pixels.chunks_exact(4).any(|p| p[3] != 0));
+            assert!(raster.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
         }
     }
 

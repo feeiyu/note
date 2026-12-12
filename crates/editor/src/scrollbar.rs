@@ -102,7 +102,7 @@ impl HeightIndex {
             if sum.abs() < 1e-9 {
                 self.sums.remove(&index);
             }
-            index += index & index.wrapping_neg();
+            index += index.isolate_lowest_one();
         }
     }
 

@@ -10,18 +10,18 @@ pub(crate) fn color(dark: bool) -> u32 {
 
 type Point = [f64; 2];
 
-/// CPU-prepared meshes. The canvas only submits these; it does not tessellate.
+/// Paths prepared off the UI thread. GPUI bins them at the display scale when painting.
 pub(crate) struct Mesh {
-    pub fill: gpui::Path<gpui::Pixels>,
-    pub stroke: gpui::Path<gpui::Pixels>,
+    pub fill: gpui::Path,
+    pub stroke: gpui::Path,
 }
 
 pub(crate) fn prepare(points: &[Point]) -> Result<Mesh, String> {
     use gpui::{FillOptions, FillRule, PathBuilder, PathStyle, point, px};
     let contour = contour(points);
-    let mut fill = PathBuilder::fill().with_style(PathStyle::Fill(
-        FillOptions::default().with_fill_rule(FillRule::NonZero),
-    ));
+    let mut fill = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
     for (i, p) in contour.iter().enumerate() {
         let p = point(px(p[0] as f32), px(p[1] as f32));
         if i == 0 {
@@ -64,7 +64,7 @@ fn distance_squared(p: Point, a: Point, b: Point) -> f64 {
 
 /// Iterative Ramer–Douglas–Peucker, applied only to presentation coordinates.
 /// A subpixel error budget avoids feeding thousands of nearly collinear edges
-/// into the fill tessellator when the pointer repeatedly circles the same area.
+/// into the path builder when the pointer repeatedly circles the same area.
 fn simplify(points: &[Point], tolerance: f64) -> Vec<Point> {
     if points.len() < 3 {
         return points.to_vec();
@@ -118,7 +118,7 @@ pub(crate) fn contour(points: &[Point]) -> Vec<Point> {
         let control = smooth[i];
         let end = lerp(control, smooth[i + 1], 0.5);
         // Quadratic interpolation error is bounded by |P0 - 2P1 + P2| / (4n²).
-        // Curvature, not travel distance, determines the tessellation density.
+        // Curvature, not travel distance, determines the sampling density.
         let curvature =
             (start[0] - 2. * control[0] + end[0]).hypot(start[1] - 2. * control[1] + end[1]);
         let steps = (curvature / (4. * 0.25)).sqrt().ceil().clamp(1., 128.) as usize;
@@ -223,6 +223,14 @@ mod tests {
             .collect()
     }
 
+    fn painted(path: gpui::Path) -> gpui::PaintedPath {
+        use gpui::{Bounds, ContentMask, px, size};
+        let mask = ContentMask {
+            bounds: Bounds::new(Default::default(), size(px(1600.), px(1040.))),
+        };
+        gpui::PaintedPath::new(path, 1., mask, gpui::rgb(0).into())
+    }
+
     #[test]
     fn overlapping_turns_keep_nonzero_fill_and_selection() {
         use drawing::{Element, ElementKind, Geometry, Scene};
@@ -243,30 +251,22 @@ mod tests {
             let points = circles(turns * 240);
             assert!(crate::lasso::selection(&scene, &points).contains("inside"));
             let mesh = prepare(&points).unwrap();
-            // Inspect the actual tessellated fill, not only the input polygon.
-            let p = [803., 527.];
-            let covered = mesh.fill.vertices.chunks_exact(3).any(|triangle| {
-                let vertices: Vec<_> = triangle
-                    .iter()
-                    .map(|v| {
-                        [
-                            f32::from(v.xy_position.x) as f64,
-                            f32::from(v.xy_position.y) as f64,
-                        ]
-                    })
-                    .collect();
-                let mut positive = false;
-                let mut negative = false;
-                for i in 0..3 {
-                    let a = vertices[i];
-                    let b = vertices[(i + 1) % 3];
-                    let side = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-                    positive |= side > 1e-6;
-                    negative |= side < -1e-6;
-                }
-                !(positive && negative)
-            });
-            assert!(covered, "center lost its fill after {turns} turns");
+            // GPUI sends winding tiles to the GPU. Away from the edges the
+            // tile's backdrop is the full winding number, with no local curves.
+            let (mut paints, mut tiles) = (Vec::new(), Vec::new());
+            painted(mesh.fill).append_to(&mut paints, &mut Vec::new(), &mut tiles);
+            assert!(!paints[0].even_odd.as_bool());
+            let center = tiles
+                .iter()
+                .find(|tile| {
+                    tile.top_left.x <= 803.
+                        && tile.bottom_right.x > 803.
+                        && tile.top_left.y <= 527.
+                        && tile.bottom_right.y > 527.
+                })
+                .expect("center lost its fill");
+            assert_eq!(center.curve_count, 0);
+            assert_eq!(center.backdrop.unsigned_abs() as usize, turns);
         }
     }
 
@@ -296,25 +296,24 @@ mod tests {
         }
     }
 
-    /// Includes GPUI/Lyon tessellation, not just the cheap contour helpers.
+    /// Includes GPUI path construction and tile binning, not just contour generation.
     /// Run in the unoptimized test profile; timing is diagnostic, not a CI gate.
     #[test]
-    #[ignore = "manual debug-profile tessellation timing"]
-    fn debug_repeated_circle_tessellation() {
+    #[ignore = "manual debug-profile path timing"]
+    fn debug_repeated_circle_paths() {
         for count in [240, 1200, 2400, 4096] {
             let points = circles(count);
             let mut timings = Vec::new();
-            let mut vertices = 0;
+            let mut tiles = 0;
             for _ in 0..20 {
                 let start = std::time::Instant::now();
                 let mesh = prepare(&points).unwrap();
-                vertices = mesh.fill.vertices.len() + mesh.stroke.vertices.len();
-                std::hint::black_box(mesh);
+                tiles = painted(mesh.fill).tile_count() + painted(mesh.stroke).tile_count();
                 timings.push(start.elapsed());
             }
             timings.sort();
             eprintln!(
-                "samples={count} vertices={vertices} median={:?} p95={:?}",
+                "samples={count} tiles={tiles} median={:?} p95={:?}",
                 timings[10], timings[18]
             );
         }

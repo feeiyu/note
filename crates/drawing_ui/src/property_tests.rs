@@ -3,7 +3,7 @@ use crate::interaction::Tool;
 use crate::properties::{Change, Value, normalize_hex};
 use drawing::{ElementKind, Limits};
 use gpui::{
-    ClipboardItem, EntityInputHandler, MouseButton, ScrollDelta, ScrollWheelEvent, TestAppContext,
+    ClipboardItem, EntityInputHandler, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
     point, px, size,
 };
 use std::collections::HashSet;
@@ -660,7 +660,7 @@ fn property_chrome_does_not_leak_pointer_events_or_create_history(cx: &mut TestA
     let card = visual.debug_bounds("drawing-properties").unwrap();
     let p = card.origin + point(px(3.), px(3.));
     drag(visual, p, p + point(px(5.), px(5.)));
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: p,
         delta: ScrollDelta::Pixels(point(px(0.), px(20.))),
         ..Default::default()

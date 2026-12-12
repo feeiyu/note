@@ -382,7 +382,7 @@ impl Editor {
                         }
                     }))
                     .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .children(rows.iter().enumerate().map(|(row, items)| {
                         div()
                             .id(("format-toolbar-row", row))

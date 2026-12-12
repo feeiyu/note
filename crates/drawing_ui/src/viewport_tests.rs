@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Document, Gesture};
-use gpui::{IntoElement, Modifiers, MouseMoveEvent, ScrollDelta, ScrollWheelEvent, Styled};
+use gpui::{IntoElement, Modifiers, MouseMoveEvent, ScrollDelta, ScrollEvent, Styled};
 use std::sync::Arc;
 
 fn draw_frame(editor: &Entity<DrawingEditor>, visual: &mut VisualTestContext) {
@@ -84,7 +84,7 @@ fn ctrl_scroll_zoom_follows_native_scroll_direction(cx: &mut TestAppContext) {
         let (before, anchor) = editor.read_with(visual, |e, _| {
             (e.viewport.zoom, e.viewport.to_scene(position, e.bounds))
         });
-        visual.simulate_event(ScrollWheelEvent {
+        visual.simulate_event(ScrollEvent {
             position,
             delta,
             modifiers: Modifiers {

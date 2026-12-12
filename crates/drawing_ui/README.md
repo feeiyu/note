@@ -79,8 +79,8 @@ creating an `editor` → `drawing_ui` → `editor` dependency cycle.
 | `interaction` | Tools, pointer gestures, selection, transforms, clipboard and shortcuts |
 | `flowchart` | Typed keyboard directions, branch placement and bound-connector drafts |
 | `lasso` | Outline containment, complete-group selection and label ownership |
-| `lasso_visual` | Smoothed static dashed outline and nonzero-fill mesh preparation |
-| `lasso_work` | Independent coalesced workers, keyed mesh cache and final-selection lifecycle |
+| `lasso_visual` | Smoothed static dashed outline and nonzero-fill path preparation |
+| `lasso_work` | Independent coalesced workers, keyed path cache and final-selection lifecycle |
 | `toolbar` | Floating tool icons, badges/tooltips, lock and pointer isolation; scoped light/dark UI colors |
 | `chrome` | Canvas-relative full/compact layout, bounded popovers and one transient-popup state/focus lifecycle |
 | `properties` | Applicability, selection aggregation (unavailable/common/mixed), explicit property edits and opacity transactions |
@@ -125,19 +125,20 @@ creating an `editor` → `drawing_ui` → `editor` dependency cycle.
   moves skip selection work and repaint; release always samples the final point.
   Fill uses nonzero winding, matching selection and SVG: repeated same-direction
   loops do not alternate between filled and empty.
-  Selection and visual mesh preparation run in independent background jobs.
+  Selection and visual path preparation run in independent background jobs.
   Each has at most one in-flight job and coalesces newer input instead of queuing
   every mouse event; expensive selection must not delay the pointer trail.
-  Painting submits cached meshes, invalidated by input or viewport/bounds changes.
+  Painting submits cached paths, invalidated by input or viewport/bounds changes.
+  GPUI bins their curves into tiles at the display scale during painting.
   Release waits for the exact final selection; cancellation/tool changes discard
   pending results. Scene state and gesture identity guard asynchronous selection.
   Release cancels remaining visual work and drops its cache; only selection
   completion remains pending. Each worker continues its own pending input.
   Dash commands stream directly into the painter without per-dash allocations.
   Visual curves flatten by curvature (0.25-screen-pixel tolerance), then remove
-  redundant vertices within another 0.25 pixels before fill/stroke tessellation.
+  redundant vertices within another 0.25 pixels before building the fill and stroke.
   This bounds visual error rather than subdividing straight spans every two
-  pixels; repeated overlapping circles otherwise make debug tessellation costly.
+  pixels; repeated overlapping circles otherwise make debug path construction costly.
   Visual smoothing/simplification does not modify selection samples or erase loops.
 - With one rectangle, ellipse or diamond selected, Ctrl/Cmd+Arrow previews a
   matching empty node and a bound elbow connector. Repeated presses while holding
@@ -320,13 +321,13 @@ cargo test --locked -p drawing -p drawing_ui -p workspace
 cargo clippy --locked -p drawing -p drawing_ui -p workspace --all-targets -- -D warnings
 ```
 
-For long-lasso performance, run the **debug** GPUI tessellation check, not just
+For long-lasso performance, run the **debug** GPUI path check, not just
 an optimized contour-generation microbenchmark:
 
 ```sh
-cargo test --locked -p drawing_ui debug_repeated_circle_tessellation -- --ignored --nocapture
+cargo test --locked -p drawing_ui debug_repeated_circle_paths -- --ignored --nocapture
 ```
 
-It measures contour generation plus actual fill and dashed-stroke tessellation
+It measures contour generation, path construction and binning of fill and dashed-stroke tiles
 for repeated circles up to 4,096 samples. Timings are diagnostic, not CI thresholds,
 and do not include the rest of the canvas or GPU rendering.

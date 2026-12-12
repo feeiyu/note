@@ -59,21 +59,23 @@ impl Shortcut {
     }
 
     fn binding(&self, keys: &str, cx: &App) -> KeyBinding {
-        KeyBinding::load(
-            keys,
-            self.action.boxed_clone(),
-            self.context.map(|context| {
-                gpui::KeyBindingContextPredicate::parse(context)
-                    .unwrap()
-                    .into()
-            }),
-            false,
-            None,
-            cx.keyboard_mapper().as_ref(),
-        )
-        .expect("validated shortcut")
-        .with_meta(MANAGED)
+        load_binding(keys, self.action.boxed_clone(), self.context, cx).with_meta(MANAGED)
     }
+}
+
+/// Load a validated, user-configurable sequence with the active platform's key conventions.
+pub fn load_binding(
+    keys: &str,
+    action: Box<dyn Action>,
+    context: Option<&str>,
+    cx: &App,
+) -> KeyBinding {
+    let predicate = context.map(|context| {
+        gpui::KeyBindingContextPredicate::parse(context)
+            .unwrap()
+            .into()
+    });
+    KeyBinding::load(keys, action, predicate, false, None, cx).expect("validated shortcut")
 }
 
 #[derive(Default)]
@@ -293,11 +295,17 @@ pub fn conflicts(id: &str, sequence: &str, cx: &App) -> Vec<Conflict> {
     found
 }
 
+// Deserialization has no App. Only check syntax here; load_binding resolves
+// `secondary-` against the actual host OS when installing the binding.
+pub(crate) fn parse_for_validation(key: &str) -> Result<Keystroke, gpui::InvalidKeystrokeError> {
+    Keystroke::parse_with_os(key, gpui::OperatingSystem::Unknown)
+}
+
 pub fn valid_sequence(sequence: &str) -> bool {
     let mut count = 0;
     for key in sequence.split_whitespace() {
         count += 1;
-        if count > MAX_STROKES || !Keystroke::parse(key).is_ok_and(|key| !key.key.is_empty()) {
+        if count > MAX_STROKES || !parse_for_validation(key).is_ok_and(|key| !key.key.is_empty()) {
             return false;
         }
     }
@@ -329,6 +337,32 @@ mod tests {
     use super::*;
 
     gpui::actions!(test_shortcuts, [First, Second, Unmanaged]);
+
+    #[gpui::test]
+    fn secondary_modifier_uses_the_host_when_loading_dynamic_bindings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{OperatingSystem, PlatformInfo, PlatformTarget};
+        let keys = String::from("secondary-k");
+        assert!(valid_sequence(&keys));
+        assert!(crate::validate_vim_insert_exit(&keys).is_ok());
+        for (os, expected) in [
+            (OperatingSystem::Mac, "cmd-k"),
+            (OperatingSystem::Linux, "ctrl-k"),
+        ] {
+            cx.set_platform_info(PlatformInfo {
+                os,
+                target: PlatformTarget::Native,
+            });
+            cx.update(|cx| {
+                let binding = load_binding(&keys, Box::new(First), None, cx);
+                assert_eq!(
+                    binding.match_keystrokes(&[Keystroke::parse(expected).unwrap()]),
+                    Some(false)
+                );
+            });
+        }
+    }
 
     #[gpui::test]
     fn uses_saved_overrides_and_preserves_unmanaged_bindings(cx: &mut gpui::TestAppContext) {

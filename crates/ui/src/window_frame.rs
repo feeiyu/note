@@ -202,7 +202,7 @@ fn resize_handle(edge: ResizeEdge, edges: Edges) -> Div {
     handle
         .cursor(cursor)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            super::platform_window::start_resize(window, edge);
+            super::platform_window::start_resize(window, edge, cx);
             cx.stop_propagation();
         })
 }

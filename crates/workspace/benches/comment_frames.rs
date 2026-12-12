@@ -5,10 +5,7 @@ mod fixture;
 mod timing;
 
 use fixture::Fixture;
-use gpui::{
-    profiler::{self, FrameTimingCollector},
-    *,
-};
+use gpui::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -73,7 +70,7 @@ fn main() {
     )
     .unwrap();
     let mut cx = HeadlessAppContext::with_asset_source(
-        gpui_platform::current_platform(true).text_system(),
+        gpui_platform::current_text_system(),
         Arc::new(ui::UiAssets),
     );
     cx.update(|cx| {
@@ -131,9 +128,7 @@ fn main() {
         "panel mount"
     );
     let mut samples = Vec::new();
-    profiler::set_trace_enabled(true);
-    let mut collector = FrameTimingCollector::new();
-    probe.clear();
+    let recording = probe.record();
     for pair in 0..=pairs {
         if pair == 1 && std::env::var_os("NOTE_BENCH_WAIT").is_some() {
             eprintln!(
@@ -160,7 +155,7 @@ fn main() {
                     } else {
                         let dy = if op == "scroll_down" { -60. } else { 60. };
                         w.dispatch_event(
-                            PlatformInput::ScrollWheel(ScrollWheelEvent {
+                            PlatformInput::Scroll(ScrollEvent {
                                 position: point(px(700.), px(400.)),
                                 delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
                                 ..Default::default()
@@ -171,10 +166,10 @@ fn main() {
                     start.elapsed().as_micros() as u64
                 })
                 .unwrap();
-            let input_frames = probe.collect(&mut collector);
+            let input_frames = probe.collect();
             assert!(!input_frames.is_empty(), "{op} did not draw");
             tick(&cx);
-            let followup_frames = probe.collect(&mut collector);
+            let followup_frames = probe.collect();
             let (panel_builds, row_projections) = editor.read_with(&cx, |e, _| {
                 let position = fixture.caret + usize::from(matches!(op, "right" | "x"));
                 assert_eq!(e.recovery_view(), (position, position, false), "{op}");
@@ -198,7 +193,7 @@ fn main() {
             }
         }
     }
-    profiler::set_trace_enabled(false);
+    drop(recording);
     editor.read_with(&cx, |e, _| {
         let state = e.recovery_snapshot().unwrap();
         assert_eq!(

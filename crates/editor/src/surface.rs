@@ -2814,8 +2814,8 @@ impl Render for Editor {
                                                     cx.notify();
                                                 }),
                                             )
-                                            .on_scroll_wheel(cx.listener(
-                                                |editor, event: &ScrollWheelEvent, _, cx| {
+                                            .on_scroll(cx.listener(
+                                                |editor, event: &ScrollEvent, _, cx| {
                                                     let delta = event
                                                         .delta
                                                         .pixel_delta(px(editor.line_height()));

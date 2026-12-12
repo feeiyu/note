@@ -652,7 +652,7 @@ impl Render for DrawingEditor {
                             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
                             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
                             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
-                            .on_scroll_wheel(cx.listener(Self::scroll))
+                            .on_scroll(cx.listener(Self::scroll))
                             .child(
                                 canvas(
                                     move |bounds, window, cx| {
@@ -768,7 +768,7 @@ impl Render for DrawingEditor {
                             .occlude()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
                             .absolute()
                             .right(ui::u(12.))
                             .bottom(ui::u(12.))

@@ -301,7 +301,8 @@ pub fn validate_vim_insert_exit(value: &str) -> Result<(), String> {
         return Err("vim_insert_exit accepts at most three space-separated keystrokes".into());
     }
     for stroke in value.split_whitespace() {
-        gpui::Keystroke::parse(stroke).map_err(|error| format!("vim_insert_exit: {error}"))?;
+        shortcuts::parse_for_validation(stroke)
+            .map_err(|error| format!("vim_insert_exit: {error}"))?;
     }
     Ok(())
 }

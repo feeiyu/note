@@ -87,7 +87,8 @@ impl Object {
                     }
                     escaped = ch == '\\' && !escaped;
                 }
-                let pair = quotes.chunks_exact(2).find(|pair| pair[1] >= cursor)?;
+                let (pairs, _) = quotes.as_chunks::<2>();
+                let pair = pairs.iter().find(|pair| pair[1] >= cursor)?;
                 return Some(if around {
                     pair[0]..pair[1] + 1
                 } else {

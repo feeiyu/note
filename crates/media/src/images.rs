@@ -395,7 +395,7 @@ fn decode_svg(bytes: &[u8]) -> Result<(image::DynamicImage, (u32, u32)), Message
     );
     let mut pixels = pixmap.take();
     // tiny-skia uses premultiplied RGBA; the shared upload path expects straight RGBA.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = u32::from(pixel[3]);
         for channel in &mut pixel[..3] {
             *channel = (u32::from(*channel) * 255 + alpha / 2)

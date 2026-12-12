@@ -3,7 +3,7 @@
 Downloads GPL-3.0 Zed renderer sources to a validation-only directory under
 target/ (or --work-dir), not into the application's crates. Only its tracing
 annotation is removed. Both outputs use the same resvg/fonts/scale.
-Requires network for the first preparation, Rust 1.95 and Pillow.
+Requires network for the first preparation, the workspace Rust toolchain and Pillow.
 """
 import argparse
 import json

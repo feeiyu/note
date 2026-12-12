@@ -234,6 +234,23 @@ fn hint(
     })
 }
 
+fn painted_markers(window: &gpui::Window, color: gpui::Background) -> usize {
+    // GPUI splits a rounded quad into masked strips and an interior. Count
+    // the piece that paints the center, not the number of GPU primitives.
+    let diameter = px(8.).scale(window.scale_factor());
+    window
+        .painted_quads()
+        .iter()
+        .filter(|quad| {
+            quad.background == color && quad.content_mask.bounds.contains(&quad.bounds.center())
+        })
+        .inspect(|quad| {
+            assert_eq!(quad.bounds.size.width, diameter);
+            assert_eq!(quad.bounds.size.height, diameter);
+        })
+        .count()
+}
+
 #[gpui::test]
 fn hovering_target_shows_all_four_markers_without_needing_to_hover_an_anchor(
     cx: &mut TestAppContext,
@@ -263,9 +280,7 @@ fn hovering_target_shows_all_four_markers_without_needing_to_hover_an_anchor(
                 inactive.a = if theme.is_dark { 0.8 } else { 0.5 };
                 let colors: [gpui::Background; 2] =
                     [inactive.into(), gpui::rgb(palette.binding).into()];
-                let quads = window.painted_quads();
-                let counts = colors
-                    .map(|color| quads.iter().filter(|quad| quad.background == color).count());
+                let counts = colors.map(|color| painted_markers(window, color));
                 assert_eq!(counts, expected, "{arrow_type:?}");
             });
         }
@@ -301,17 +316,7 @@ fn binding_markers_are_painted_and_clear_over_chrome_blank_and_other_tools(
                 visual.update(|window, cx| {
                     let palette = crate::toolbar::Palette::for_theme(&theme::theme(cx));
                     let color: gpui::Background = gpui::rgb(palette.binding).into();
-                    window
-                        .painted_quads()
-                        .iter()
-                        .filter(|quad| quad.background == color)
-                        .map(|quad| {
-                            let diameter = px(8.).scale(window.scale_factor());
-                            assert_eq!(quad.bounds.size.width, diameter);
-                            assert_eq!(quad.bounds.size.height, diameter);
-                            1
-                        })
-                        .sum::<usize>()
+                    painted_markers(window, color)
                 })
             };
             assert_eq!(

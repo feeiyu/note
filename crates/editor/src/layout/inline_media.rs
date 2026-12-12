@@ -162,7 +162,7 @@ impl TextLayout {
                     if adjusted.runs.last().is_none_or(|r| r.font_id != font_id) {
                         adjusted.runs.push(ShapedRun {
                             font_id,
-                            glyphs: Vec::new(),
+                            glyphs: ShapedGlyphs::default(),
                         });
                     }
                     adjusted.runs.last_mut().unwrap().glyphs.push(glyph);

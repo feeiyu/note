@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-benchmarks = ["gpui/profiler", "editor/benchmarks"]
+benchmarks = ["dep:profiling", "gpui_platform/text-system", "editor/benchmarks"]
 
 [dependencies]
 chrono.workspace = true
@@ -22,6 +22,7 @@ settings.workspace = true
 settings_ui.workspace = true
 ui.workspace = true
 gpui.workspace = true
+profiling = { workspace = true, optional = true, features = ["profile-with-tracing"] }
 notify.workspace = true
 ignore.workspace = true
 globset.workspace = true

@@ -470,7 +470,7 @@ impl Render for Inspector {
                     .bg(rgba(theme.scrim))
                     .occlude()
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
             })
             .track_focus(&self.focus)
             .key_context(content_zoom::CONTEXT)
@@ -565,18 +565,16 @@ impl Render for Inspector {
                                     cx.notify();
                                 }),
                             )
-                            .on_scroll_wheel(cx.listener(
-                                |inspector, event: &ScrollWheelEvent, _, cx| {
-                                    // Same 34px wheel line unit as before; independent of document layout.
-                                    let delta = f32::from(event.delta.pixel_delta(px(34.)).y);
-                                    inspector.zoom(
-                                        (delta / 200.).clamp(-1., 1.).exp(),
-                                        Some(event.position),
-                                    );
-                                    cx.notify();
-                                    cx.stop_propagation();
-                                },
-                            ))
+                            .on_scroll(cx.listener(|inspector, event: &ScrollEvent, _, cx| {
+                                // Same 34px wheel line unit as before; independent of document layout.
+                                let delta = f32::from(event.delta.pixel_delta(px(34.)).y);
+                                inspector.zoom(
+                                    (delta / 200.).clamp(-1., 1.).exp(),
+                                    Some(event.position),
+                                );
+                                cx.notify();
+                                cx.stop_propagation();
+                            }))
                             .child(
                                 canvas(
                                     |_, _, _| (),

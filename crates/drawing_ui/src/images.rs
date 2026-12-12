@@ -601,13 +601,8 @@ mod tests {
         };
         let image = raster(&key, &resource).unwrap();
         assert_eq!(image.size(0), size(DevicePixels(8), DevicePixels(4)));
-        assert!(
-            image
-                .as_bytes(0)
-                .unwrap()
-                .chunks_exact(4)
-                .all(|p| p == [30, 80, 240, 64])
-        );
+        let (pixels, _) = image.as_bytes(0).unwrap().as_chunks::<4>();
+        assert!(pixels.iter().all(|p| *p == [30, 80, 240, 64]));
         key.angle = std::f64::consts::FRAC_PI_2;
         let rotated = raster(&key, &resource).unwrap();
         assert!(rotated.size(0).height.0 > rotated.size(0).width.0);
@@ -660,13 +655,8 @@ mod tests {
         });
         key.width = 50.;
         let cropped = raster(&key, &resource).unwrap();
-        assert!(
-            cropped
-                .as_bytes(0)
-                .unwrap()
-                .chunks_exact(4)
-                .all(|p| p == [255, 0, 0, 255])
-        );
+        let (pixels, _) = cropped.as_bytes(0).unwrap().as_chunks::<4>();
+        assert!(pixels.iter().all(|p| *p == [255, 0, 0, 255]));
         key.roundness = Some(drawing::Roundness {
             kind: 3,
             value: None,

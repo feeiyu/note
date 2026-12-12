@@ -112,7 +112,7 @@ impl Workspace {
                         workspace.dismiss_app_menu(window, cx);
                         cx.stop_propagation();
                     }))
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation()),
+                    .on_scroll(|_, _, cx| cx.stop_propagation()),
             )
             .with_priority(1)
             .into_any_element(),

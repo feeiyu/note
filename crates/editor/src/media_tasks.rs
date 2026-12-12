@@ -42,7 +42,7 @@ impl Tasks {
             return None;
         }
         self.process
-            .fetch_update(Relaxed, Relaxed, |n| (n < PER_PROCESS).then_some(n + 1))
+            .try_update(Relaxed, Relaxed, |n| (n < PER_PROCESS).then_some(n + 1))
             .ok()?;
         self.local.fetch_add(1, Relaxed);
         Some(Slot {

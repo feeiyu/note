@@ -272,11 +272,8 @@ fn render(key: &Key, renderer: &SvgRenderer) -> Option<FormulaImage> {
             SvgSize::ExactSize(size(pixels(width), pixels(height))),
         )
         .ok()?;
-    if !image
-        .as_bytes(0)?
-        .chunks_exact(4)
-        .any(|pixel| pixel[3] != 0)
-    {
+    let (pixels, _) = image.as_bytes(0)?.as_chunks::<4>();
+    if !pixels.iter().any(|pixel| pixel[3] != 0) {
         return None;
     }
     Some(FormulaImage {
@@ -301,9 +298,9 @@ mod tests {
             style: MathStyle::Display,
         };
         let result = render(&key, &renderer).unwrap();
-        let bytes = result.image.as_bytes(0).unwrap();
-        assert!(bytes.chunks_exact(4).any(|p| p[3] == 0));
-        assert!(bytes.chunks_exact(4).any(|p| p == [0x72, 0xd8, 0x4b, 255]));
+        let (pixels, _) = result.image.as_bytes(0).unwrap().as_chunks::<4>();
+        assert!(pixels.iter().any(|p| p[3] == 0));
+        assert!(pixels.contains(&[0x72, 0xd8, 0x4b, 255]));
         key.source = r"\rule{100em}{100em}".into();
         let image = render(&key, &renderer).unwrap().image;
         let size = image.size(0);

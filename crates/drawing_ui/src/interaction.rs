@@ -1473,12 +1473,7 @@ impl DrawingEditor {
         cx.notify();
     }
 
-    pub(crate) fn scroll(
-        &mut self,
-        event: &ScrollWheelEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.gesture.is_some() {
             return;
         }

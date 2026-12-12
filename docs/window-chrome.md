@@ -43,8 +43,8 @@ Note 独立实现，不引入 Zed 的 workspace/UI 依赖。
 使用真实按下、移动、释放事件；此脚本不使用 `windowsize` 替代鼠标缩放。
 截图保留在 `target/window-gestures`。
 
-GPUI 0.2.2 的 X11 moveresize 请求在当前 XWayland 环境中未生效，且其原生
-window handle 接口未实现。`platform_window` 对 X11 单独处理：按下拖动后仅解析
+为兼容部分 XWayland 环境中未生效的 X11 moveresize 请求，`platform_window`
+通过 `App::compositor_name()` 判断实际连接的后端。仅在 X11 下，按下拖动后解析
 鼠标所在且 PID 属于当前进程的窗口，在持有左键期间提交 EWMH 窗口几何请求。
 最多一个后台手势任务，松开或窗口销毁后退出，不在空闲时轮询；窗口管理器仍负责几何约束。
 窗口最小逻辑尺寸为 480×320。该路径不是完整窗口管理器的拖动吸附实现。

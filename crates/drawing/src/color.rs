@@ -14,7 +14,7 @@ pub fn parse(value: &str) -> Option<[u8; 4]> {
             *channel = (digit as char).to_digit(16)? as u8 * 17;
         }
     } else {
-        for (channel, pair) in rgba.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        for (channel, pair) in rgba.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
             *channel = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
         }
     }

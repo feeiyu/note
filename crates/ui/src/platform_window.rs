@@ -1,34 +1,39 @@
 //! Window gestures. Native backends use GPUI's compositor operation. On X11,
-//! GPUI 0.2.2's moveresize requests fail on some XWayland compositors, so follow
+//! moveresize requests fail on some XWayland compositors, so follow
 //! the held pointer and submit window geometry requests instead.
-use gpui::{ResizeEdge, Window};
+use gpui::{App, ResizeEdge, Window};
 
 /// Correct an auxiliary X11 window's initial placement after the WM maps it.
 /// Native Wayland does not permit clients to position top-level windows.
 /// Other backends use the bounds supplied through WindowOptions.
-pub fn center_new_window(title: &str, center: gpui::Point<gpui::Pixels>, scale_factor: f32) {
+pub fn center_new_window(
+    title: &str,
+    center: gpui::Point<gpui::Pixels>,
+    scale_factor: f32,
+    cx: &App,
+) {
     #[cfg(target_os = "linux")]
-    if gpui::guess_compositor() == "X11"
+    if cx.compositor_name() == "X11"
         && let Err(error) = x11::center_new_window(title, center, scale_factor)
     {
         eprintln!("Cannot center auxiliary window: {error}");
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = (title, center, scale_factor);
+    let _ = (title, center, scale_factor, cx);
 }
 
-pub fn start_move(window: &mut Window) {
+pub fn start_move(window: &mut Window, _cx: &App) {
     #[cfg(target_os = "linux")]
-    if gpui::guess_compositor() == "X11" && !window.is_maximized() {
+    if _cx.compositor_name() == "X11" && !window.is_maximized() {
         x11::start(None);
         return;
     }
     window.start_window_move();
 }
 
-pub fn start_resize(window: &mut Window, edge: ResizeEdge) {
+pub fn start_resize(window: &mut Window, edge: ResizeEdge, _cx: &App) {
     #[cfg(target_os = "linux")]
-    if gpui::guess_compositor() == "X11" {
+    if _cx.compositor_name() == "X11" {
         x11::start(Some(edge));
         return;
     }
@@ -170,8 +175,7 @@ mod x11 {
 
     impl Gesture {
         fn capture() -> Result<Self, Error> {
-            // GPUI's X11 HasWindowHandle is unimplemented. Resolve only the
-            // pointer's client, and refuse windows owned by another process.
+            // Resolve only the pointer's client, and refuse windows owned by another process.
             let (connection, screen) = x11rb::connect(None)?;
             let root = connection.setup().roots[screen].root;
             let pid_atom = connection.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;

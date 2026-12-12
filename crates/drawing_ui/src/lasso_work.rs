@@ -31,6 +31,8 @@ pub(crate) struct Work {
     finished: bool,
     visual: Option<VisualCache>,
     visual_task: Option<Task<()>>,
+    #[cfg(test)]
+    pub(crate) visual_jobs: usize,
     selection_completed: Option<SelectionKey>,
     selection_task: Option<Task<()>>,
 }
@@ -45,6 +47,8 @@ impl Default for Work {
             finished: false,
             visual: None,
             visual_task: None,
+            #[cfg(test)]
+            visual_jobs: 0,
             selection_completed: None,
             selection_task: None,
         }
@@ -103,6 +107,10 @@ impl DrawingEditor {
         };
         if !work.needs_visual(key) {
             return;
+        }
+        #[cfg(test)]
+        {
+            work.visual_jobs += 1;
         }
         let id = work.id;
         let points = points.clone();

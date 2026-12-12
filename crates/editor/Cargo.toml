@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 test-support = []
-benchmarks = ["test-support", "dep:serde_json", "dep:gpui_platform"]
+benchmarks = ["test-support", "dep:serde_json"]
 
 [dependencies]
 file_paths.workspace = true
@@ -33,10 +33,9 @@ serde_json.workspace = true
 serde_json.optional = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
-gpui_platform.workspace = true
-gpui_platform.optional = true
 
 [dev-dependencies]
+gpui_platform.workspace = true
 image.workspace = true
 image.features = ["jpeg", "gif", "webp"]
 tempfile.workspace = true

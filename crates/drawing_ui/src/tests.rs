@@ -218,7 +218,7 @@ fn floating_tools_are_ordered_centered_and_do_not_punch_through(cx: &mut TestApp
 #[gpui::test]
 fn toolbar_blocks_pan_and_wheel_and_space_pan_is_temporary(cx: &mut TestAppContext) {
     use super::interaction::Tool;
-    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, ScrollDelta, ScrollWheelEvent};
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, ScrollDelta, ScrollEvent};
     let (editor, visual) = open(cx);
     let card = visual.debug_bounds("drawing-tools").unwrap();
     let point_on_card = card.origin + point(px(2.), px(2.));
@@ -230,7 +230,7 @@ fn toolbar_blocks_pan_and_wheel_and_space_pan_is_temporary(cx: &mut TestAppConte
         Default::default(),
     );
     visual.simulate_mouse_up(point_on_card, MouseButton::Middle, Default::default());
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: point_on_card,
         delta: ScrollDelta::Pixels(point(px(0.), px(60.))),
         ..Default::default()
@@ -304,7 +304,7 @@ fn toolbar_lock_preserves_creation_tools_without_entering_document_history(
 fn narrow_toolbar_scrolls_without_moving_canvas_and_focus_loss_releases_pan(
     cx: &mut TestAppContext,
 ) {
-    use gpui::{KeyDownEvent, Keystroke, ScrollDelta, ScrollWheelEvent};
+    use gpui::{KeyDownEvent, Keystroke, ScrollDelta, ScrollEvent};
     let (editor, visual) = open(cx);
     visual.update(|window, _| window.activate_window());
     visual.run_until_parked();
@@ -315,7 +315,7 @@ fn narrow_toolbar_scrolls_without_moving_canvas_and_focus_loss_releases_pan(
     assert!(card.left() >= surface.left() && card.right() <= surface.right());
     let before = visual.debug_bounds("drawing-tool-text").unwrap();
     let offset = editor.read_with(visual, |e, _| e.viewport.offset);
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: card.center(),
         delta: ScrollDelta::Pixels(point(px(-250.), px(0.))),
         ..Default::default()
@@ -771,7 +771,7 @@ fn button(visual: &mut VisualTestContext, selector: &'static str) {
         } else {
             break;
         };
-        visual.simulate_event(gpui::ScrollWheelEvent {
+        visual.simulate_event(gpui::ScrollEvent {
             position: panel.center(),
             delta: gpui::ScrollDelta::Pixels(point(px(0.), delta)),
             ..Default::default()

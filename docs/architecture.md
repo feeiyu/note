@@ -21,6 +21,6 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 内嵌媒体由编辑器调度；独立图片标签由工作区持有。两者使用同一个受限的图片加载器和查看器，
 区别只在展示位置：独立图片留在文档正文区域，从 Markdown 展开的图片覆盖整个工作区。
 
-GPUI 输入接入及语法分层参考 [GPUI 输入示例](https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs)
+GPUI 输入接入及语法分层参考 [GPUI 输入示例](https://github.com/zed-industries/gpui/blob/66c3bc717f3930b216031296cecaadd5b5f78767/crates/gpui/examples/input.rs)
 与 [Zed language](https://github.com/zed-industries/zed/tree/main/crates/language)。
 代码定位之外，可按[文档索引](index.md)查阅各功能的行为和实现边界。

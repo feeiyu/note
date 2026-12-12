@@ -489,7 +489,7 @@ impl Editor {
                 .shadow_md()
                 .overflow_y_scroll()
                 .occlude()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .children(choices.into_iter().map(|key| {
                     let item = div()
                         .id(key)

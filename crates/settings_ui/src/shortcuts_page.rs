@@ -58,7 +58,7 @@ impl Recorder {
                         false,
                         cx.keyboard_mapper().as_ref(),
                     )
-                    .unparse();
+                    .unparse(cx.platform_info().os);
                     if shortcuts::valid_sequence(&key) {
                         draft.keys.push(key);
                         cx.notify();

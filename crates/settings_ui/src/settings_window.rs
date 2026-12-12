@@ -134,9 +134,8 @@ pub fn open(window: &Window, cx: &mut App) {
         display_id: display.map(|display| display.id()),
         scale_factor: window.scale_factor(),
     };
-    // Defer until the caller is off the stack. Lookup inside the callback
-    // also prevents duplicate windows from requests in the same event cycle.
-    cx.defer(move |cx| open_settings_window(Some(original), placement, cx));
+    // Defer until the caller is off the stack before activating an existing window.
+    cx.defer(move |cx| open_settings_window(original, placement, cx));
 }
 
 #[derive(Clone, Copy)]
@@ -163,7 +162,16 @@ fn centered_bounds(parent: Bounds<Pixels>, visible: Option<Bounds<Pixels>>) -> B
     bounds
 }
 
-fn open_settings_window(original: Option<AnyWindowHandle>, placement: Placement, cx: &mut App) {
+// Window creation is asynchronous. Keep a single request in flight and return
+// focus to the most recent caller when the settings window closes.
+struct PendingSettingsOpen(AnyWindowHandle);
+impl Global for PendingSettingsOpen {}
+
+fn open_settings_window(original: AnyWindowHandle, placement: Placement, cx: &mut App) {
+    if cx.has_global::<PendingSettingsOpen>() {
+        cx.global_mut::<PendingSettingsOpen>().0 = original;
+        return;
+    }
     if let Some(existing) = cx
         .windows()
         .into_iter()
@@ -171,13 +179,14 @@ fn open_settings_window(original: Option<AnyWindowHandle>, placement: Placement,
     {
         existing
             .update(cx, |settings, window, _| {
-                settings.original = original;
+                settings.original = Some(original);
                 window.activate_window();
             })
             .ok();
         return;
     }
-    let result = cx.open_window(
+    cx.set_global(PendingSettingsOpen(original));
+    let open = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(t!("settings.window_title").into()),
@@ -189,7 +198,7 @@ fn open_settings_window(original: Option<AnyWindowHandle>, placement: Placement,
             // Wayland ignores absolute top-level origins. A non-modal floating
             // window supplies the parent relationship for compositor placement
             // without blocking document editing like WindowKind::Dialog.
-            kind: auxiliary_window_kind(),
+            kind: auxiliary_window_kind(cx),
             window_min_size: Some(size(px(SIDEBAR_WIDTH + CONTENT_MIN_WIDTH), px(320.))),
             window_decorations: Some(WindowDecorations::Client),
             window_background: if cfg!(target_os = "linux") {
@@ -199,7 +208,8 @@ fn open_settings_window(original: Option<AnyWindowHandle>, placement: Placement,
             },
             ..ui::app_window_options()
         },
-        |window, cx| {
+        move |window, cx| {
+            let original = cx.remove_global::<PendingSettingsOpen>().0;
             theme::observe_system(window);
             // GPUI's X11 backend omits position hints, so the window manager
             // can replace the requested origin. Correct placement once after
@@ -207,25 +217,29 @@ fn open_settings_window(original: Option<AnyWindowHandle>, placement: Placement,
             window.on_next_frame(move |window, _| {
                 // The first layout installs client insets, which can change
                 // the native size. Position only after that layout completes.
-                window.on_next_frame(move |_, _| {
+                window.on_next_frame(move |_, cx| {
                     platform_window::center_new_window(
                         t!("settings.window_title"),
                         placement.bounds.center(),
                         placement.scale_factor,
+                        cx,
                     );
                 });
             });
-            cx.new(|cx| SettingsWindow::new(original, window, cx))
+            cx.new(|cx| SettingsWindow::new(Some(original), window, cx))
         },
     );
-    if let Err(error) = result {
-        eprintln!("Cannot open settings window: {error}");
-    }
+    cx.spawn(async move |cx| {
+        if let Err(error) = open.await {
+            cx.update(|cx| cx.remove_global::<PendingSettingsOpen>());
+            eprintln!("Cannot open settings window: {error}");
+        }
+    })
+    .detach();
 }
 
-fn auxiliary_window_kind() -> WindowKind {
-    #[cfg(target_os = "linux")]
-    if gpui::guess_compositor() == "Wayland" {
+fn auxiliary_window_kind(cx: &App) -> WindowKind {
+    if cx.compositor_name() == "Wayland" {
         return WindowKind::Floating;
     }
     WindowKind::Normal
@@ -1312,10 +1326,10 @@ impl SettingsWindow {
                 cx.listener(|this, _, _, _| this.drag_pending = false),
             )
             .on_mouse_down_out(cx.listener(|this, _, _, _| this.drag_pending = false))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.drag_pending && event.dragging() && !cfg!(target_os = "windows") {
                     this.drag_pending = false;
-                    platform_window::start_move(window);
+                    platform_window::start_move(window, cx);
                 }
             }))
             .on_click(|event, window, _| {
@@ -3647,12 +3661,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn simultaneous_settings_requests_share_one_window(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let first = cx.add_window(|_, _| gpui::Empty);
+        let last = cx.add_window(|_, _| gpui::Empty);
+        for caller in [first, last] {
+            caller.update(cx, |_, window, cx| open(window, cx)).unwrap();
+        }
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(cx.windows().len(), 3);
+            let settings = cx
+                .windows()
+                .into_iter()
+                .find_map(|w| w.downcast::<SettingsWindow>())
+                .unwrap();
+            assert_eq!(
+                settings.entity(cx).unwrap().read(cx).original,
+                Some(last.into())
+            );
+        });
+    }
+
+    #[gpui::test]
     fn settings_survives_original_workspace_closing(cx: &mut TestAppContext) {
         let original = cx.add_window(|window, cx| {
             theme::init(cx);
             open(window, cx);
             gpui::Empty
         });
+        cx.run_until_parked();
         original
             .update(cx, |_, window, _| window.remove_window())
             .unwrap();

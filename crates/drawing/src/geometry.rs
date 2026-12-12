@@ -189,7 +189,7 @@ pub fn hatch_paths(element: &Element) -> Vec<Vec<Point>> {
                 }
             }
             intersections.sort_by(f64::total_cmp);
-            for pair in intersections.chunks_exact(2) {
+            for pair in intersections.as_chunks::<2>().0 {
                 result.push(vec![
                     rotate_point([pair[0], y], pivot, angle),
                     rotate_point([pair[1], y], pivot, angle),

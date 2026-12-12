@@ -878,7 +878,7 @@ impl TextLayout {
                 .runs
                 .iter()
                 .filter_map(|run| {
-                    let glyphs: Vec<_> = run
+                    let glyphs: ShapedGlyphs = run
                         .glyphs
                         .iter()
                         .filter(|g| visual.bytes.contains(&g.index))
@@ -1594,8 +1594,10 @@ mod tests {
             let original = &wrapped.unwrapped_layout;
             let mut runs = original.runs.clone();
             for run in &mut runs {
-                run.glyphs
-                    .retain(|g| !(ffi + 1..ffi + 3).contains(&g.index));
+                run.glyphs = std::mem::take(&mut run.glyphs)
+                    .into_iter()
+                    .filter(|g| !(ffi + 1..ffi + 3).contains(&g.index))
+                    .collect();
             }
             let line = Arc::new(LineLayout {
                 runs,

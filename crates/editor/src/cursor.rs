@@ -952,7 +952,7 @@ mod tests {
 
     #[gpui::test]
     fn multicursor_tracks_visible_carets_across_screens(cx: &mut gpui::TestAppContext) {
-        use gpui::{ScrollDelta, ScrollWheelEvent};
+        use gpui::{ScrollDelta, ScrollEvent};
 
         cx.update(theme::init);
         // Three matches on separate screens, including one inside a wrapped row.
@@ -986,7 +986,7 @@ mod tests {
             )
         });
         let scroll = |visual: &mut gpui::VisualTestContext, delta: Pixels| {
-            visual.simulate_event(ScrollWheelEvent {
+            visual.simulate_event(ScrollEvent {
                 position: pointer,
                 delta: ScrollDelta::Pixels(point(px(0.), -delta)),
                 ..Default::default()

@@ -641,7 +641,7 @@ impl Workspace {
         for path in &self.folders.roots {
             self.folder_rows(path, true, style, 0, &mut rows, cx);
         }
-        let mut context = KeyContext::new_with_defaults();
+        let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
         context.add("ProjectPanel");
         if self.folders.editing.is_none() && self.folders.menu.is_none() && !self.folders.busy {
             context.add("navigating");

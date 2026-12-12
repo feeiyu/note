@@ -171,15 +171,19 @@ impl Workspace {
             .on_mouse_down_out(cx.listener(|workspace, _, _, _| {
                 workspace.window_drag_pending = false;
             }))
-            .on_mouse_move(cx.listener(|workspace, event: &MouseMoveEvent, window, _| {
-                if workspace.window_drag_pending && event.dragging() && !cfg!(target_os = "windows")
-                {
-                    workspace.window_drag_pending = false;
-                    super::platform_window::start_move(window);
-                } else if !event.dragging() {
-                    workspace.window_drag_pending = false;
-                }
-            }))
+            .on_mouse_move(
+                cx.listener(|workspace, event: &MouseMoveEvent, window, cx| {
+                    if workspace.window_drag_pending
+                        && event.dragging()
+                        && !cfg!(target_os = "windows")
+                    {
+                        workspace.window_drag_pending = false;
+                        super::platform_window::start_move(window, cx);
+                    } else if !event.dragging() {
+                        workspace.window_drag_pending = false;
+                    }
+                }),
+            )
             .on_click(|event, window, _| {
                 if event.click_count() == 2 && !cfg!(target_os = "windows") {
                     window.zoom_window();

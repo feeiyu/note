@@ -5,7 +5,7 @@ use crate::{
     toolbar::Palette,
 };
 use gpui::{
-    EntityInputHandler, MouseButton, ScrollDelta, ScrollWheelEvent, TestAppContext, point, px, size,
+    EntityInputHandler, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, point, px, size,
 };
 
 fn inside(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) {
@@ -215,7 +215,7 @@ fn small_property_and_color_bodies_scroll_without_moving_canvas(cx: &mut TestApp
     visual.run_until_parked();
     let panel = visual.debug_bounds("drawing-properties").unwrap();
     let offset = editor.read_with(visual, |e, _| e.viewport.offset);
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: panel.center(),
         delta: ScrollDelta::Pixels(point(px(0.), px(-500.))),
         ..Default::default()
@@ -235,14 +235,14 @@ fn small_property_and_color_bodies_scroll_without_moving_canvas(cx: &mut TestApp
     let body = visual.debug_bounds("drawing-popup-scroll").unwrap();
     let close = visual.debug_bounds("drawing-popup-close").unwrap();
     inside(visual.debug_bounds("drawing-hex-input").unwrap(), body);
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: body.center(),
         delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
         ..Default::default()
     });
     visual.run_until_parked();
     assert!(editor.read_with(visual, |e, _| e.popup_scroll.offset().y < px(0.)));
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: body.center(),
         delta: ScrollDelta::Pixels(point(px(0.), px(1000.))),
         ..Default::default()
@@ -325,7 +325,7 @@ fn compact_rail_remains_reachable(cx: &mut TestAppContext) {
     visual.run_until_parked();
     let offset = editor.read_with(visual, |e, _| e.viewport.offset);
     let rail = visual.debug_bounds("drawing-properties-compact").unwrap();
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: rail.center(),
         delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
         ..Default::default()

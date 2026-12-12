@@ -13,16 +13,20 @@ fn main() {
         .run(move |cx| {
             theme::init(cx);
             // Deliberately use defaults, not the participant's settings/session.
-            cx.open_window(
+            let open = cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::centered(size(px(1200.), px(800.)), cx)),
+                    window_bounds: Some(WindowBounds::centered(
+                        None,
+                        size(px(1200.), px(800.)),
+                        cx,
+                    )),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Note performance benchmark".into()),
                         ..Default::default()
                     }),
                     ..Default::default()
                 },
-                |window, cx| {
+                move |window, cx| {
                     cx.new(|cx| {
                         let mut benchmark = Benchmark::new(&fixture, report, "native-gpui");
                         let mut editor = Editor::new(Some(fixture), cx);
@@ -46,7 +50,8 @@ fn main() {
                         editor
                     })
                 },
-            )
-            .unwrap();
+            );
+            cx.spawn(async move |_| open.await.expect("open benchmark window"))
+                .detach();
         });
 }

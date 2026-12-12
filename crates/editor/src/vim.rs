@@ -33,8 +33,14 @@ fn sync_insert_exit(cx: &mut App) {
     // Keep this mapping before the command registry, regardless of whether
     // Vim or the registry is rebuilt first. At the same context depth an
     // explicit command binding then consistently takes precedence.
-    let exit_binding = (!keys.trim().is_empty())
-        .then(|| KeyBinding::new(&keys, NormalBefore, Some("Editor && VimInsert")));
+    let exit_binding = (!keys.trim().is_empty()).then(|| {
+        settings::shortcuts::load_binding(
+            &keys,
+            Box::new(NormalBefore),
+            Some("Editor && VimInsert"),
+            cx,
+        )
+    });
     cx.set_global(InsertExitBinding(keys));
     settings::shortcuts::replace_bindings(
         cx,

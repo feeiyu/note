@@ -6,7 +6,7 @@ resolver = "2"
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
-rust-version = "1.95"
+rust-version = "1.100"
 
 [workspace.dependencies]
 auto_update = { path = "crates/auto_update" }
@@ -38,7 +38,6 @@ embed-resource = "3.0.12"
 env_logger = "0.11"
 fs2 = "0.4"
 globset = "0.4"
-# These ripgrep crates still support the workspace's Rust 1.95 toolchain.
 grep-matcher = "=0.1.9"
 grep-regex = "=0.1.14"
 grep-searcher = "=0.1.17"
@@ -52,6 +51,7 @@ lz-str = "0.2.1"
 merman = { version = "=0.8.0-alpha.5", default-features = false, features = ["svg", "layout-cytoscape"] }
 notify = "8"
 percent-encoding = "2"
+profiling = "1"
 quick-xml = "0.41"
 ratex-layout = "0.1.16"
 ratex-parser = "0.1.16"
@@ -124,8 +124,8 @@ tree-sitter-latex = { package = "codebook-tree-sitter-latex", version = "0.6" }
 tree-sitter-diff = "0.1"
 # The CJK-friendly emphasis extension is upstream but not in the 0.13 releases.
 pulldown-cmark = { git = "https://github.com/pulldown-cmark/pulldown-cmark", rev = "a9dc6d93641238c5256e6e7a6a6ed072483c6e5e" }
-gpui = { git = "https://github.com/zed-industries/zed", rev = "aed37547d8543000494fb69101c05daec5891068" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "aed37547d8543000494fb69101c05daec5891068", features = ["font-kit", "wayland", "x11"] }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
 [profile.release]
 lto = "thin"

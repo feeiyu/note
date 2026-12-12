@@ -19,7 +19,7 @@ fn scene() -> Scene {
     }
 }
 
-fn key(value: &str) -> KeyDownEvent {
+fn key(value: &'static str) -> KeyDownEvent {
     KeyDownEvent {
         keystroke: Keystroke::parse(value).unwrap(),
         is_held: false,
@@ -348,33 +348,22 @@ fn lasso_reuses_prepared_mesh_until_view_or_input_changes(cx: &mut TestAppContex
         }
     });
     visual.run_until_parked();
-    let cached = editor.update(visual, |e, cx| {
+    let jobs = editor.update(visual, |e, cx| {
         let Some(crate::Gesture::Lasso { work, .. }) = &e.gesture else {
             panic!()
         };
         assert!(e.selected.contains("root"));
-        let address = work
-            .mesh(e.viewport, e.bounds)
-            .unwrap()
-            .fill
-            .vertices
-            .as_ptr() as usize;
+        assert!(work.mesh(e.viewport, e.bounds).is_some());
         cx.notify();
-        address
+        work.visual_jobs
     });
     visual.run_until_parked();
     editor.update(visual, |e, cx| {
         let Some(crate::Gesture::Lasso { work, .. }) = &e.gesture else {
             panic!()
         };
-        assert_eq!(
-            work.mesh(e.viewport, e.bounds)
-                .unwrap()
-                .fill
-                .vertices
-                .as_ptr() as usize,
-            cached
-        );
+        assert!(work.mesh(e.viewport, e.bounds).is_some());
+        assert_eq!(work.visual_jobs, jobs);
         e.viewport.zoom *= 2.;
         assert!(work.mesh(e.viewport, e.bounds).is_none());
         cx.notify();
@@ -393,19 +382,20 @@ fn lasso_reuses_prepared_mesh_until_view_or_input_changes(cx: &mut TestAppContex
 #[gpui::test]
 fn flowchart_repeats_preview_then_release_commits_bound_branches_once(cx: &mut TestAppContext) {
     let (editor, visual) = open(cx);
-    for direction in ["left", "right", "up", "down"] {
+    for shortcut in ["ctrl-left", "ctrl-right", "ctrl-up", "ctrl-down"] {
         editor.update_in(visual, |e, window, cx| {
             e.document = Document::new(scene());
             e.selected = HashSet::from(["root".into()]);
+            let event = key(shortcut);
             for _ in 0..3 {
-                e.key_down(&key(&format!("ctrl-{direction}")), window, cx);
+                e.key_down(&event, window, cx);
             }
             assert_eq!(e.document.scene(), &scene());
             assert!(!e.document.can_undo());
             let preview = e.preview.as_ref().unwrap();
             assert_eq!(preview.elements.len(), 7);
             for node in preview.elements.iter().skip(1).filter(|n| n.is_shape()) {
-                match direction {
+                match event.keystroke.key.as_str() {
                     "left" => assert_eq!(node.geometry.x, 250.),
                     "right" => assert_eq!(node.geometry.x, 650.),
                     "up" => assert_eq!(node.geometry.y, 140.),
@@ -417,7 +407,7 @@ fn flowchart_repeats_preview_then_release_commits_bound_branches_once(cx: &mut T
             // Releasing an arrow while Ctrl stays held must not commit.
             e.key_up(
                 &KeyUpEvent {
-                    keystroke: Keystroke::parse(&format!("ctrl-{direction}")).unwrap(),
+                    keystroke: event.keystroke,
                 },
                 window,
                 cx,

@@ -27,9 +27,9 @@ Markdown/Typora 对比样例和回归范围见 [Markdown 渲染回归](markdown-
 自动化覆盖解析、源码映射、字体属性、脚注布局命中、SVG 资源限制；
 真实字体回退和 GPU 像素结果仍需要打开同一份样例检查。
 
-## 参考 Zed 的方式
+## GPUI 测试参考
 
-本次查阅 `/home/liuyan/code/zed` 中：
+参考独立 [GPUI 仓库](https://github.com/zed-industries/gpui/tree/66c3bc717f3930b216031296cecaadd5b5f78767) 中的：
 
 - `crates/gpui/src/test.rs`：测试调度器、种子和 `#[gpui::test]`。
 - `crates/gpui/examples/testing.rs`：`TestAppContext`、`VisualTestContext`、

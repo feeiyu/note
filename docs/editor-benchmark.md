@@ -95,12 +95,14 @@ python3 scripts/comment_frame_report.py target/performance/comments-open.json ta
 
 ### 参考 Zed 的部分，以及不同之处
 
-锁定版本的 Zed [`editor_render`](https://github.com/zed-industries/zed/blob/aed37547d8543000494fb69101c05daec5891068/crates/benchmarks/benches/editor_render.rs)
+Zed 的 [`editor_render`](https://github.com/zed-industries/zed/blob/954db7a35d0bb4a94def7d26c0e6d2282707d6fd/crates/benchmarks/benches/editor_render.rs)
 在测量外建好文本和窗口、聚焦编辑器，再用 `bench_renderer` 反复移动光标。
-[`BenchAppContext`](https://github.com/zed-industries/zed/blob/aed37547d8543000494fb69101c05daec5891068/crates/gpui/src/app/bench_context.rs)
+[`BenchAppContext`](https://github.com/zed-industries/gpui/blob/66c3bc717f3930b216031296cecaadd5b5f78767/crates/gpui/src/app/bench_context.rs)
 使用无桌面窗口的测试平台、真实线程调度和平台字体，向 Criterion 汇总绘制与提交事件；有离屏渲染器时也可以提交场景。
-这里同样用平台字体、真实视图和 GPUI 的 `FrameTimingCollector`，但用 `HeadlessAppContext`
-逐步推进测试时钟，保留**每一次**绘制，而不是只保存一轮迭代的统计量。Markdown 分析仍在真正的 worker 线程运行。
+这里同样用平台字体和真实视图，但用 `HeadlessAppContext` 逐步推进测试时钟，保留**每一次**绘制。
+GPUI 的 `FrameTimingCollector` 现在跟随测试时钟，单次绘制期间时钟不前进。
+因此基准用 `Instant` 记录 GPUI `Window::draw` 的 `profiling` 区间及内部各阶段的真实耗时。
+Markdown 分析仍在真正的 worker 线程运行。
 关闭光标闪烁/动画，不启用离屏 GPU，专测前台生成场景的开销，不测 OS 输入、等待垂直同步或屏幕呈现。
 
 ### JSON 口径

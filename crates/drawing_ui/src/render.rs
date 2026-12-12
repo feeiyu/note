@@ -1,6 +1,5 @@
 use super::*;
 use drawing::{FontFamily, geometry, relations};
-use lyon::tessellation::{LineCap, LineJoin};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) fn font_family(family: FontFamily) -> &'static str {
@@ -386,7 +385,7 @@ pub(crate) fn paint_element(
     paint_strokes(&segments, view, bounds, width, stroke, window);
 }
 
-/// One tessellation/paint for the shaft and heads, including round caps on
+/// One path for the shaft and heads, including round caps on
 /// short dashes. Separate painted cap circles would darken translucent strokes.
 fn paint_strokes(
     segments: &[Vec<[f64; 2]>],
@@ -396,12 +395,12 @@ fn paint_strokes(
     color: Hsla,
     window: &mut Window,
 ) {
-    let mut builder = PathBuilder::stroke(px(width)).with_style(gpui::PathStyle::Stroke(
-        gpui::StrokeOptions::default()
-            .with_line_width(width)
-            .with_line_cap(LineCap::Round)
-            .with_line_join(LineJoin::Round),
-    ));
+    let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(gpui::StrokeOptions {
+        line_width: width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    }));
     add_stroke_paths(&mut builder, segments, view, bounds);
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
