@@ -376,15 +376,6 @@ pub(super) enum Command {
 }
 
 impl Command {
-    pub fn menu_icon(&self) -> Option<ui::Icon> {
-        match self {
-            Self::Edit(TextCommand::AddComment, _) | Self::TogglePanel(Panel::Comments) => {
-                Some(ui::Icon::MessageCircle)
-            }
-            _ => None,
-        }
-    }
-
     pub fn enabled(&self, workspace: &Workspace, cx: &App) -> bool {
         use Command::*;
         let document = workspace.active_menu_document();

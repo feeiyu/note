@@ -414,10 +414,7 @@ impl Workspace {
     ) -> Div {
         let theme = theme::theme(cx);
         let enabled = item.action.enabled(self, cx);
-        let (checked, icon) = match &item.action {
-            MenuAction::Run(c) => (c.checked(self, cx), c.menu_icon()),
-            MenuAction::Submenu(_) => (false, None),
-        };
+        let checked = matches!(&item.action, MenuAction::Run(c) if c.checked(self, cx));
         let selector = format!("app-menu-item-{}", item.id);
         let shortcut = item.shortcut(cx);
         let submenu = item.action.submenu();
@@ -470,13 +467,9 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when_some(icon, |slot, icon| {
-                                slot.child(icon.element(rgb(theme.muted).into()).size(ui::u(13.)))
-                            })
-                            .when(icon.is_none() && checked, |slot| slot.child("✓")),
+                            .when(checked, |slot| slot.child("✓")),
                     )
                     .child(div().min_w_0().flex_1().truncate().child(label))
-                    .when(icon.is_some() && checked, |row| row.child("✓"))
                     .when(submenu.is_some(), |row| row.child("›"))
                     .when_some(shortcut, |row, shortcut| {
                         row.child(

@@ -256,6 +256,14 @@ pub(super) fn path_clipboard_item(path: &Path) -> ClipboardItem {
     ClipboardItem::new_string(i18n::display_path(path))
 }
 
+#[cfg(any(windows, test))]
+fn explorer_select_command(path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("explorer.exe");
+    command.arg("/select,");
+    command.arg(file_paths::windows_shell_path(path).as_os_str());
+    command
+}
+
 fn rename_selection_end(name: &str, is_directory: bool) -> usize {
     if is_directory {
         name.chars().count()
@@ -597,13 +605,47 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(path) = &self.folders.selected {
-            if path.is_dir() {
-                cx.open_with_system(path);
-            } else {
-                cx.reveal_path(path);
-            }
+        if let Some(path) = self.folders.selected.clone() {
+            Self::open_path_in_file_manager(path, cx);
         }
+    }
+
+    pub(super) fn open_path_in_file_manager(path: PathBuf, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        Self::open_in_explorer(path, cx);
+        #[cfg(not(windows))]
+        if path.is_dir() {
+            cx.open_with_system(&path);
+        } else {
+            cx.reveal_path(&path);
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn open_in_explorer(path: PathBuf, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async move {
+            if path.metadata()?.is_dir() {
+                return Ok(Some(path));
+            }
+            // Only file selection needs to bypass GPUI's SHOpenFolderAndSelectItems
+            // call, which runs on a worker without guaranteed COM initialization.
+            explorer_select_command(&path).spawn().map(|_| None)
+        });
+        cx.spawn(async move |workspace, cx| {
+            let result = task.await;
+            workspace
+                .update(cx, |workspace, cx| match result {
+                    Ok(Some(directory)) => cx.open_with_system(&directory),
+                    Ok(None) => {}
+                    Err(error) => workspace.show_project_error(
+                        i18n::Message::new("files.operation_failed")
+                            .arg("error", error.to_string()),
+                        cx,
+                    ),
+                })
+                .ok();
+        })
+        .detach();
     }
 
     fn confirm_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1180,6 +1222,42 @@ mod tests {
     };
     use gpui::{MouseButton, TestAppContext, point, px};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn explorer_selects_files_with_ordinary_windows_paths() {
+        for (path, expected) in [
+            (r"\\?\C:\我的 笔记\a.md", r"C:\我的 笔记\a.md"),
+            (
+                r"\\?\UNC\server\share\笔记 1.md",
+                r"\\server\share\笔记 1.md",
+            ),
+        ] {
+            let command = super::explorer_select_command(Path::new(path));
+            assert_eq!(command.get_program(), "explorer.exe");
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                ["/select,", expected]
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn explorer_reports_a_missing_target_in_the_tree(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, visual) = cx
+            .add_window_view(|window, cx| Workspace::new(vec![dir.path().to_owned()], window, cx));
+        visual.run_until_parked();
+        workspace.update(visual, |workspace, cx| {
+            assert!(workspace.folders.error.is_none());
+            Workspace::open_in_explorer(dir.path().join("missing.md"), cx);
+        });
+        visual.run_until_parked();
+        workspace.read_with(visual, |workspace, _| {
+            assert!(workspace.folders.error.is_some())
+        });
+        visual.update(|window, _| window.remove_window());
+    }
 
     #[test]
     fn removal_details_match_entry_type_and_operation() {

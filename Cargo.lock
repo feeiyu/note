@@ -3428,6 +3428,7 @@ checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
 name = "i18n"
 version = "0.0.1"
 dependencies = [
+ "file_paths",
  "serde",
  "serde_json",
  "sys-locale",
@@ -9918,6 +9919,7 @@ dependencies = [
  "drawing",
  "drawing_ui",
  "editor",
+ "file_paths",
  "fs2",
  "globset",
  "gpui",

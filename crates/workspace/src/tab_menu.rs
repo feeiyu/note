@@ -68,6 +68,7 @@ pub(super) fn init(cx: &mut App) {
 enum TabCommand {
     Close(CloseScope),
     TogglePin,
+    OpenInFileManager,
     Copy(PathCopy),
 }
 
@@ -108,6 +109,10 @@ impl Workspace {
         self.focus_workspace(window, cx);
     }
 
+    fn tab_path<'a>(&'a self, target: usize, cx: &'a App) -> Option<&'a std::path::Path> {
+        self.tabs.iter().find(|tab| tab.id == target)?.path(cx)
+    }
+
     pub(super) fn open_tab_menu(
         &mut self,
         target: usize,
@@ -126,12 +131,8 @@ impl Workspace {
             .map(|&(scope, label, _)| (TabCommand::Close(scope), label))
             .chain([(TabCommand::TogglePin, "tabs.pin")])
             .collect();
-        if let Some(path) = self
-            .tabs
-            .iter()
-            .find(|tab| tab.id == target)
-            .and_then(|tab| tab.path(cx))
-        {
+        if let Some(path) = self.tab_path(target, cx) {
+            items.push((TabCommand::OpenInFileManager, "files.open_in_file_manager"));
             items.extend(
                 PathCopy::ALL
                     .into_iter()
@@ -323,28 +324,33 @@ impl Workspace {
             return;
         };
         match menu.items[index].0 {
-            TabCommand::Close(scope) => self.close_tabs_action(&CloseTabs { scope }, window, cx),
-            TabCommand::TogglePin => self.toggle_pin_action(&TogglePinTab, window, cx),
+            TabCommand::Close(scope) => {
+                return self.close_tabs_action(&CloseTabs { scope }, window, cx);
+            }
+            TabCommand::TogglePin => return self.toggle_pin_action(&TogglePinTab, window, cx),
+            TabCommand::OpenInFileManager => {
+                if let Some(path) = self.tab_path(menu.target, cx) {
+                    Self::open_path_in_file_manager(path.to_owned(), cx);
+                }
+            }
             TabCommand::Copy(kind) => {
-                if let Some(tab) = self.tabs.iter().find(|tab| tab.id == menu.target)
-                    && let Some(path) = tab
-                        .path(cx)
-                        .and_then(|path| kind.resolve(path, &self.folders.roots))
+                if let Some(path) = self.tab_path(menu.target, cx)
+                    && let Some(path) = kind.resolve(path, &self.folders.roots)
                 {
                     let item = path_clipboard_item(path);
                     cx.write_to_clipboard(item);
                 }
-                self.tab_menu = None;
-                self.focus_workspace(window, cx);
-                cx.notify();
             }
         }
+        self.tab_menu = None;
+        self.focus_workspace(window, cx);
+        cx.notify();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CloseScope, Workspace};
+    use super::{CloseScope, TabCommand, Workspace};
     use gpui::{MouseButton, MouseDownEvent, TestAppContext, point, px};
 
     #[gpui::test]
@@ -354,6 +360,7 @@ mod tests {
         workspace.update_in(visual, |workspace, window, cx| {
             workspace.open_tab_menu(0, point(px(20.), px(60.)), window, cx);
         });
+        assert!(visual.debug_bounds("tab-command-7").is_none());
         for (keys, expected) in [
             ("", None),
             ("enter", None),
@@ -422,7 +429,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn path_commands_copy_from_the_clicked_tab(cx: &mut TestAppContext) {
+    fn path_commands_target_the_clicked_tab(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().canonicalize().unwrap();
@@ -438,18 +445,26 @@ mod tests {
         });
         workspace.update_in(visual, |w, _, cx| w.toggle_pin(0, cx));
         visual.run_until_parked();
-        for (tab, expected, use_keyboard) in [
-            ("file-tab-0", relative, false),
-            ("file-tab-0", file, true),
-            ("file-tab-1", outside, true),
+        for (tab, target, expected, use_keyboard) in [
+            ("file-tab-0", &file, &relative, false),
+            ("file-tab-0", &file, &file, true),
+            ("file-tab-1", &outside, &outside, true),
         ] {
             let position = visual.debug_bounds(tab).unwrap().center();
             visual.simulate_mouse_down(position, MouseButton::Right, Default::default());
             visual.simulate_mouse_up(position, MouseButton::Right, Default::default());
+            workspace.read_with(visual, |workspace, cx| {
+                let menu = workspace.tab_menu.as_ref().unwrap();
+                assert!(matches!(
+                    menu.items[7],
+                    (TabCommand::OpenInFileManager, "files.open_in_file_manager")
+                ));
+                assert_eq!(workspace.tab_path(menu.target, cx), Some(target.as_path()));
+            });
             if use_keyboard {
                 visual.simulate_keystrokes("up enter");
             } else {
-                let row = visual.debug_bounds("tab-command-7").unwrap().center();
+                let row = visual.debug_bounds("tab-command-8").unwrap().center();
                 visual.simulate_click(row, Default::default());
             }
             workspace.read_with(visual, |workspace, cx| {
