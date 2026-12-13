@@ -1,4 +1,4 @@
-//! Paste standalone embeds without splitting structured Markdown blocks.
+//! Paste clipboard text, tables and standalone embeds into Markdown.
 use super::*;
 use ::drawing::frame_link::{ClipboardFrame, FrameLink};
 use ::media::{
@@ -101,8 +101,7 @@ impl BlockPaste {
             range = position..position;
         }
         let rope = editor.buffer.rope();
-        // The current preview supports top-level standalone images. Do not
-        // silently split a table, code block, quote or list to import an image.
+        // Only insert standalone blocks in top-level prose.
         for position in [range.start, range.end] {
             let row = rope.char_to_line(position);
             let projection = editor.project_row(row, 0).1;
@@ -110,7 +109,7 @@ impl BlockPaste {
             let prefix = language::BlockPrefix::parse(&source);
             if projection.rich.code
                 || projection.rich.block.in_fence
-                || editor.table_at(row).is_some()
+                || editor.markdown_table_at(row).is_some()
                 || projection.quote_depth > 0
                 || !prefix.quote_markers.is_empty()
                 || prefix.list.is_some()
@@ -142,6 +141,22 @@ impl BlockPaste {
     fn insertion(&self, embed: &str) -> String {
         let before = if self.leading_break { self.eol } else { "" };
         format!("{before}{embed}{}", self.eol)
+    }
+
+    fn table_insertion(&self, editor: &Editor, mut table: String) -> String {
+        // Keep adjacent paragraphs out of the table, reusing existing blank
+        // lines. The serialized table already ends with one line break.
+        let rope = editor.buffer.rope();
+        let row = rope.char_to_line(self.range.start);
+        if self.leading_break {
+            table.insert_str(0, &self.eol.repeat(2));
+        } else if row > 0 && !language::is_blank_row(&editor.buffer.snapshot(), row - 1) {
+            table.insert_str(0, self.eol);
+        }
+        if self.range.end < rope.len_chars() && !matches!(rope.char(self.range.end), '\r' | '\n') {
+            table.push_str(self.eol);
+        }
+        table
     }
 }
 
@@ -325,7 +340,36 @@ impl Editor {
     }
 
     pub(crate) fn paste_clipboard(&mut self, mut item: ClipboardItem, cx: &mut Context<Self>) {
+        let text = item.text();
         if self.is_markdown() {
+            if let [ClipboardEntry::String(entry)] = item.entries()
+                && let Some(ClipboardFrame::NoteFrame { source }) = entry.metadata_json()
+            {
+                self.paste_frame(source, cx);
+                return;
+            }
+            // Prefer editable Excel data over its preview bitmap, but leave
+            // actual file selections to the image importer.
+            if let Some(text) = text.as_deref()
+                && text.contains('\t')
+                && !item
+                    .entries()
+                    .iter()
+                    .any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(_)))
+            {
+                if !self.has_multi_cursor()
+                    && self.code_language.is_none()
+                    && let Ok(placement) = BlockPaste::capture(self)
+                    && let Some(table) = language::table_from_tsv(text, placement.eol)
+                {
+                    let insertion = placement.table_insertion(self, table);
+                    self.replace(placement.range, &insertion, cx);
+                    self.reveal_paste_end = true;
+                } else {
+                    self.paste_text(text, cx);
+                }
+                return;
+            }
             match ImageInput::from_clipboard(&mut item) {
                 Ok(Some(input)) => {
                     self.import_image(input, cx);
@@ -338,20 +382,18 @@ impl Editor {
                 }
                 Ok(None) => {}
             }
-            if let [ClipboardEntry::String(entry)] = item.entries()
-                && let Some(ClipboardFrame::NoteFrame { source }) = entry.metadata_json()
-            {
-                self.paste_frame(source, cx);
-                return;
-            }
         }
-        if let Some(text) = item.text() {
-            let revision = self.buffer.snapshot().revision;
-            let text = self.normalized_paste_text(&text);
-            self.insert_text(&text, cx);
-            if self.buffer.snapshot().revision != revision && self.code_language.is_none() {
-                self.reveal_paste_end = true;
-            }
+        if let Some(text) = text {
+            self.paste_text(&text, cx);
+        }
+    }
+
+    pub(super) fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let revision = self.buffer.snapshot().revision;
+        let text = self.normalized_paste_text(text);
+        self.insert_text(&text, cx);
+        if self.buffer.snapshot().revision != revision && self.code_language.is_none() {
+            self.reveal_paste_end = true;
         }
     }
 
@@ -663,6 +705,8 @@ mod tests {
                 });
                 let mut item = ClipboardItem::new_image(&bitmap);
                 if file {
+                    // A file selection still wins over both text and a thumbnail.
+                    item.entries.push("name\tvalue\nx\t1".to_owned().into());
                     item.entries
                         .push(ClipboardEntry::ExternalPaths(ExternalPaths(
                             [source.clone()].into_iter().collect(),
@@ -729,6 +773,86 @@ mod tests {
             let text = source.to_str().unwrap();
             editor.paste_clipboard(ClipboardItem::new_string(text.into()), cx);
             assert_eq!(editor.buffer.rope().to_string(), text);
+        });
+    }
+
+    #[gpui::test]
+    fn spreadsheet_shortcuts_choose_table_or_text_over_a_preview_image(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let data = "名称\t数量\n苹果\t2\n";
+        let source = "前文\r\n替换\r\n后文";
+        for source_mode in [false, true] {
+            for (keys, expected) in [
+                (
+                    "ctrl-v",
+                    "\r\n| 名称 | 数量 |\r\n| --- | --- |\r\n| 苹果 | 2 |\r\n",
+                ),
+                ("ctrl-shift-v", data),
+            ] {
+                let (editor, visual) =
+                    crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+                        e.source_mode = source_mode;
+                        e.anchor = 6;
+                        e.cursor = 4;
+                    });
+                visual.update(|_, cx| {
+                    cx.write_to_clipboard(ClipboardItem {
+                        entries: vec![png().into(), data.to_owned().into()],
+                    });
+                });
+                visual.simulate_keystrokes(keys);
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(
+                        e.buffer.rope().to_string(),
+                        source.replace("替换", expected)
+                    );
+                    if !source_mode && keys == "ctrl-v" {
+                        assert_eq!(e.table_at(2).unwrap().lines, 2..5);
+                    }
+                });
+                visual.simulate_keystrokes("ctrl-z");
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(e.buffer.rope().to_string(), source)
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn spreadsheet_paste_only_creates_a_block_in_markdown_prose(cx: &mut TestAppContext) {
+        let data = "a\tb\r\n1\t2\r\n";
+        for source_mode in [false, true] {
+            for (source, position, expected) in [
+                ("", 0, "| a | b |\n| --- | --- |\n| 1 | 2 |\n".to_owned()),
+                (
+                    "前后",
+                    1,
+                    "前\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n后".to_owned(),
+                ),
+                ("```\n\n```", 4, format!("```\n{data}\n```")),
+                (
+                    "| x |\n| --- |",
+                    2,
+                    if source_mode {
+                        format!("| {data}x |\n| --- |")
+                    } else {
+                        "| a\tb<br/>1\t2<br/>x |\n| --- |".to_owned()
+                    },
+                ),
+            ] {
+                let editor = cx.new(|cx| Editor::with_contents(None, source, cx));
+                editor.update(cx, |e, cx| {
+                    e.source_mode = source_mode;
+                    (e.anchor, e.cursor) = (position, position);
+                    e.paste_clipboard(ClipboardItem::new_string(data.into()), cx);
+                    assert_eq!(e.buffer.rope().to_string(), expected, "{source_mode}");
+                });
+            }
+        }
+        let editor = cx.new(|cx| Editor::plain_text(None, cx));
+        editor.update(cx, |e, cx| {
+            e.paste_clipboard(ClipboardItem::new_string(data.into()), cx);
+            assert_eq!(e.buffer.rope().to_string(), data);
         });
     }
 

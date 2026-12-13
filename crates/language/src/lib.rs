@@ -35,7 +35,7 @@ pub use indent::MAX_INDENT_BYTES;
 pub use projection::{Link, Projection, external_url, plain_text_body};
 pub use table::{
     Alignment, TableAction, TableCell, TableEdit, TableInfo, escape_cell_input, table_cells,
-    table_from_header, table_line,
+    table_from_header, table_from_tsv, table_line,
 };
 pub use typing::{closing_pair, code_newline_edit, should_autoclose};
 mod blocks;

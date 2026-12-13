@@ -256,6 +256,7 @@ pub enum Command {
     Cut,
     Copy,
     Paste,
+    PastePlainText,
     SelectAll,
     Deselect,
     DocumentEdge(bool),
@@ -390,8 +391,10 @@ impl Editor {
         if !self.supports_command(command) {
             return;
         }
-        if matches!(command, Command::Copy | Command::Cut | Command::Paste)
-            && !self.finish_clipboard_selection()
+        if matches!(
+            command,
+            Command::Copy | Command::Cut | Command::Paste | Command::PastePlainText
+        ) && !self.finish_clipboard_selection()
         {
             return;
         }
@@ -432,6 +435,11 @@ impl Editor {
             Command::Paste => {
                 if let Some(item) = cx.read_from_clipboard() {
                     self.paste_clipboard(item, cx);
+                }
+            }
+            Command::PastePlainText => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.paste_text(&text, cx);
                 }
             }
             Command::SelectAll => {

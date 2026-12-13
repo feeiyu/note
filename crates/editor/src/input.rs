@@ -197,6 +197,7 @@ impl Editor {
                 "a" => self.execute(Command::SelectAll, cx),
                 "c" => self.execute(Command::Copy, cx),
                 "x" => self.execute(Command::Cut, cx),
+                "v" if select => self.execute(Command::PastePlainText, cx),
                 "v" => self.execute(Command::Paste, cx),
                 "z" | "y" => self.execute(
                     if select || key.key == "y" {

@@ -74,6 +74,7 @@ Note 导出点击命令时的完整正文，包括未保存的修改和折叠的
 | Tab / Shift+Tab | 缩进／反缩进；渲染列表和表格保留各自的结构或单元格导航 |
 | 双击／三击并拖动 | 按 Unicode 词或源码逻辑行选择；表格内限制在当前单元格 |
 | `Ctrl/Cmd+A` | 先选择当前表格、代码块正文、整段引用或当前章节，再选择全文；没有适用块时直接全选 |
+| `Ctrl/Cmd+V` / `Ctrl/Cmd+Shift+V` | 将 Excel 多列数据粘贴为 [Markdown 表格](tables.md#从-excel-粘贴)／按纯文本粘贴 |
 | `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` | 撤销／重做 |
 
 ### 分隔线

@@ -176,6 +176,80 @@ fn serialize(cells: &[String], eol: &str) -> String {
     format!("| {} |{eol}", cells.join(" | "))
 }
 
+/// Excel quotes cells containing tabs or line breaks and doubles embedded quotes.
+/// Leave the separator for the caller so a final tab still creates an empty cell.
+fn tsv_cell(input: &mut &str) -> Option<String> {
+    let Some(mut rest) = input.strip_prefix('"') else {
+        let end = input.find(['\t', '\r', '\n']).unwrap_or(input.len());
+        let cell = &input[..end];
+        *input = &input[end..];
+        return Some(escape_cell_input(cell));
+    };
+    let mut cell = String::new();
+    loop {
+        let (part, after) = rest.split_once('"')?;
+        cell.push_str(part);
+        if let Some(next) = after.strip_prefix('"') {
+            cell.push('"');
+            rest = next;
+        } else {
+            *input = after;
+            return Some(escape_cell_input(&cell));
+        }
+    }
+}
+
+/// Only convert a complete rectangular selection. A single column cannot be
+/// distinguished from ordinary multiline text on the plain-text clipboard.
+pub fn table_from_tsv(mut input: &str, eol: &str) -> Option<String> {
+    // Leading tabs alone are usually indentation, not column separators.
+    if input.len() > MAX_TABLE_EDIT_BYTES
+        || !input
+            .split(['\r', '\n'])
+            .any(|line| line.trim_start().contains('\t'))
+    {
+        return None;
+    }
+    let mut table = String::new();
+    let mut columns = 0;
+    let mut rows = 0;
+    while !input.is_empty() {
+        let mut cells = Vec::new();
+        loop {
+            if cells.len() == MAX_TABLE_COLUMNS {
+                return None;
+            }
+            cells.push(tsv_cell(&mut input)?);
+            let Some(next) = input.strip_prefix('\t') else {
+                break;
+            };
+            input = next;
+        }
+        if !input.is_empty() {
+            input = input
+                .strip_prefix("\r\n")
+                .or_else(|| input.strip_prefix(['\r', '\n']))?;
+        }
+        if cells.len() < 2 || (rows > 0 && cells.len() != columns) {
+            return None;
+        }
+        let line = serialize(&cells, eol);
+        if line.len() > MAX_TABLE_LINE_BYTES {
+            return None;
+        }
+        table.push_str(&line);
+        if rows == 0 {
+            columns = cells.len();
+            table.push_str(&serialize(&vec!["---".to_owned(); columns], eol));
+        }
+        rows += 1;
+        if rows + 1 > MAX_TABLE_EDIT_ROWS || table.len() > MAX_TABLE_EDIT_BYTES {
+            return None;
+        }
+    }
+    Some(table)
+}
+
 impl TableInfo {
     /// Recover a table from a contiguous pipe-row group, including empty rows
     /// that tree-sitter-md may currently place under ERROR nodes.
@@ -531,6 +605,42 @@ mod tests {
         assert_eq!(table_cells("a | b").unwrap(), [0..1, 4..5]);
         assert_eq!(escape_cell_input("a|b\nc\\d"), r"a\|b<br/>c\\d");
         assert_eq!(escape_cell_input("a\r\nb\rc"), "a<br/>b<br/>c");
+    }
+
+    #[test]
+    fn spreadsheet_cells_round_trip_as_markdown_rows() {
+        let input = "名称\t说明\t数量\r\n甲|乙\t\"a\t\"\"b\"\"\r\nc\\d\"\t\r\n\t\t0\r\n";
+        let table = table_from_tsv(input, "\n").unwrap();
+        assert_eq!(
+            table,
+            "| 名称 | 说明 | 数量 |\n| --- | --- | --- |\n| 甲\\|乙 | a\t\"b\"<br/>c\\\\d |  |\n|  |  | 0 |\n"
+        );
+        let snapshot = snapshot(&table);
+        let info = TableInfo::discover(&snapshot, 0).unwrap();
+        assert_eq!(info.lines, 0..4);
+        assert_eq!(info.cells(&snapshot, 2).unwrap().len(), 3);
+        assert_eq!(
+            table_from_tsv("a\tb", "\r\n").unwrap(),
+            "| a | b |\r\n| --- | --- |\r\n"
+        );
+    }
+
+    #[test]
+    fn spreadsheet_conversion_rejects_non_tables_and_incomplete_data() {
+        for input in [
+            "first\nsecond",
+            "\tlet x = 1;\n\tlet y = 2;\n",
+            "\"one\tcell\"",
+            "one\ttwo\nthree",
+            "a\tb\n\nc\td",
+            "a\t\"unclosed",
+            "a\t\"closed\"extra",
+            &"a\t".repeat(MAX_TABLE_COLUMNS),
+            &"a\tb\n".repeat(MAX_TABLE_EDIT_ROWS),
+            &format!("a\t{}", "|".repeat(MAX_TABLE_LINE_BYTES / 2)),
+        ] {
+            assert!(table_from_tsv(input, "\n").is_none());
+        }
     }
 
     #[test]
