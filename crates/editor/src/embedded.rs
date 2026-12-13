@@ -56,7 +56,7 @@ pub fn install(cx: &mut App) {
                 code_palette: RefCell::new(None),
                 source: snapshot.clone(),
             });
-            editor.scroll_to_caret = false;
+            editor.caret_reveal = None;
             editor
         });
         // Refresh the read-only canvas and workspace-owned UI as well.
@@ -229,7 +229,7 @@ impl MarkdownContent for Content {
             editor.column = 0;
             editor.top_offset = 0.;
             editor.pending_scroll = None;
-            editor.scroll_to_caret = false;
+            editor.caret_reveal = None;
             editor.marked = None;
             editor.code_language = None;
             editor.pending_fence = None;
@@ -405,7 +405,7 @@ impl MarkdownContent for Content {
             editor.column = 0;
             editor.top_offset = 0.;
             editor.pending_scroll = None;
-            editor.scroll_to_caret = false;
+            editor.caret_reveal = None;
             editor.source_mode = false;
             editor.visible_rows = editor.buffer.rope().len_lines().min(8192);
             let editable = editor.embedded.as_ref().unwrap().editable;

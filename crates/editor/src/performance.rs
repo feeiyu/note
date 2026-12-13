@@ -378,11 +378,11 @@ impl Benchmark {
                 editor.column = 0;
                 editor.top_offset = 0.;
                 editor.pending_scroll = None;
-                editor.scroll_to_caret = false;
+                editor.caret_reveal = None;
                 editor.request_analysis(false);
             }
             Action::Scroll(delta, events) => {
-                editor.scroll_to_caret = false;
+                editor.caret_reveal = None;
                 for _ in 0..events {
                     editor.scroll_vertical(delta);
                 }

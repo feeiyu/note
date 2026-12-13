@@ -444,7 +444,7 @@ impl Editor {
         self.selection_drag = None;
         self.pending_select_all = None;
         self.refresh_section_layout();
-        self.scroll_to_caret = false;
+        self.caret_reveal = None;
         self.request_analysis(false);
         cx.notify();
     }

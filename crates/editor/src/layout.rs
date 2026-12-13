@@ -755,15 +755,27 @@ impl TextLayout {
     }
 
     pub fn position(&self, byte: usize) -> Point<Pixels> {
+        self.position_at_wrap(byte, false)
+    }
+
+    /// A soft wrap has two screen positions for the same insertion offset.
+    /// Keep the trailing edge when that is where the pointer landed.
+    pub(super) fn position_at_wrap(&self, byte: usize, wrap_end: bool) -> Point<Pixels> {
         if let Some(prediction) = self.prediction() {
             let part = prediction.part_at(byte);
-            return part.origin + part.layout.position(byte.saturating_sub(part.source.start));
+            return part.origin
+                + part
+                    .layout
+                    .position_at_wrap(byte.saturating_sub(part.source.start), wrap_end);
         }
         let byte = self.display_byte(byte);
         let index = self
             .visuals
             .iter()
-            .rposition(|v| v.start + v.bytes.start <= byte)
+            .rposition(|v| {
+                let start = v.start + v.bytes.start;
+                start < byte || (start == byte && (!wrap_end || v.bytes.start == 0))
+            })
             .unwrap_or(0);
         let visual = &self.visuals[index];
         let local = byte

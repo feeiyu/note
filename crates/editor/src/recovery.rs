@@ -57,7 +57,7 @@ impl Editor {
         };
         self.pending_scroll = None;
         // The reader may have scrolled away from the caret before closing.
-        self.scroll_to_caret = false;
+        self.caret_reveal = None;
         self.request_analysis(true);
         cx.notify();
     }
@@ -80,7 +80,7 @@ impl Editor {
             self.cursor = cursor.min(self.buffer.rope().len_chars());
             self.anchor = anchor.min(self.buffer.rope().len_chars());
         }
-        self.scroll_to_caret = true;
+        self.caret_reveal = Some(CaretReveal::Navigate);
         cx.notify();
     }
 

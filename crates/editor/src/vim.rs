@@ -1154,7 +1154,7 @@ mod tests {
                 e.anchor = e.cursor;
                 e.top = 8;
                 e.top_offset = 7.;
-                e.scroll_to_caret = false;
+                e.caret_reveal = None;
                 window.focus(&e.focus, cx);
                 e
             });
@@ -1177,7 +1177,7 @@ mod tests {
                 assert_eq!(e.selection(), 0..table.chars().count());
                 assert_eq!((e.top, e.top_offset, e.column, e.table_horizontal), before);
                 assert_eq!(e.buffer.rope().to_string(), table);
-                assert!(!e.scroll_to_caret);
+                assert!(e.caret_reveal.is_none());
             });
             visual.update(|window, _| window.remove_window());
         }
@@ -1805,7 +1805,7 @@ mod tests {
                     editor.vim.set_mode(Some(Mode::Normal));
                     editor.top = 20;
                     editor.top_offset = 7.;
-                    editor.scroll_to_caret = false;
+                    editor.caret_reveal = None;
                     editor
                 });
                 visual.update(|window, cx| window.focus(&editor.read(cx).focus.clone(), cx));
@@ -1824,7 +1824,7 @@ mod tests {
                     assert_eq!(editor.vim.mode(), Some(Mode::VisualLine));
                     assert_eq!(editor.selection(), 8..8 + block.len());
                     assert_eq!((editor.top, editor.top_offset, editor.column), before);
-                    assert!(!editor.scroll_to_caret);
+                    assert!(editor.caret_reveal.is_none());
                     assert_eq!(editor.buffer.rope().to_string(), source);
                     editor.execute_vim_command(
                         ::vim::Command::Move {
@@ -1833,7 +1833,7 @@ mod tests {
                         },
                         cx,
                     );
-                    assert!(editor.scroll_to_caret);
+                    assert!(editor.caret_reveal.is_some());
                 });
                 visual.update(|window, _| window.remove_window());
             }

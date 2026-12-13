@@ -331,6 +331,10 @@ impl PaintedRow {
     }
 
     pub fn position(&self, byte: usize) -> Point<Pixels> {
+        self.position_at_wrap(byte, false)
+    }
+
+    pub(super) fn position_at_wrap(&self, byte: usize, wrap_end: bool) -> Point<Pixels> {
         if let Some(rule) = self.projection.rule_source() {
             let body = self.rule_body_bounds();
             return point(
@@ -348,9 +352,10 @@ impl PaintedRow {
             return self.marker_origin();
         }
         self.origin
-            + self.layout.position(
+            + self.layout.position_at_wrap(
                 self.projection
                     .source_to_display(byte.saturating_sub(self.source_byte)),
+                wrap_end,
             )
     }
     pub(super) fn selection_background(&self, selected: &Range<usize>) -> Vec<Bounds<Pixels>> {
@@ -647,7 +652,7 @@ impl Editor {
         self.column = chunk * ROW_CHARS;
         self.top_offset = within as f32;
         self.pending_scroll = None;
-        self.scroll_to_caret = false;
+        self.caret_reveal = None;
         self.request_analysis(false);
         cx.notify();
     }
@@ -753,6 +758,7 @@ impl Editor {
     }
 
     fn scroll_document(&mut self, delta: Point<Pixels>, shift: bool) {
+        self.caret_reveal = None;
         if !shift && delta.x == px(0.) {
             self.scroll_vertical(-f32::from(delta.y));
             return;
@@ -922,7 +928,8 @@ impl Editor {
         // immediately following caret row when revealing it, so navigation
         // scrolls by its actual geometry instead of guessing from source lines.
         while row < snapshot.rope.len_lines()
-            && (y < bounds.bottom() + px(line_height) || (self.scroll_to_caret && row == caret_row))
+            && (y < bounds.bottom() + px(line_height)
+                || (self.caret_reveal.is_some() && row == caret_row && column == 0))
             && budget > 0
         {
             if let Some(hidden) = self.hidden_section(row) {
@@ -1084,27 +1091,13 @@ impl Editor {
                     {
                         frame.table_width_ms += width_started.elapsed().as_secs_f64() * 1000.;
                     }
-                    // Show a newly inserted table from its first column, even
-                    // when the paste ends in the last cell. Ordinary edits and
-                    // subsequent keyboard navigation still follow the caret.
+                    // A spreadsheet paste usually ends on the line after the table.
                     if let Some(info) = &table
-                        && let Some(start) = self.paste_start
+                        && let Some(CaretReveal::Paste { start }) = self.caret_reveal
                         && start <= snapshot.rope.line_to_char(info.lines.start)
-                        && caret_row >= info.delimiter_row()
+                        && caret_row >= info.lines.end
                     {
                         self.table_horizontal = 0.;
-                    } else if self.scroll_to_caret
-                        && let Some(cell) = table.as_ref().and_then(|info| {
-                            info.cell_at(&snapshot, snapshot.rope.char_to_byte(self.cursor))
-                        })
-                    {
-                        let start: Pixels = table_widths[..cell.column].iter().copied().sum();
-                        let end = start + table_widths[cell.column];
-                        self.table_horizontal = self
-                            .table_horizontal
-                            .max(f32::from(end - width))
-                            .min(f32::from(start))
-                            .max(0.);
                     }
                 }
                 if let Some(info) = table.as_ref().filter(|_| !formula_source && !yaml_source) {
@@ -1575,13 +1568,13 @@ impl Editor {
         // Reaching the pass limit still leaves a valid position, never a
         // negative, partially consumed wheel delta for the next event.
         let mut painted = self.measure_surface(bounds, window, cx);
-        if reflow && previous_width.is_some() && pending.is_none() && target.offset > 0. {
+        if pending.is_none() && target.offset > 0. {
             let height = self
                 .scroll_heights
                 .chunk_height(target.row, target.column / ROW_CHARS);
-            // Keep a valid pixel offset unchanged. On widening, a shorter
-            // wrapped chunk may no longer contain it; stop at its last line.
-            if height > 0. && f64::from(target.offset) >= height {
+            // A width change, a collapsed link or a new parse can shorten
+            // the anchor. Its old offset must not spill into unrelated rows.
+            if f64::from(target.offset) >= height {
                 target.offset = (height - f64::from(self.line_height())).max(0.) as f32;
             }
         }
@@ -1613,6 +1606,123 @@ impl Editor {
         }
     }
 
+    /// If markup just became structural, the previous source offset may not
+    /// belong to any painted row. Never rewrite a selection, preedit or object
+    /// just because it has no text caret.
+    fn repair_hidden_caret(&mut self) -> bool {
+        if self.source_mode
+            || self.code_language.is_some()
+            || self.marked.is_some()
+            || self.has_multi_cursor()
+            || self.anchor != self.cursor
+        {
+            return false;
+        }
+        let snapshot = self.buffer.snapshot();
+        let row = snapshot.rope.char_to_line(self.cursor);
+        let hidden = self.cached_separator(&snapshot, row) == Some(true)
+            || self
+                .display_markdown_row(&snapshot, row)
+                .is_some_and(|rich| {
+                    crate::code_block::hidden_fence(&rich.block) || rich.block.table.is_some()
+                });
+        if !hidden || self.in_media_preview(self.cursor) {
+            return false;
+        }
+        let position = self.rendered_caret(self.cursor);
+        if position == self.cursor {
+            return false;
+        }
+        self.cursor = position;
+        self.anchor = position;
+        true
+    }
+
+    /// Seek by source once, then use measured geometry for both axes. A
+    /// second layout can change the estimated heights above the target, so
+    /// verify the result rather than considering a scroll request a success.
+    fn layout_with_caret(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<PaintedRow> {
+        if let Some(CaretReveal::Paste { start }) = self.caret_reveal
+            && !self.source_mode
+            && !self.has_multi_cursor()
+            && self.selection().is_empty()
+        {
+            self.place_pasted_table_caret(start, self.content_width(bounds.size.width), window, cx);
+        }
+        let mut painted = self.layout_surface(bounds, window, cx);
+        let Some(reveal) = self.caret_reveal else {
+            return painted;
+        };
+        let paste = matches!(reveal, CaretReveal::Paste { .. });
+        let mut seek = false;
+        let mut policy = reveal;
+        let mut follow = None;
+        // Allow for normalization, two seeks (context, exact row) and
+        // measured corrections. Bound the work even for an unpaintable target.
+        for _ in 0..6 {
+            let cursor = self.code_language_caret().unwrap_or(self.cursor);
+            let rope = self.buffer.rope();
+            let byte = rope.char_to_byte(cursor);
+            let Some(index) = painted.iter().rposition(|item| item.contains(byte)) else {
+                if self.repair_hidden_caret() {
+                    painted = self.layout_surface(bounds, window, cx);
+                    continue;
+                }
+                let context = if seek || paste {
+                    0
+                } else {
+                    ((bounds.size.height / px(self.line_height())) as usize).saturating_sub(1)
+                };
+                if !self.seek_caret(cursor, context) {
+                    break;
+                }
+                seek = true;
+                painted = self.layout_surface(bounds, window, cx);
+                continue;
+            };
+            let item = &painted[index];
+            if item.is_preview() && matches!(reveal, CaretReveal::KeepVisible { .. }) {
+                break;
+            }
+            let position = self
+                .code_language
+                .as_ref()
+                .and_then(|_| {
+                    item.code_language_bounds(&self.typography.document, self.code_language_scale())
+                })
+                .map_or_else(|| self.caret_position(item, byte), |bounds| bounds.origin);
+            let dy = policy.vertical_delta(position.y, bounds, item.layout.line_height(), seek);
+            let horizontal = self.table_caret_scroll(&painted, index, bounds, position.x, policy);
+            policy = CaretReveal::KeepVisible {
+                wrap_end: reveal.wrap_end(),
+            };
+            if dy.abs() <= 0.01 && horizontal == self.table_horizontal {
+                if self.code_language.is_none() && self.anchor == self.cursor && !item.is_preview()
+                {
+                    follow = Some(policy);
+                }
+                break;
+            }
+            self.table_horizontal = horizontal;
+            if dy.abs() > 0.01 {
+                self.scroll_vertical(dy);
+            }
+            seek = false;
+            painted = self.layout_surface(bounds, window, cx);
+        }
+        self.caret_reveal = follow;
+        if self.code_language.is_some() {
+            // The footer may have been offscreen when the input view was built.
+            cx.notify();
+        }
+        painted
+    }
+
     fn prepare_surface(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -1641,7 +1751,6 @@ impl Editor {
         if self.source_mode {
             self.source_gutter = self.measure_source_gutter(window, &self.document_theme(cx));
         }
-        let line_height = self.line_height();
         self.visible_rows = self.viewport_row_budget(bounds.size.height);
         self.top = self
             .top
@@ -1649,99 +1758,7 @@ impl Editor {
         // Age cached shapes once per paint, not during caret/scroll remeasurement.
         self.table_widths.begin_frame();
         self.place_embedded_caret(bounds, window, cx);
-        let mut painted = self.layout_surface(bounds, window, cx);
-        let paste = self.paste_start.is_some();
-        // A block separator or the closing pipe of a pasted table has no
-        // painted caret. Resolve it before seeking, or the last table row
-        // becomes the top of the viewport with no caret to scroll back to.
-        if self.code_language.is_none() && !self.has_multi_cursor() && self.selection().is_empty() {
-            let rope = self.buffer.rope();
-            let row = rope.char_to_line(self.cursor);
-            let past_cell = paste
-                && self
-                    .cell_at(self.cursor)
-                    .is_some_and(|(_, cell)| rope.char_to_byte(self.cursor) > cell.slot.end);
-            if past_cell || self.cached_separator(&self.buffer.snapshot(), row) == Some(true) {
-                self.cursor = self.rendered_caret(self.cursor);
-                self.anchor = self.cursor;
-            }
-        }
-        let cursor = self.code_language_caret().unwrap_or(self.cursor);
-        if self.scroll_to_caret {
-            let reveal_byte = self.buffer.rope().char_to_byte(cursor);
-            let seek = !painted.iter().any(|item| item.contains(reveal_byte));
-            if seek {
-                let row = self.buffer.rope().char_to_line(cursor);
-                let col = cursor - self.buffer.rope().line_to_char(row);
-                let length = self.line_end(row) - self.buffer.rope().line_to_char(row);
-                let page = col.min(length.saturating_sub(1)) / ROW_CHARS * ROW_CHARS;
-                self.top = if !paste && page == 0 {
-                    row.saturating_sub(
-                        ((bounds.size.height / px(line_height)) as usize).saturating_sub(1),
-                    )
-                } else {
-                    row
-                };
-                self.column = if self.top == row { page } else { 0 };
-                if self.cell_at(cursor).is_some() {
-                    self.column = 0;
-                }
-                self.top_offset = 0.;
-                self.pending_scroll = None;
-                painted = self.layout_surface(bounds, window, cx);
-                if !painted.iter().any(|item| item.contains(reveal_byte)) {
-                    self.top = row;
-                    self.column = if self.cell_at(cursor).is_some() {
-                        0
-                    } else {
-                        page
-                    };
-                    painted = self.layout_surface(bounds, window, cx);
-                }
-            }
-            if let Some(item) = painted.iter().rev().find(|item| item.contains(reveal_byte)) {
-                let position = self
-                    .code_language
-                    .as_ref()
-                    .and_then(|_| {
-                        item.code_language_bounds(
-                            &self.typography.document,
-                            self.code_language_scale(),
-                        )
-                    })
-                    .map_or_else(|| item.position(reveal_byte), |bounds| bounds.origin);
-                let delta = if paste {
-                    let top = bounds.top();
-                    let bottom = (bounds.bottom() - px(item.layout.line_height())).max(top);
-                    // A seek can land at the first line of a chunk or a new
-                    // paragraph. Fit the measured caret with at least half a
-                    // viewport of preceding context, not just a few lines.
-                    let min = if seek || position.y < top {
-                        (top + bounds.size.height / 2.).min(bottom)
-                    } else {
-                        top
-                    };
-                    f32::from(position.y - position.y.clamp(min, bottom))
-                } else {
-                    crate::navigation::reveal_delta(
-                        f32::from(position.y),
-                        f32::from(bounds.top()),
-                        f32::from(bounds.size.height),
-                        item.layout.line_height(),
-                    )
-                };
-                if delta != 0. {
-                    self.scroll_vertical(delta);
-                    painted = self.layout_surface(bounds, window, cx);
-                }
-            }
-            self.scroll_to_caret = false;
-            if self.code_language.is_some() {
-                // The footer may have been offscreen when the input view was built.
-                cx.notify();
-            }
-        }
-        self.paste_start = None;
+        let painted = self.layout_with_caret(bounds, window, cx);
         self.prefetch_media(bounds.size.height, cx);
         self.request_analysis(false);
         Some(PreparedSurface {
@@ -1825,7 +1842,7 @@ impl Editor {
             } else {
                 viewport
             };
-            let origin = item.position(byte);
+            let origin = self.caret_position(item, byte);
             let height = px(item.layout.line_height());
             // Check x only after locating the cluster: a caret inside a
             // ligature can map to its right edge while its ink is visible.
@@ -2589,7 +2606,7 @@ impl Editor {
                 self.show_scrollbar(cx);
                 self.context_menu = None;
                 self.table_hover = None;
-                self.scroll_to_caret = false;
+                self.caret_reveal = None;
                 window.focus(&self.focus, cx);
                 if !on_thumb {
                     let progress =
@@ -2981,7 +2998,6 @@ impl Render for Editor {
                                                     editor.context_menu = None;
                                                     editor.table_hover = None;
                                                     editor.table_drag = None;
-                                                    editor.scroll_to_caret = false;
                                                     editor.scroll_document(delta, event.modifiers.shift);
                                                     editor.request_analysis(false);
                                                     cx.notify();
@@ -3196,7 +3212,14 @@ mod tests {
         visual.update(|window, cx| {
             e.update(cx, |e, cx| {
                 for top in [22, 23, 24, 29, 31, 35] {
-                    e.top = top;
+                    e.restore_scroll(
+                        crate::ScrollPosition {
+                            row: top,
+                            column: 0,
+                            offset: 0.,
+                        },
+                        cx,
+                    );
                     let rows = e
                         .prepare_surface(e.bounds.unwrap(), window, cx)
                         .unwrap()
@@ -3456,6 +3479,10 @@ mod tests {
             assert_eq!(span.left(), viewport.left());
             assert!(span.size.width > px(8. * 80.));
             assert_eq!(e.buffer.rope().to_string(), format!("{prefix}{table}"));
+            let byte = e.buffer.rope().char_to_byte(e.cursor);
+            let cell = e.painted.iter().find(|p| p.contains(byte)).unwrap();
+            assert_eq!((cell.row, cell.table.as_ref().unwrap().1), (4, 0));
+            assert!(viewport.contains(&cell.position(byte)));
             let before = e.recovery_scroll();
             e.scroll_document(point(px(0.), px(-2000.)), true);
             assert_eq!(e.recovery_scroll(), before);
@@ -3465,8 +3492,11 @@ mod tests {
             let viewport = e.table_viewport(e.bounds.unwrap());
             let span = visible_tables(&e.painted).next().unwrap();
             assert_eq!(span.right(), viewport.right());
+            // Scrolling alone must not move the insertion point. Explicitly
+            // enter the last cell before testing an in-cell paste.
             let last = e.painted.last().unwrap();
-            assert!(last.contains(e.buffer.rope().char_to_byte(e.cursor)));
+            assert!(!last.contains(e.buffer.rope().char_to_byte(e.cursor)));
+            e.move_cursor(e.buffer.rope().byte_to_char(last.source_end), false, cx);
             e.paste_text("!", cx);
             e.analysis = None;
         });
@@ -3716,7 +3746,7 @@ mod tests {
         let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, &source, cx));
         visual.update(|window, cx| {
             editor.update(cx, |editor, cx| {
-                editor.scroll_to_caret = false;
+                editor.caret_reveal = None;
                 let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(600.)));
                 editor.table_widths.begin_frame();
                 let first = editor.measure_surface(bounds, window, cx);
@@ -5001,7 +5031,7 @@ mod tests {
         // A keyboard-driven reading-position change also reveals the thumb.
         visual.update(|_, cx| {
             editor.update(cx, |e, _| {
-                e.scroll_to_caret = false;
+                e.caret_reveal = None;
                 e.scroll_vertical(34.);
             })
         });
@@ -5135,7 +5165,7 @@ mod tests {
         });
         visual.update(|_, cx| {
             editor.update(cx, |e, _| {
-                e.scroll_to_caret = false;
+                e.caret_reveal = None;
                 e.scroll_vertical(10.);
             });
         });
@@ -5193,7 +5223,7 @@ mod tests {
             editor.top_offset = 5.;
             editor.anchor = 2;
             editor.cursor = 7;
-            editor.scroll_to_caret = false;
+            editor.caret_reveal = None;
             editor
         });
         visual.simulate_resize(size(px(1000.), px(600.)));

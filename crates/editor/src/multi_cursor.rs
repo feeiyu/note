@@ -373,7 +373,7 @@ impl Editor {
         if reveal {
             self.reveal_cursor();
         } else {
-            self.scroll_to_caret = false;
+            self.caret_reveal = None;
         }
         self.request_analysis(false);
         cx.notify();
@@ -2198,7 +2198,7 @@ mod tests {
                 e.vim.set_mode(Some(Mode::Normal));
                 e.source_mode = false;
                 e.top = top;
-                e.scroll_to_caret = false;
+                e.caret_reveal = None;
                 e.anchor = 2;
                 e.cursor = 2;
                 crate::selection::wait_for_selection_index(e);

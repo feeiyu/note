@@ -93,6 +93,79 @@ fn fit_columns(natural: &[f32], minimums: &[f32], available: f32) -> Vec<f32> {
 }
 
 impl Editor {
+    /// Reveal a whole cell for keyboard navigation when it fits, otherwise
+    /// track the actual insertion point, even within a single oversized column.
+    pub(super) fn table_caret_scroll(
+        &self,
+        rows: &[surface::PaintedRow],
+        index: usize,
+        bounds: Bounds<Pixels>,
+        x: Pixels,
+        policy: CaretReveal,
+    ) -> f32 {
+        let item = &rows[index];
+        let Some((_, column)) = item.table else {
+            return self.table_horizontal;
+        };
+        let viewport = self.table_viewport(bounds);
+        let (left, right) = if matches!(policy, CaretReveal::Navigate)
+            && item.bounds.size.width <= viewport.size.width
+        {
+            (item.bounds.left(), item.bounds.right())
+        } else {
+            (x, x + px(2.))
+        };
+        let dx = (left - viewport.left()).min(px(0.)) + (right - viewport.right()).max(px(0.));
+        if dx.abs() <= px(0.01) {
+            return self.table_horizontal;
+        }
+        // Every row includes all columns. The global offset may exceed this
+        // table's scroll range, so use its actual measured displacement.
+        let offset = viewport.left() - rows[index - column].bounds.left();
+        f32::from(offset + dx).max(0.)
+    }
+
+    /// A Markdown paste without a trailing newline can end on a hidden pipe
+    /// or delimiter row. Keep the last editable cell when it fits. For a wide
+    /// new table, start in the first cell of that same row instead of placing
+    /// the insertion point offscreen or adding a newline to the user's text.
+    pub(super) fn place_pasted_table_caret(
+        &mut self,
+        start: usize,
+        width: Pixels,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let snapshot = self.buffer.snapshot();
+        let rope = &snapshot.rope;
+        let row = rope.char_to_line(self.cursor);
+        let Some(table) = self.table_at(row) else {
+            return;
+        };
+        if start > rope.line_to_char(table.lines.start) || row < table.delimiter_row() {
+            return;
+        }
+        let header_only = row == table.delimiter_row();
+        let row = if header_only { table.lines.start } else { row };
+        let Some(cells) = table.cells(&snapshot, row) else {
+            return;
+        };
+        let Some(last) = cells.last() else { return };
+        if !header_only && rope.char_to_byte(self.cursor) < last.bytes.end {
+            return;
+        }
+        self.table_horizontal = 0.;
+        let widths = self.table_column_widths(&table, width, window, &self.document_theme(cx));
+        let end: Pixels = widths[..=last.column].iter().copied().sum();
+        let byte = if end > width {
+            cells[0].bytes.start
+        } else {
+            last.bytes.end
+        };
+        self.cursor = self.rendered_caret(rope.byte_to_char(byte));
+        self.anchor = self.cursor;
+    }
+
     pub(crate) fn markdown_definitions(&self) -> Arc<language::Definitions> {
         self.analysis
             .as_ref()
@@ -250,7 +323,7 @@ impl Editor {
                     } else {
                         target.layout.height() - px(target.layout.line_height())
                     };
-                return self.vertical_hit(target, point(current.position(byte).x, y));
+                return self.vertical_hit(target, point(self.caret_position(current, byte).x, y));
             }
             return self
                 .vertical_source_target(self.visual_edge_from(position, row, !forward), false);
@@ -268,7 +341,7 @@ impl Editor {
                 && p.contains(byte)
         });
         if let Some(item) = painted {
-            let target = item.position(byte)
+            let target = self.caret_position(item, byte)
                 + point(
                     px(0.),
                     px(if down {
@@ -298,7 +371,7 @@ impl Editor {
             } else {
                 target.origin.y + target.layout.height() - px(target.layout.line_height())
             };
-            return Some(self.vertical_hit(target, point(item.position(byte).x, y)));
+            return Some(self.vertical_hit(target, point(self.caret_position(item, byte).x, y)));
         }
         // Offscreen targets have no layout: retain a visible character offset,
         // never a raw source column (which may land in a delimiter or another cell).

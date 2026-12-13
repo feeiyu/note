@@ -2173,7 +2173,7 @@ fn live_typography_reflows_prose_code_tables_and_ime_without_edits(cx: &mut Test
             editor.update(cx, |editor, cx| {
                 editor.cursor = 6;
                 editor.anchor = 2;
-                editor.scroll_to_caret = false;
+                editor.caret_reveal = None;
                 settings::update(cx, |value| {
                     value.typography.buffer_font_family = "DejaVu Sans Mono".into();
                     value.typography.code_font_family = "DejaVu Sans".into();
@@ -2251,7 +2251,7 @@ fn typography_preserves_scrolled_anchor_folds_and_undo(cx: &mut TestAppContext) 
         editor.update(cx, |editor, cx| {
             editor.top = 40;
             editor.top_offset = 8.5;
-            editor.scroll_to_caret = false;
+            editor.caret_reveal = None;
             editor.folded_sections = std::iter::once(2..5).collect();
             editor.scroll_heights.set(90, 999.);
             let revision = editor.buffer.snapshot().revision;

@@ -3,6 +3,258 @@ use super::Editor;
 use super::basic_shortcut_tests::focused_editor;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
+// Source offsets and even measured rows can be valid while the caret is
+// clipped. Check the target actually published to the focused overlay.
+fn visible_caret(
+    editor: &Entity<Editor>,
+    visual: &mut VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    visual.update(|window, cx| {
+        let e = editor.read(cx);
+        let target = e.cursor_targets.focused(window).unwrap();
+        assert_eq!(target.activity.cursor, e.cursor);
+        let origin = target.position.expect("missing document caret");
+        let rect = gpui::Bounds::new(origin, target.viewport.caret_size);
+        assert!(rect.intersects(&target.viewport.clip));
+        origin
+    })
+}
+
+#[gpui::test]
+fn arrows_cross_adjacent_inline_formats_in_both_directions(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    for source in [
+        "`a`**b**",
+        "**a**[b](url)",
+        "[a](url)[b](url)",
+        "一个`词`**加粗**文本",
+    ] {
+        let (editor, visual) = focused_editor(cx, source, |_| {});
+        for (key, end) in [("right", source.chars().count()), ("left", 0)] {
+            let mut at = editor.read_with(visual, |e, _| e.cursor);
+            while at != end {
+                visual.simulate_keystrokes(key);
+                let next = editor.read_with(visual, |e, _| e.cursor);
+                assert!(
+                    next.abs_diff(end) < at.abs_diff(end),
+                    "{source} {key}: {at} -> {next}"
+                );
+                visible_caret(&editor, visual);
+                at = next;
+            }
+        }
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+fn neighboring_markup_has_no_navigation_cycles_before_previews_load(cx: &mut TestAppContext) {
+    use gpui::AppContext;
+    cx.update(theme::init);
+    let runs = [
+        "`a`",
+        "**粗体**",
+        "[b](dest)",
+        "_c_",
+        "$x$",
+        "&amp;",
+        "~~d~~",
+    ];
+    for left in runs {
+        for right in runs {
+            let source = format!("start {left}{right} end");
+            let editor = cx.new(|cx| Editor::with_contents(None, &source, cx));
+            editor.update(cx, |e, cx| {
+                for forward in [true, false] {
+                    let end = if forward { source.chars().count() } else { 0 };
+                    while e.cursor != end {
+                        let from = e.cursor;
+                        e.move_cursor(e.visual_step(forward), false, cx);
+                        assert!(
+                            e.cursor.abs_diff(end) < from.abs_diff(end),
+                            "{source} forward={forward}: {from} -> {}",
+                            e.cursor
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn click_at_soft_wrap_keeps_the_clicked_edge_and_insertion_offset(cx: &mut TestAppContext) {
+    use gpui::{point, px, size};
+    cx.update(theme::init);
+    for source_mode in [false, true] {
+        let source = "word ".repeat(300);
+        let (editor, visual) = focused_editor(cx, &source, |e| e.source_mode = source_mode);
+        visual.simulate_resize(size(px(640.), px(320.)));
+        let (point, byte, before) = editor.read_with(visual, |e, _| {
+            let row = &e.painted[0];
+            let click = point(
+                row.bounds.right() - px(1.),
+                e.bounds.unwrap().bottom() - px(2.),
+            );
+            let byte = row.index_at(click);
+            assert!(row.position(byte).y >= e.bounds.unwrap().bottom());
+            (click, byte, e.recovery_scroll())
+        });
+        visual.simulate_click(point, Default::default());
+        let caret = visible_caret(&editor, visual);
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.cursor, byte);
+            assert_eq!(e.painted[0].index_at(caret), byte);
+            assert!(e.recovery_scroll().offset - before.offset < e.painted[0].layout.line_height());
+        });
+        visual.simulate_input("!");
+        editor.read_with(visual, |e, _| assert_eq!(e.buffer.rope().char(byte), '!'));
+        visible_caret(&editor, visual);
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+fn collapsing_link_does_not_scroll_past_clicked_paragraph(cx: &mut TestAppContext) {
+    use gpui::{point, px, size};
+    cx.update(theme::init);
+    let source = format!("[foo]({})\n{}", "a".repeat(1200), "line\n".repeat(30));
+    let (editor, visual) = focused_editor(cx, &source, |_| {});
+    visual.simulate_resize(size(px(800.), px(400.)));
+    visual.simulate_keystrokes("ctrl-home end");
+    let click = editor.read_with(visual, |e, _| {
+        assert!(e.top_offset > 0.);
+        e.painted.iter().find(|p| p.row == 1).unwrap().origin + point(px(2.), px(8.))
+    });
+    visual.simulate_click(click, Default::default());
+    visible_caret(&editor, visual);
+    let before = editor.read_with(visual, |e, _| {
+        assert_eq!(e.cursor, e.buffer.rope().line_to_char(1));
+        assert_eq!(e.top, 0);
+        e.recovery_scroll()
+    });
+    visual.simulate_keystrokes("right");
+    assert_eq!(editor.read_with(visual, |e, _| e.recovery_scroll()), before);
+}
+
+#[gpui::test]
+fn oversized_table_cells_follow_text_not_cell_edges(cx: &mut TestAppContext) {
+    use gpui::{point, px, size};
+    cx.update(theme::init);
+    let source = format!(
+        "| {} | beta |\n| --- | --- |\n| {}z | x |\n\nafter",
+        "a".repeat(55),
+        "long<br/>".repeat(40)
+    );
+    let (editor, visual) = focused_editor(cx, &source, |_| {});
+    visual.simulate_resize(size(px(640.), px(320.)));
+    for key in ["ctrl-home", "end", "left", "right", "home"] {
+        visual.simulate_keystrokes(key);
+        visible_caret(&editor, visual);
+    }
+    visual.simulate_resize(size(px(1050.), px(400.)));
+    visual.simulate_keystrokes("ctrl-end");
+    let click = editor.read_with(visual, |e, _| {
+        let short = e
+            .painted
+            .iter()
+            .find(|p| p.row == 2 && p.table.as_ref().unwrap().1 == 1)
+            .unwrap();
+        let bounds = e.bounds.unwrap();
+        assert!(short.origin.y < bounds.top());
+        let click = point(short.origin.x + px(2.), bounds.top() + px(22.));
+        assert!(short.bounds.contains(&click) && bounds.contains(&click));
+        click
+    });
+    visual.simulate_click(click, Default::default());
+    visible_caret(&editor, visual);
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.cursor, source.find("x |").unwrap())
+    });
+    visual.simulate_keystrokes("right");
+    visible_caret(&editor, visual);
+}
+
+#[gpui::test]
+fn pasted_table_without_body_does_not_leave_caret_in_delimiter(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let (editor, visual) = focused_editor(cx, "", |_| {});
+    let table = "| a | b |\n| --- | --- |";
+    editor.update(visual, |e, cx| e.paste_text(table, cx));
+    visible_caret(&editor, visual);
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.buffer.rope().to_string(), table);
+        assert_eq!(e.cursor, table.find('b').unwrap() + 1);
+    });
+    visual.simulate_keystrokes("left");
+    assert_eq!(
+        editor.read_with(visual, |e, _| e.cursor),
+        table.find('b').unwrap()
+    );
+}
+
+#[gpui::test]
+fn spreadsheet_caret_survives_delayed_table_layout_and_redo(cx: &mut TestAppContext) {
+    use gpui::{ClipboardItem, px, size};
+    use std::time::Duration;
+    cx.update(theme::init);
+    let prefix = "before\n".repeat(60);
+    let (editor, visual) = focused_editor(cx, &prefix, |e| {
+        e.cursor = prefix.len();
+        e.anchor = e.cursor;
+    });
+    visual.simulate_resize(size(px(650.), px(320.)));
+    let data = format!("a\tb\tc\n{}", "12345678901234567890123\ty\tz\n".repeat(130));
+    for redo in [false, true] {
+        editor.update(visual, |e, cx| {
+            if redo {
+                e.execute(crate::Command::Redo, cx);
+            } else {
+                e.paste_clipboard(ClipboardItem::new_string(data.clone()), cx);
+            }
+            // Force the first frame to measure ordinary rows, independent
+            // of how quickly the background parser completes on this host.
+            let snapshot = e.buffer.snapshot();
+            let lines = snapshot.rope.len_lines();
+            e.analysis = Some(language::Analysis {
+                revision: snapshot.revision,
+                display_revision: snapshot.revision,
+                viewport: language::Viewport::new(0..lines, 0),
+                provisional: false,
+                rows: vec![language::RichLine::default(); lines],
+                outline: Default::default(),
+                formulae: Default::default(),
+                elapsed: Duration::ZERO,
+            });
+        });
+        visible_caret(&editor, visual);
+        editor.update(visual, |e, cx| {
+            assert!(e.painted.iter().all(|p| p.table.is_none()));
+            let snapshot = e.buffer.snapshot();
+            let mut analysis = e.analysis.take().unwrap();
+            let blocks =
+                language::local_block_contexts(&snapshot, 0..snapshot.rope.len_lines(), 256);
+            for (row, block) in analysis.rows.iter_mut().zip(blocks) {
+                row.block = block;
+            }
+            assert!(e.accept_display_analysis(analysis));
+            cx.notify();
+        });
+        visible_caret(&editor, visual);
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.cursor, e.buffer.rope().len_chars());
+            assert!(e.painted.iter().any(|p| p.table.is_some()));
+        });
+        if !redo {
+            visual.simulate_keystrokes("ctrl-z");
+            assert_eq!(
+                editor.read_with(visual, |e, _| e.buffer.rope().to_string()),
+                prefix
+            );
+        }
+    }
+}
+
 #[gpui::test]
 fn page_keys_move_repeatedly_and_extend_selection(cx: &mut TestAppContext) {
     use crate::vim::Mode;
@@ -379,7 +631,7 @@ fn floating_toolbar_follows_caret_reflow_and_scroll(cx: &mut TestAppContext) {
     assert!(toolbar.right() <= surface.right());
     assert!(toolbar.bottom() <= surface.bottom());
     editor.update(visual, |editor, cx| {
-        editor.scroll_to_caret = false;
+        editor.caret_reveal = None;
         editor.scroll_vertical(-100_000.);
         cx.notify();
     });

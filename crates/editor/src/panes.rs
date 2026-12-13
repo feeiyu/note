@@ -724,7 +724,7 @@ mod tests {
             }]);
             editor.top = 20;
             editor.top_offset = 5.;
-            editor.scroll_to_caret = false;
+            editor.caret_reveal = None;
             editor
         });
         visual.simulate_resize(size(px(1000.), px(600.)));

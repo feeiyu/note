@@ -681,7 +681,10 @@ impl Projection {
             .formats
             .iter()
             .filter(|range| range.start <= cursor && cursor <= range.end)
-            .max_by_key(|range| range.end - range.start)
+            // A shared edge belongs to the run on the left, just like
+            // display_to_source. Closing it here would send a right arrow
+            // back inside its hidden delimiters. Still prefer outer spans.
+            .max_by_key(|range| (range.start < cursor, range.len()))
             .cloned()
         else {
             return self;
@@ -1196,12 +1199,26 @@ impl Projection {
             })
     }
 
+    fn glyph_at_or_after(&self, byte: usize) -> Option<&Glyph> {
+        self.glyphs.iter().find(|g| g.source.end > byte)
+    }
+
     pub fn source_to_display(&self, byte: usize) -> usize {
-        self.glyphs
-            .iter()
-            .find(|g| g.source.end > byte)
+        self.glyph_at_or_after(byte)
             .map(|g| g.display.start)
             .unwrap_or(self.rich.text.len())
+    }
+
+    /// Normalize a known source offset, not an ambiguous pointer hit. Hidden
+    /// delimiters can separate two valid source stops at the same display x.
+    /// Preserve the leading edge of the next glyph instead of jumping back
+    /// into the previous run when its syntax closes during navigation.
+    pub fn caret_source(&self, byte: usize) -> usize {
+        match self.glyph_at_or_after(byte) {
+            Some(glyph) if glyph.source.start == byte => byte,
+            Some(glyph) => self.display_to_source(glyph.display.start),
+            None => self.display_to_source(self.rich.text.len()),
+        }
     }
 
     /// Validate the selection as its row or cell is projected. Ordinary paints

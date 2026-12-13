@@ -365,7 +365,7 @@ impl Editor {
                     let insertion = placement.table_insertion(self, table);
                     let start = placement.range.start;
                     self.replace(placement.range, &insertion, cx);
-                    self.paste_start = Some(start);
+                    self.caret_reveal = Some(CaretReveal::Paste { start });
                 } else {
                     self.paste_text(text, cx);
                 }
@@ -395,7 +395,7 @@ impl Editor {
         let text = self.normalized_paste_text(text);
         self.insert_text(&text, cx);
         if self.buffer.snapshot().revision != revision && self.code_language.is_none() {
-            self.paste_start = Some(start);
+            self.caret_reveal = Some(CaretReveal::Paste { start });
         }
     }
 
@@ -422,7 +422,7 @@ impl Editor {
                 let text = placement.insertion(&embed);
                 let start = placement.range.start;
                 self.replace(placement.range, &text, cx);
-                self.paste_start = Some(start);
+                self.caret_reveal = Some(CaretReveal::Paste { start });
             }
             Err(message) => {
                 self.status = message.into();

@@ -129,7 +129,7 @@ impl Editor {
         self.top = top.min(self.buffer.rope().len_lines().saturating_sub(1));
         self.column = column;
         self.top_offset = offset;
-        self.scroll_to_caret = false;
+        self.caret_reveal = None;
         self.external.baseline = Some(buffer.rope().clone());
         self.saved_revision = self.buffer.snapshot().revision;
         self.status = i18n::t!("status.refreshed").into();

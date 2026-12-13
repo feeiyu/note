@@ -519,7 +519,7 @@ impl EntityInputHandler for Editor {
         let byte = self.buffer.rope().char_to_byte(range.start);
         let row = self.painted.iter().rev().find(|row| row.contains(byte))?;
         Some(Bounds::new(
-            row.position(byte),
+            self.caret_position(row, byte),
             size(px(2.), px(row.layout.line_height())),
         ))
     }

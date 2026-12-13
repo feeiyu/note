@@ -77,6 +77,7 @@ pub use shortcuts::init_shortcuts;
 
 use gpui::*;
 use language::{Analysis, Heading, LanguageWorker, Viewport};
+use navigation::CaretReveal;
 use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 use text::{Buffer, Rope};
 
@@ -138,9 +139,8 @@ pub struct Editor {
     pub(crate) top: usize,
     pub(crate) column: usize,
     top_offset: f32,
-    scroll_to_caret: bool,
-    // Start of the pending paste, to distinguish a pasted table from a cell edit.
-    paste_start: Option<usize>,
+    // None when the user controls the viewport independently of the caret.
+    caret_reveal: Option<CaretReveal>,
     scroll_heights: scrollbar::HeightIndex,
     layout_width: Option<Pixels>,
     panes: panes::PaneLayout,
@@ -334,8 +334,7 @@ impl Editor {
             top: 0,
             column: 0,
             top_offset: 0.,
-            scroll_to_caret: true,
-            paste_start: None,
+            caret_reveal: Some(CaretReveal::Navigate),
             scroll_heights: scrollbar::HeightIndex::default(),
             layout_width: None,
             panes: panes::PaneLayout::default(),
@@ -953,23 +952,22 @@ impl Editor {
     }
 
     fn reveal_cursor(&mut self) {
-        self.paste_start = None;
         self.unfold_position(self.cursor);
         // Schedule vertical reveal against the next layout, never stale
         // pre-edit painted ranges (a newline changes every following byte).
         // Horizontal reveal also uses the next layout's measured column widths.
-        self.scroll_to_caret = true;
+        self.caret_reveal = Some(CaretReveal::Navigate);
     }
 
     fn move_cursor(&mut self, position: usize, select: bool, cx: &mut Context<Self>) {
-        self.place_cursor(position, select, true, cx);
+        self.place_cursor(position, select, Some(CaretReveal::Navigate), cx);
     }
 
     fn place_cursor(
         &mut self,
         position: usize,
         select: bool,
-        reveal: bool,
+        reveal: Option<CaretReveal>,
         cx: &mut Context<Self>,
     ) {
         self.clear_multi_cursor();
@@ -984,11 +982,10 @@ impl Editor {
         } else if self.preview_caret_moved(old, cx) {
             return;
         }
-        if reveal {
-            self.reveal_cursor();
-        } else {
-            self.scroll_to_caret = false;
+        if reveal.is_some() {
+            self.unfold_position(self.cursor);
         }
+        self.caret_reveal = reveal;
         self.request_analysis(false);
         cx.notify();
     }
@@ -1102,7 +1099,7 @@ impl Editor {
                             editor.top = 0;
                             editor.column = 0;
                             editor.top_offset = 0.;
-                            editor.scroll_to_caret = true;
+                            editor.caret_reveal = Some(CaretReveal::Navigate);
                             editor.pending_scroll = None;
                             editor
                                 .scroll_heights

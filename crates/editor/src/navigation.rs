@@ -1,7 +1,86 @@
 use super::*;
 use language::ROW_CHARS;
 
+#[derive(Clone, Copy)]
+pub(super) enum CaretReveal {
+    Navigate,
+    // Distinguish a newly pasted table from a paste inside a cell.
+    Paste { start: usize },
+    // A click or a previously revealed insertion point. Reflow may move it
+    // out of view, but must not keep applying keyboard navigation margins.
+    KeepVisible { wrap_end: bool },
+}
+
+impl CaretReveal {
+    pub(super) fn wrap_end(self) -> bool {
+        matches!(self, Self::KeepVisible { wrap_end: true })
+    }
+
+    pub(super) fn vertical_delta(
+        self,
+        y: Pixels,
+        bounds: Bounds<Pixels>,
+        height: f32,
+        sought: bool,
+    ) -> f32 {
+        let top = bounds.top();
+        if matches!(self, Self::Navigate) {
+            return reveal_delta(
+                f32::from(y),
+                f32::from(top),
+                f32::from(bounds.size.height),
+                height,
+            );
+        }
+        let bottom = (bounds.bottom() - px(height)).max(top);
+        // A paste or late parse can push the target beyond overscan.
+        // Keep some context instead of leaving the sought row alone at the top.
+        let min = if sought || (matches!(self, Self::Paste { .. }) && y < top) {
+            (top + bounds.size.height / 2.).min(bottom)
+        } else {
+            top
+        };
+        f32::from(y - y.clamp(min, bottom))
+    }
+}
+
 impl Editor {
+    pub(super) fn caret_position(&self, row: &surface::PaintedRow, byte: usize) -> Point<Pixels> {
+        let wrap_end = self.caret_reveal.is_some_and(CaretReveal::wrap_end)
+            && byte == self.buffer.rope().char_to_byte(self.cursor);
+        row.position_at_wrap(byte, wrap_end)
+    }
+
+    /// Seek near an offscreen target, falling back to its exact source
+    /// chunk if earlier rows wrapped more than estimated.
+    pub(super) fn seek_caret(&mut self, cursor: usize, context: usize) -> bool {
+        let rope = self.buffer.rope();
+        let row = rope.char_to_line(cursor);
+        let start = rope.line_to_char(row);
+        let length = self.line_end(row) - start;
+        let page = if self.cell_at(cursor).is_some() {
+            0
+        } else {
+            (cursor - start).min(length.saturating_sub(1)) / ROW_CHARS * ROW_CHARS
+        };
+        let mut top = if page == 0 {
+            row.saturating_sub(context)
+        } else {
+            row
+        };
+        if self.top == top {
+            top = row;
+        }
+        if self.top == top && self.column == page && self.top_offset == 0. {
+            return false;
+        }
+        self.top = top;
+        self.column = page;
+        self.top_offset = 0.;
+        self.pending_scroll = None;
+        true
+    }
+
     /// Reveal a workspace hit without changing the document's editing mode.
     /// Positions are zero-based UTF-8 bytes within a source line.
     pub fn reveal_search_result(
@@ -117,7 +196,7 @@ impl Editor {
         let line_height = item.map_or(self.line_height(), |item| item.layout.line_height());
         let mut target = item.map_or_else(
             || bounds.origin + point(self.content_inset(bounds.size.width), px(0.)),
-            |item| item.position(byte),
+            |item| self.caret_position(item, byte),
         );
         target.y = target.y.clamp(
             bounds.top(),
@@ -175,27 +254,9 @@ impl Editor {
             if select && self.vim.mode() == Some(vim::Mode::Normal) {
                 self.adopt_host_selection();
             }
-            // Keep the screen position when paging, without the arrow-key
-            // reveal margin. Still reveal if Markdown mapping moved us outside.
-            let byte = self.buffer.rope().char_to_byte(self.cursor);
-            if self
-                .painted
-                .iter()
-                .filter(|item| item.contains(byte))
-                .any(|item| {
-                    let position = item.position(byte);
-                    if item.is_preview() {
-                        // A tall preview is one navigation target across several
-                        // pages; revealing its source start would undo the scroll.
-                        item.bounds.bottom() > bounds.top() && item.bounds.top() < bounds.bottom()
-                    } else {
-                        position.y >= bounds.top()
-                            && position.y + px(item.layout.line_height()) <= bounds.bottom()
-                    }
-                })
-            {
-                self.scroll_to_caret = false;
-            }
+            // Keep the page position without applying arrow-key margins or
+            // scrolling a tall preview back to its first source row.
+            self.caret_reveal = Some(CaretReveal::KeepVisible { wrap_end: false });
         }
     }
 
@@ -292,12 +353,12 @@ impl Editor {
     pub(super) fn painted_vertical_from(&self, position: usize, down: bool) -> Option<usize> {
         let rope = self.buffer.rope();
         let byte = rope.char_to_byte(position);
-        if let Some(item) = self.painted.iter().find(|item| item.contains(byte)) {
+        if let Some(item) = self.painted.iter().rev().find(|item| item.contains(byte)) {
             let line_height = px(item.layout.line_height());
             // Hit the middle of the adjacent wrapped line. At a line's top
             // edge, fractional heights can round the hit back to this line.
-            let mut target =
-                item.position(byte) + point(px(0.), line_height * if down { 1.5 } else { -0.5 });
+            let mut target = self.caret_position(item, byte)
+                + point(px(0.), line_height * if down { 1.5 } else { -0.5 });
             if down && target.y >= item.origin.y + item.layout.height() {
                 // A raster preview below its last source line is not text.
                 if item.image.is_some()
@@ -423,7 +484,7 @@ mod tests {
                         .collect(),
                     elapsed: Duration::ZERO,
                 });
-                e.scroll_to_caret = false;
+                e.caret_reveal = None;
                 e.visible_rows = 64;
                 let bounds = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
                 for events in [1, 3] {

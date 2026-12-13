@@ -14,6 +14,7 @@ pub(super) struct SelectionDrag {
 pub(super) struct MouseHit {
     pub insertion: usize,
     pub caret: usize,
+    wrap_end: bool,
 }
 
 fn projected_word(projection: &Projection, byte: usize) -> Range<usize> {
@@ -100,21 +101,34 @@ impl Editor {
     pub(super) fn mouse_hit(&self, point: Point<Pixels>) -> Option<MouseHit> {
         let row = self.hit_row(point)?;
         let rope = self.buffer.rope();
-        let insertion = rope.byte_to_char(row.index_at(point));
+        let byte = row.index_at(point);
+        let insertion = rope.byte_to_char(byte);
+        let wrap_end =
+            self.vim.accepts_text() && point.y >= row.origin.y && point.y < row.position(byte).y;
         let caret = if self.vim.accepts_text() {
             insertion
         } else {
             rope.byte_to_char(row.cursor_index_at(point, true))
         };
-        Some(MouseHit { insertion, caret })
+        Some(MouseHit {
+            insertion,
+            caret,
+            wrap_end,
+        })
     }
 
-    fn place_mouse_selection(&mut self, hit: MouseHit, anchor: usize, cx: &mut Context<Self>) {
+    fn place_mouse_selection(
+        &mut self,
+        hit: MouseHit,
+        anchor: usize,
+        reveal: Option<CaretReveal>,
+        cx: &mut Context<Self>,
+    ) {
         if anchor == hit.insertion {
-            self.place_cursor(hit.caret, false, false, cx);
+            self.place_cursor(hit.caret, false, reveal, cx);
         } else {
             self.anchor = anchor;
-            self.place_cursor(hit.insertion, true, false, cx);
+            self.place_cursor(hit.insertion, true, None, cx);
         }
         self.adopt_host_selection();
     }
@@ -127,7 +141,10 @@ impl Editor {
     ) {
         self.restore_host_endpoints();
         let anchor = if shift { self.anchor } else { hit.insertion };
-        self.place_mouse_selection(hit, anchor, cx);
+        let reveal = CaretReveal::KeepVisible {
+            wrap_end: hit.wrap_end,
+        };
+        self.place_mouse_selection(hit, anchor, Some(reveal), cx);
         self.dragging = true;
         self.selection_drag = Some(SelectionDrag {
             clicks: 1,
@@ -166,7 +183,7 @@ impl Editor {
         self.dragging = false;
         // Selecting is not navigation: keep the reading position even when
         // the selected block or document extends far beyond the viewport.
-        self.scroll_to_caret = false;
+        self.caret_reveal = None;
         self.request_analysis(false);
     }
 
@@ -261,7 +278,7 @@ impl Editor {
         self.marked = None;
         self.dragging = true;
         self.selection_drag = Some(SelectionDrag { clicks, seed });
-        self.scroll_to_caret = false;
+        self.caret_reveal = None;
         self.request_analysis(false);
         cx.notify();
         true
@@ -302,7 +319,7 @@ impl Editor {
         if drag.clicks == 1 {
             if let Some(hit) = self.mouse_hit(point) {
                 self.restore_host_endpoints();
-                self.place_mouse_selection(hit, drag.seed.start, cx);
+                self.place_mouse_selection(hit, drag.seed.start, None, cx);
                 return;
             }
         } else if let Some(target) = self.multi_range(point, drag.clicks) {
@@ -697,7 +714,7 @@ mod tests {
                     editor.anchor = editor.cursor;
                     editor.top = 20;
                     editor.top_offset = 7.;
-                    editor.scroll_to_caret = false;
+                    editor.caret_reveal = None;
                     super::wait_for_selection_index(&editor);
                     editor
                 });
@@ -723,7 +740,7 @@ mod tests {
                     editor.update(visual, |editor, _| {
                         assert_eq!(editor.selection(), expected);
                         assert_eq!((editor.top, editor.top_offset, editor.column), before);
-                        assert!(!editor.scroll_to_caret);
+                        assert!(editor.caret_reveal.is_none());
                     });
                 }
                 visual.update(|window, _| window.remove_window());

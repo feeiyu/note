@@ -617,9 +617,7 @@ impl Editor {
                 return position;
             }
         }
-        let mapped = rope.byte_to_char(
-            start + projection.display_to_source(projection.source_to_display(local)),
-        );
+        let mapped = rope.byte_to_char(start + projection.caret_source(local));
         // Text boundaries have left affinity: the end of ![alt](url) can
         // map back to the end of `alt`. A rendered object has its own caret
         // stops; don't move an outside caret back inside the preview.
