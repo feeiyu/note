@@ -4,7 +4,10 @@ use crate::{
     commands::Command,
     session::{DocumentSnapshot, Snapshot, Store},
 };
-use gpui::{EntityInputHandler, TestAppContext, point, px, size};
+use gpui::{
+    EntityInputHandler, ExternalPaths, FileDropEvent, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use text::Rope;
@@ -273,6 +276,84 @@ fn routes_file_suffixes_case_insensitively_and_prefers_compound_whiteboard_suffi
             assert_eq!(DocumentKind::for_path(Path::new(name)), kind, "{name}");
         }
     }
+}
+
+#[gpui::test]
+fn external_drops_open_documents_and_reuse_tabs_across_surfaces(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("笔记 1.MD");
+    let board = dir.path().join("board.excalidraw");
+    let obsidian = dir.path().join("sketch.excalidraw.md");
+    let image = dir.path().join("picture.svg");
+    let folder = dir.path().join("folder.md");
+    std::fs::write(&note, "body").unwrap();
+    std::fs::write(&image, SVG).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    for path in [&board, &obsidian] {
+        drawing::persistence::save(&drawing::Scene::default(), path, drawing::Limits::default())
+            .unwrap();
+    }
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(Vec::new(), window, cx));
+    visual.simulate_resize(size(px(1000.), px(760.)));
+    drop_on(visual, "welcome-page", &[&folder, &note]);
+    workspace.read_with(visual, |w, cx| {
+        assert!(w.folders.roots.is_empty());
+        assert_eq!(w.tabs.len(), 1);
+        assert!(w.tabs[0].editor.text().unwrap().read(cx).is_markdown());
+    });
+
+    visual.simulate_input("draft");
+    drop_on(visual, "document-surface", &[&board, &image, &obsidian]);
+    workspace.read_with(visual, |w, _| {
+        assert_eq!(w.tabs.len(), 3);
+        assert!(w.tabs[1].editor.drawing().is_some());
+        assert!(w.tabs[2].editor.drawing().is_some());
+        assert_eq!(w.active, w.tabs[2].id);
+    });
+
+    drop_on(visual, "drawing-surface", &[&note]);
+    workspace.read_with(visual, |w, cx| {
+        assert_eq!(w.tabs.len(), 3);
+        assert_eq!(w.active, w.tabs[0].id);
+        let editor = w.tabs[0].editor.text().unwrap().read(cx);
+        assert!(editor.is_dirty());
+        assert_eq!(editor.markdown_snapshot().unwrap().rope, "draftbody");
+    });
+    visual.update(|window, _| window.remove_window());
+}
+
+fn drop_on(visual: &mut VisualTestContext, selector: &'static str, paths: &[&Path]) {
+    visual.run_until_parked();
+    let position = visual.debug_bounds(selector).unwrap().center();
+    visual.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths(paths.iter().map(|path| path.to_path_buf()).collect()),
+    });
+    visual.simulate_event(FileDropEvent::Submit { position });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn external_document_drop_leaves_onboarding_only_for_supported_files(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("note.markdown");
+    let text = dir.path().join("raw.txt");
+    std::fs::write(&note, "note").unwrap();
+    std::fs::write(&text, "text").unwrap();
+    let database = dir.path().join("session.sqlite");
+    let (workspace, visual) = cx.add_window_view(|window, cx| {
+        Workspace::with_session(Vec::new(), Ok(database), window, cx)
+    });
+    drop_on(visual, "onboarding-page", &[&text]);
+    assert!(workspace.read_with(visual, |w, _| w.tabs.is_empty()));
+    drop_on(visual, "onboarding-page", &[&note]);
+    visual.executor().advance_clock(Duration::from_millis(450));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("document-surface").is_some());
+    visual.update(|window, _| window.remove_window());
 }
 
 #[gpui::test]

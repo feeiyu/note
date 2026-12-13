@@ -275,6 +275,19 @@ impl Editor {
             )
     }
 
+    pub(super) fn drop_external_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.paths().iter().all(|path| is_image_path(path)) {
+            self.drop_image(paths.paths(), window, cx);
+        } else {
+            window.dispatch_action(Box::new(OpenDroppedFiles(paths.clone())), cx);
+        }
+    }
+
     pub(super) fn drop_image(
         &mut self,
         paths: &[PathBuf],

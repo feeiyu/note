@@ -979,6 +979,27 @@ impl Workspace {
         self.activate(id, window, cx);
     }
 
+    fn open_dropped_files(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths.paths() {
+            let path = canonical_path(path.clone());
+            if matches!(
+                DocumentKind::for_path(&path),
+                DocumentKind::Markdown | DocumentKind::Drawing
+            ) && path.is_file()
+            {
+                if self.entry_page() == Some(onboarding::Page::FirstRun) {
+                    self.entry_intent(onboarding::Intent::Finish, window, cx);
+                }
+                self.open_file_tab(path, true, window, cx);
+            }
+        }
+    }
+
     pub(super) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let path = canonical_path(path);
         let metadata = path.metadata().ok();
@@ -1362,6 +1383,12 @@ impl Render for Workspace {
                 "Workspace"
             })
             .track_focus(&self.empty_focus)
+            .on_drop(cx.listener(Self::open_dropped_files))
+            .on_action(
+                cx.listener(|workspace, action: &editor::OpenDroppedFiles, window, cx| {
+                    workspace.open_dropped_files(&action.0, window, cx);
+                }),
+            )
             .on_action(cx.listener(Self::toggle_command_palette))
             .on_action(cx.listener(Self::close_tabs_action))
             .on_action(cx.listener(Self::toggle_pin_action))

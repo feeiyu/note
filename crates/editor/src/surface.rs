@@ -2714,9 +2714,7 @@ impl Render for Editor {
                                             .overflow_hidden()
                                             .when(self.is_markdown(), |surface| {
                                                 surface
-                                                    .on_drop(cx.listener(|editor, paths: &ExternalPaths, window, cx| {
-                                                        editor.drop_image(paths.paths(), window, cx);
-                                                    }))
+                                                    .on_drop(cx.listener(Self::drop_external_paths))
                                                     .on_drop(cx.listener(|editor, entry: &DraggedEntry, window, cx| {
                                                         editor.drop_image(std::slice::from_ref(&entry.0), window, cx);
                                                     }))

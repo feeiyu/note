@@ -87,6 +87,12 @@ pub(crate) const GUTTER: f32 = 72.;
 /// drags can trigger the tree's move command.
 pub struct DraggedEntry(pub PathBuf);
 
+/// A Markdown surface consumes the drop in GPUI, even when it isn't an image.
+/// Route those paths to the workspace, including from embedded editors.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = editor, no_json)]
+pub struct OpenDroppedFiles(pub ExternalPaths);
+
 pub enum EditorEvent {
     OpenFiles(Vec<PathBuf>),
     OpenMarkdownLink {
