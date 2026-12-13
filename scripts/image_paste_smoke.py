@@ -14,7 +14,7 @@ from native_session import session
 from mermaid_smoke import wait_picture
 
 
-EMBED = re.compile(r"!\[图片\]\(\./assets/(image-[A-Za-z0-9]+\.png)\)")
+EMBED = re.compile(r"!\[图片\]\(\./assets/(pasted-image-[0-9]{14}(?:-[0-9]+)?\.png)\)")
 
 
 @contextmanager
@@ -40,12 +40,12 @@ def clipboard_file(path, mime):
 
 def main():
     images = Path("target/image-paste")
-    original = "Before\n\nAfter\n"
+    original = "Before\nAfter\n"
     with session(original, images) as ui:
         fixture = ui.document.parent / "clipboard.png"
         Image.new("RGBA", (240, 120), (240, 80, 30, 255)).save(fixture)
         with clipboard_file(fixture, "image/png"):
-            ui.key("ctrl+Home", "Down", "ctrl+v")
+            ui.key("ctrl+Home", "End", "ctrl+v")
             first = ui.saved(lambda text: len(EMBED.findall(text)) == 1)
             assert first.startswith("Before\n![图片](") and first.endswith("\n\nAfter\n"), first
             attachment = ui.document.parent / "assets" / EMBED.findall(first)[0]
@@ -62,8 +62,8 @@ def main():
             assert all((ui.document.parent / "assets" / name).exists() for name in names)
             ui.key("ctrl+y")
             ui.saved(lambda text: text == second)
-            # Context-menu Paste uses the same dispatcher (index 9).
-            ui.menu_action(9)
+            # Format, Paragraph, Insert, Cut, Copy, Paste.
+            ui.menu_action(5, y=100)
             third = ui.saved(lambda text: len(EMBED.findall(text)) == 3)
             assert len(set(EMBED.findall(third))) == 3
         text_file = ui.document.parent / "clipboard.txt"

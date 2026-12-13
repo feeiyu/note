@@ -75,6 +75,16 @@ impl CodeIndentStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageCopyMode {
+    Current,
+    #[default]
+    Assets,
+    DocumentAssets,
+    Custom,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewEditTrigger {
     Caret,
@@ -195,6 +205,8 @@ pub struct Settings {
     pub theme_overrides: theme::ThemeOverrides,
     pub source_mode: bool,
     pub preview_edit: PreviewEditing,
+    pub image_copy_mode: ImageCopyMode,
+    pub image_custom_path: String,
     /// Maximum width of rendered Markdown in logical pixels. `None` follows the window.
     #[serde(deserialize_with = "deserialize_markdown_content_width")]
     pub markdown_content_width: Option<u16>,
@@ -248,6 +260,8 @@ impl Default for Settings {
             theme_overrides: Default::default(),
             source_mode: false,
             preview_edit: PreviewEditing::default(),
+            image_copy_mode: ImageCopyMode::default(),
+            image_custom_path: "./assets/${YYYYMMDD}".into(),
             markdown_content_width: Some(DEFAULT_MARKDOWN_CONTENT_WIDTH),
             sticky_note_markdown: true,
             sticky_note_vim_mode: false,

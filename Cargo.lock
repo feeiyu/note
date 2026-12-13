@@ -4557,6 +4557,7 @@ dependencies = [
 name = "media"
 version = "0.0.1"
 dependencies = [
+ "chrono",
  "gpui",
  "i18n",
  "image",

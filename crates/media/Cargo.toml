@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono.workspace = true
 i18n.workspace = true
 gpui.workspace = true
 mermaid.workspace = true

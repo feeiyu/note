@@ -6,9 +6,15 @@ use std::{
 
 fn picture(format: image::ImageFormat) -> Vec<u8> {
     let mut bytes = Cursor::new(Vec::new());
-    image::RgbImage::from_pixel(32, 16, image::Rgb([240, 80, 30]))
-        .write_to(&mut bytes, format)
-        .unwrap();
+    let pixels = image::RgbImage::from_pixel(32, 16, image::Rgb([240, 80, 30]));
+    if format == image::ImageFormat::Ico {
+        image::DynamicImage::ImageRgb8(pixels)
+            .into_rgba8()
+            .write_to(&mut bytes, format)
+            .unwrap();
+    } else {
+        pixels.write_to(&mut bytes, format).unwrap();
+    }
     bytes.into_inner()
 }
 
@@ -193,6 +199,13 @@ fn only_http_and_https_are_remote_preview_sources() {
     assert!(cache.next_job().is_some());
 }
 
+fn inserted_at() -> chrono::NaiveDateTime {
+    chrono::NaiveDate::from_ymd_opt(2026, 9, 21)
+        .unwrap()
+        .and_hms_opt(14, 58, 5)
+        .unwrap()
+}
+
 #[test]
 fn attachment_formats_unique_names_and_cleanup() {
     let directory = tempfile::tempdir().unwrap();
@@ -202,12 +215,22 @@ fn attachment_formats_unique_names_and_cleanup() {
         (image::ImageFormat::Jpeg, "jpg"),
         (image::ImageFormat::Gif, "gif"),
         (image::ImageFormat::WebP, "webp"),
+        (image::ImageFormat::Bmp, "bmp"),
+        (image::ImageFormat::Ico, "ico"),
     ] {
         let bytes = picture(format);
-        let first = prepare_attachment(&document, &bytes).unwrap();
-        let second = prepare_attachment(&document, &bytes).unwrap();
-        assert_ne!(first.path(), second.path());
-        assert_eq!(first.path().extension().unwrap(), extension);
+        let target = Path::new("assets");
+        let first = prepare_attachment(&document, target, inserted_at(), &bytes).unwrap();
+        let second = prepare_attachment(&document, target, inserted_at(), &bytes).unwrap();
+        let assets = directory.path().join(target);
+        assert_eq!(
+            first.path(),
+            assets.join(format!("pasted-image-20260921145805.{extension}"))
+        );
+        assert_eq!(
+            second.path(),
+            assets.join(format!("pasted-image-20260921145805-1.{extension}"))
+        );
         assert_eq!(std::fs::read(first.path()).unwrap(), bytes);
         let path = first.path().to_owned();
         drop(first);
@@ -222,18 +245,34 @@ fn invalid_oversized_and_unwritable_imports_leave_no_attachment() {
     let directory = tempfile::tempdir().unwrap();
     let document = directory.path().join("note.md");
     for bytes in [b"invalid".to_vec(), vec![0; MAX_IMAGE_FILE_BYTES + 1]] {
-        assert!(prepare_attachment(&document, &bytes).is_err());
+        assert!(prepare_attachment(&document, Path::new("assets"), inserted_at(), &bytes).is_err());
         assert!(!directory.path().join("assets").exists());
     }
     let mut large = Cursor::new(Vec::new());
     image::RgbImage::new(8193, 1)
         .write_to(&mut large, image::ImageFormat::Png)
         .unwrap();
-    assert!(prepare_attachment(&document, &large.into_inner()).is_err());
+    assert!(
+        prepare_attachment(
+            &document,
+            Path::new("assets"),
+            inserted_at(),
+            &large.into_inner()
+        )
+        .is_err()
+    );
     assert!(!directory.path().join("assets").exists());
     let blocked = directory.path().join("assets");
     std::fs::write(&blocked, b"existing user file").unwrap();
-    assert!(prepare_attachment(&document, &picture(image::ImageFormat::Png)).is_err());
+    assert!(
+        prepare_attachment(
+            &document,
+            Path::new("assets"),
+            inserted_at(),
+            &picture(image::ImageFormat::Png)
+        )
+        .is_err()
+    );
     assert_eq!(std::fs::read(blocked).unwrap(), b"existing user file");
 }
 
@@ -246,6 +285,8 @@ fn attachment_directory_cannot_redirect_to_a_symlink() {
     assert!(
         prepare_attachment(
             &directory.path().join("note.md"),
+            Path::new("assets/nested"),
+            inserted_at(),
             &picture(image::ImageFormat::Png)
         )
         .is_err()

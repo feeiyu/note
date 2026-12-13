@@ -2712,6 +2712,15 @@ impl Render for Editor {
                                             .flex_1()
                                             .min_h_0()
                                             .overflow_hidden()
+                                            .when(self.is_markdown(), |surface| {
+                                                surface
+                                                    .on_drop(cx.listener(|editor, paths: &ExternalPaths, window, cx| {
+                                                        editor.drop_image(paths.paths(), window, cx);
+                                                    }))
+                                                    .on_drop(cx.listener(|editor, entry: &DraggedEntry, window, cx| {
+                                                        editor.drop_image(std::slice::from_ref(&entry.0), window, cx);
+                                                    }))
+                                            })
                                             .cursor(if self.table_drag.is_some() {
                                                 CursorStyle::ClosedHand
                                             } else if self.table_hover.is_some() {

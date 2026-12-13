@@ -83,6 +83,10 @@ use text::{Buffer, Rope};
 pub(crate) const LINE_HEIGHT: f32 = settings::DEFAULT_LINE_HEIGHT as f32;
 pub(crate) const GUTTER: f32 = 72.;
 
+/// A file tree drag remains distinct from an OS file drop so only internal
+/// drags can trigger the tree's move command.
+pub struct DraggedEntry(pub PathBuf);
+
 pub enum EditorEvent {
     OpenFiles(Vec<PathBuf>),
     OpenMarkdownLink {

@@ -25,8 +25,6 @@ actions!(
     ]
 );
 
-pub(super) struct DraggedEntry(pub PathBuf);
-
 pub(super) struct NameEdit {
     input: Entity<editor::TextInput>,
     operation: NameOperation,

@@ -831,20 +831,16 @@ impl Workspace {
                     }),
                 )
                 .when(!renaming && !self.folders.roots.contains(path), |row| {
-                    row.on_drag(
-                        super::project_actions::DraggedEntry(path.clone()),
-                        |entry, _, _, cx| cx.new(|_| PathTip(i18n::display_path(&entry.0))),
-                    )
+                    row.on_drag(editor::DraggedEntry(path.clone()), |entry, _, _, cx| {
+                        cx.new(|_| PathTip(i18n::display_path(&entry.0)))
+                    })
                 })
                 .when(is_dir, |row| {
-                    row.drag_over::<super::project_actions::DraggedEntry>(move |style, _, _, _| {
+                    row.drag_over::<editor::DraggedEntry>(move |style, _, _, _| {
                         style.bg(rgb(theme.outline_hover))
                     })
                     .on_drop(cx.listener(
-                        move |workspace,
-                              entry: &super::project_actions::DraggedEntry,
-                              window,
-                              cx| {
+                        move |workspace, entry: &editor::DraggedEntry, window, cx| {
                             workspace.folders.pending_move =
                                 Some((entry.0.clone(), drop_target.clone()));
                             window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
@@ -1370,6 +1366,46 @@ mod tests {
         assert!(entries[0].is_dir);
         assert!(!entries[1].is_dir);
         assert!(read_directory(&root.path().join("missing")).is_err());
+    }
+
+    #[gpui::test]
+    fn dragging_tree_image_to_markdown_copies_without_opening_or_moving(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, point, px};
+        cx.update(theme::init);
+        let root = tempfile::tempdir().unwrap();
+        let document = root.path().join("note.md");
+        let source = root.path().join("diagram.svg");
+        let bytes = include_bytes!("../../../tests/fixtures/markdown-basics.svg");
+        std::fs::write(&document, "").unwrap();
+        std::fs::write(&source, bytes).unwrap();
+        let (workspace, visual) = cx.add_window_view(|window, cx| {
+            Workspace::new(vec![root.path().into(), document], window, cx)
+        });
+        visual.run_until_parked();
+        let start = visual.debug_bounds("directory-label-1").unwrap().center();
+        let end = visual.debug_bounds("document-surface").unwrap().center();
+        visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(
+            start + point(px(8.), px(0.)),
+            Some(MouseButton::Left),
+            Default::default(),
+        );
+        visual.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+        visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        workspace.read_with(visual, |workspace, cx| {
+            assert_eq!(workspace.tabs.len(), 1);
+            let editor = workspace.tabs[0].editor.text().unwrap().read(cx);
+            let text = editor.markdown_snapshot().unwrap().rope.to_string();
+            let destination = text
+                .trim()
+                .strip_prefix("![图片](")
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap();
+            assert!(destination.starts_with("./assets/"));
+            assert_eq!(std::fs::read(root.path().join(destination)).unwrap(), bytes);
+            assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        });
     }
 
     #[gpui::test]

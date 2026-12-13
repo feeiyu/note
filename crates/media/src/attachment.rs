@@ -1,8 +1,11 @@
-use crate::decode_image;
+use crate::{
+    decode_image,
+    images::{decode_svg, looks_like_svg},
+};
 use i18n::Message;
 use std::{
     io::Write,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
@@ -26,36 +29,89 @@ impl Attachment {
     }
 }
 
-/// Sniff actual bytes, not the clipboard MIME label. Must run off the UI thread.
-pub fn prepare_attachment(document: &Path, bytes: &[u8]) -> Result<Attachment, Message> {
-    let (_, format) = decode_image(bytes)?;
-    let extension = match format {
-        image::ImageFormat::Png => ".png",
-        image::ImageFormat::Jpeg => ".jpg",
-        image::ImageFormat::Gif => ".gif",
-        image::ImageFormat::WebP => ".webp",
-        _ => return Err(Message::new("media.supported_formats")),
-    };
-    let directory = document
-        .parent()
-        .ok_or_else(|| Message::new("media.no_parent"))?
-        .join("assets");
-    match std::fs::create_dir(&directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => {
-            return Err(Message::new("media.create_directory").arg("error", error.to_string()));
-        }
-    }
-    let metadata = std::fs::symlink_metadata(&directory)
+fn ensure_directory(directory: &Path) -> Result<(), Message> {
+    std::fs::create_dir_all(directory)
+        .map_err(|error| Message::new("media.create_directory").arg("error", error.to_string()))?;
+    let metadata = std::fs::symlink_metadata(directory)
         .map_err(|error| Message::new("media.inspect_directory").arg("error", error.to_string()))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(Message::new("media.assets_directory"));
     }
-    let mut file = tempfile::Builder::new()
-        .prefix("image-")
-        .suffix(extension)
-        .tempfile_in(directory)
+    Ok(())
+}
+
+fn create_image_file(
+    directory: &Path,
+    inserted_at: chrono::NaiveDateTime,
+    extension: &str,
+) -> std::io::Result<NamedTempFile> {
+    let stem = inserted_at.format("pasted-image-%Y%m%d%H%M%S").to_string();
+    let mut name = stem.clone();
+    let mut counter = 0;
+    loop {
+        // Reserve the name atomically, even when two editors import in the same second.
+        match tempfile::Builder::new()
+            .prefix(&name)
+            .rand_bytes(0)
+            .suffix(extension)
+            .tempfile_in(directory)
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                counter += 1;
+                name = format!("{stem}-{counter}");
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Sniff actual bytes, not the clipboard MIME label or source extension.
+/// `target` is absolute or relative to the document. Run off the UI thread.
+pub fn prepare_attachment(
+    document: &Path,
+    target: &Path,
+    inserted_at: chrono::NaiveDateTime,
+    bytes: &[u8],
+) -> Result<Attachment, Message> {
+    let extension = if looks_like_svg(bytes) {
+        decode_svg(bytes)?;
+        ".svg"
+    } else {
+        match decode_image(bytes)?.1 {
+            image::ImageFormat::Png => ".png",
+            image::ImageFormat::Jpeg => ".jpg",
+            image::ImageFormat::Gif => ".gif",
+            image::ImageFormat::WebP => ".webp",
+            image::ImageFormat::Bmp => ".bmp",
+            image::ImageFormat::Ico => ".ico",
+            _ => return Err(Message::new("media.supported_formats")),
+        }
+    };
+    let directory = if target.is_absolute() {
+        let directory: PathBuf = target.components().collect();
+        ensure_directory(&directory)?;
+        directory
+    } else {
+        let mut directory = document
+            .parent()
+            .ok_or_else(|| Message::new("media.no_parent"))?
+            .to_owned();
+        // A document can come from an untrusted folder. Don't let a nested
+        // assets symlink silently redirect a relative import elsewhere.
+        for component in target.components() {
+            match component {
+                Component::CurDir => continue,
+                Component::ParentDir => directory.push(".."),
+                Component::Normal(name) => {
+                    directory.push(name);
+                    ensure_directory(&directory)?;
+                }
+                _ => return Err(Message::new("media.assets_directory")),
+            }
+        }
+        directory
+    };
+    let mut file = create_image_file(&directory, inserted_at, extension)
         .map_err(|error| Message::new("media.create_attachment").arg("error", error.to_string()))?;
     file.write_all(bytes)
         .map_err(|error| Message::new("media.write_image").arg("error", error.to_string()))?;

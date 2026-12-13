@@ -1,7 +1,82 @@
 //! Paste standalone embeds without splitting structured Markdown blocks.
 use super::*;
 use ::drawing::frame_link::{ClipboardFrame, FrameLink};
-use ::media::{Attachment, MAX_IMAGE_FILE_BYTES, prepare_attachment};
+use ::media::{
+    Attachment, MAX_IMAGE_FILE_BYTES, is_image_path, prepare_attachment, read_image_file,
+};
+use settings::ImageCopyMode;
+use std::path::Path;
+
+enum ImageInput {
+    Clipboard(Vec<u8>),
+    File(PathBuf),
+}
+
+impl ImageInput {
+    fn from_paths(paths: &[PathBuf]) -> Result<Option<Self>, &'static str> {
+        match paths {
+            [path] if is_image_path(path) => Ok(Some(Self::File(path.clone()))),
+            [_, _, ..] if paths.iter().all(|path| is_image_path(path)) => {
+                Err(i18n::t!("paste.single_image"))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    // Explorer can advertise both a file and a bitmap. Prefer original bytes
+    // over a thumbnail, and either over any accompanying text.
+    fn from_clipboard(item: &mut ClipboardItem) -> Result<Option<Self>, &'static str> {
+        let mut bitmap = None;
+        for entry in &mut item.entries {
+            match entry {
+                ClipboardEntry::ExternalPaths(paths) => {
+                    if let Some(file) = Self::from_paths(paths.paths())? {
+                        return Ok(Some(file));
+                    }
+                }
+                ClipboardEntry::Image(image) if bitmap.is_none() => {
+                    bitmap = Some(Self::Clipboard(std::mem::take(&mut image.bytes)));
+                }
+                _ => {}
+            }
+        }
+        Ok(bitmap)
+    }
+}
+
+fn image_directory(
+    document: &Path,
+    settings: &settings::Settings,
+    inserted_at: chrono::NaiveDateTime,
+) -> Result<PathBuf, &'static str> {
+    let template = match settings.image_copy_mode {
+        ImageCopyMode::Current => ".",
+        ImageCopyMode::Assets => "./assets",
+        ImageCopyMode::DocumentAssets => "./${filename}.assets",
+        ImageCopyMode::Custom => settings.image_custom_path.trim(),
+    };
+    let invalid = i18n::t!("paste.invalid_path");
+    // Substitute the stem last: a literal `${YYYYMMDD}` in a file name isn't a template.
+    let mut directory = template.replace("${YYYYMMDD}", &inserted_at.format("%Y%m%d").to_string());
+    if directory.contains("${filename}") {
+        let stem = document
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or(invalid)?;
+        if matches!(stem, "." | "..") {
+            return Err(invalid);
+        }
+        directory = directory.replace("${filename}", stem);
+    }
+    if directory.is_empty() || directory.contains(char::is_control) || directory.contains("://") {
+        return Err(invalid);
+    }
+    let path = PathBuf::from(directory);
+    if path.is_relative() && !path.starts_with(".") && !path.starts_with("..") {
+        return Ok(Path::new(".").join(path));
+    }
+    Ok(path)
+}
 
 struct BlockPaste {
     range: Range<usize>,
@@ -69,6 +144,8 @@ impl BlockPaste {
 
 struct PasteRequest {
     path: PathBuf,
+    directory: PathBuf,
+    inserted_at: chrono::NaiveDateTime,
     revision: u64,
     anchor: usize,
     cursor: usize,
@@ -77,9 +154,15 @@ struct PasteRequest {
 }
 
 impl PasteRequest {
-    fn capture(editor: &Editor) -> Result<Self, &'static str> {
+    fn capture(editor: &Editor, cx: &App) -> Result<Self, &'static str> {
         let path = editor.path.clone().ok_or(i18n::t!("paste.save_first"))?;
+        if editor.waiting_for_first_analysis || editor.code_language.is_some() {
+            return Err(i18n::t!("paste.busy"));
+        }
+        let inserted_at = chrono::Local::now().naive_local();
         Ok(Self {
+            directory: image_directory(&path, settings::get(cx), inserted_at)?,
+            inserted_at,
             path,
             revision: editor.buffer.snapshot().revision,
             anchor: editor.anchor,
@@ -96,41 +179,95 @@ impl PasteRequest {
             && editor.cursor == self.cursor
             && editor.source_mode == self.source_mode
             && !editor.loading
+            && !editor.waiting_for_first_analysis
+            && editor.code_language.is_none()
             && editor.marked.is_none()
             && editor.mermaid_inspector.is_none()
     }
 
-    fn image_insertion(&self, filename: &str) -> String {
-        self.placement
-            .insertion(&format!("![图片](./assets/{filename})"))
+    fn image_insertion(&self, filename: &str) -> Result<String, &'static str> {
+        let path = self.directory.join(filename);
+        let destination = path.to_str().ok_or(i18n::t!("paste.invalid_path"))?;
+        #[cfg(windows)]
+        let destination = &destination.replace('\\', "/");
+        // Angle destinations allow spaces and unbalanced parentheses. Escape
+        // punctuation that Markdown would otherwise treat as markup/entities.
+        let escaped = destination
+            .replace('\\', "\\\\")
+            .replace('&', "\\&")
+            .replace('<', "\\<")
+            .replace('>', "\\>");
+        let embed = if destination.contains([' ', '(', ')', '<', '>']) {
+            format!("![图片](<{escaped}>)")
+        } else {
+            format!("![图片]({escaped})")
+        };
+        if embed.chars().count() > language::ROW_CHARS {
+            return Err(i18n::t!("paste.invalid_path"));
+        }
+        Ok(self.placement.insertion(&embed))
     }
 }
 
 impl Editor {
-    pub(crate) fn paste_clipboard(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
-        // A copied image may also advertise text (for example its URL).
-        // Prefer the image when GPUI supplies one; ordinary text keeps its
-        // existing projection, table escaping and undo behavior.
-        if self.is_markdown()
-            && item
-                .entries()
-                .iter()
-                .any(|entry| matches!(entry, ClipboardEntry::Image(_)))
+    pub(super) fn drop_image(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = match ImageInput::from_paths(paths) {
+            Ok(Some(input)) => input,
+            Ok(None) => return,
+            Err(message) => {
+                self.status = message.into();
+                cx.notify();
+                return;
+            }
+        };
+        if self.marked.is_some() || self.code_language.is_some() || self.image_paste.is_some() {
+            self.status = i18n::t!("paste.busy").into();
+            cx.notify();
+            return;
+        }
+        if self.painted.is_empty()
+            && let Some(bounds) = self.bounds
         {
-            let image = item
-                .into_entries()
-                .find_map(|entry| match entry {
-                    ClipboardEntry::Image(image) => Some(image),
-                    _ => None,
-                })
-                .unwrap();
-            self.paste_image(image, cx);
-        } else if self.is_markdown()
-            && let [ClipboardEntry::String(entry)] = item.entries()
-            && let Some(ClipboardFrame::NoteFrame { source }) = entry.metadata_json()
-        {
-            self.paste_frame(source, cx);
-        } else if let Some(text) = item.text() {
+            self.painted = self.layout_surface(bounds, window, cx);
+        }
+        let Some(hit) = self.mouse_hit(window.mouse_position()) else {
+            self.status = i18n::t!("paste.position").into();
+            cx.notify();
+            return;
+        };
+        window.focus(&self.focus, cx);
+        self.context_menu = None;
+        self.move_host_cursor(hit.insertion, false, cx);
+        self.import_image(input, cx);
+    }
+
+    pub(crate) fn paste_clipboard(&mut self, mut item: ClipboardItem, cx: &mut Context<Self>) {
+        if self.is_markdown() {
+            match ImageInput::from_clipboard(&mut item) {
+                Ok(Some(input)) => {
+                    self.import_image(input, cx);
+                    return;
+                }
+                Err(message) => {
+                    self.status = message.into();
+                    cx.notify();
+                    return;
+                }
+                Ok(None) => {}
+            }
+            if let [ClipboardEntry::String(entry)] = item.entries()
+                && let Some(ClipboardFrame::NoteFrame { source }) = entry.metadata_json()
+            {
+                self.paste_frame(source, cx);
+                return;
+            }
+        }
+        if let Some(text) = item.text() {
             let revision = self.buffer.snapshot().revision;
             let text = self.normalized_paste_text(&text);
             self.insert_text(&text, cx);
@@ -171,8 +308,8 @@ impl Editor {
         }
     }
 
-    fn paste_image(&mut self, image: gpui::Image, cx: &mut Context<Self>) {
-        let request = match PasteRequest::capture(self) {
+    fn import_image(&mut self, input: ImageInput, cx: &mut Context<Self>) {
+        let request = match PasteRequest::capture(self, cx) {
             Ok(request) => request,
             Err(message) => {
                 self.status = message.into();
@@ -185,7 +322,7 @@ impl Editor {
             cx.notify();
             return;
         }
-        if image.bytes().len() > MAX_IMAGE_FILE_BYTES {
+        if matches!(&input, ImageInput::Clipboard(bytes) if bytes.len() > MAX_IMAGE_FILE_BYTES) {
             self.status = i18n::t!("paste.too_large").into();
             cx.notify();
             return;
@@ -194,7 +331,14 @@ impl Editor {
         self.image_paste = Some(token.clone());
         self.status = i18n::t!("paste.saving").into();
         let path = request.path.clone();
-        let task = cx.background_spawn(async move { prepare_attachment(&path, image.bytes()) });
+        let directory = request.directory.clone();
+        let task = cx.background_spawn(async move {
+            let bytes = match input {
+                ImageInput::Clipboard(bytes) => bytes,
+                ImageInput::File(source) => read_image_file(&source)?,
+            };
+            prepare_attachment(&path, &directory, request.inserted_at, &bytes)
+        });
         cx.spawn(async move |editor, cx| {
             let result = task.await;
             editor
@@ -243,7 +387,14 @@ impl Editor {
             .to_str()
             .unwrap()
             .to_owned();
-        let text = request.image_insertion(&filename);
+        let text = match request.image_insertion(&filename) {
+            Ok(text) => text,
+            Err(message) => {
+                self.status = message.into();
+                cx.notify();
+                return;
+            }
+        };
         if let Err(error) = file.commit() {
             self.status = i18n::t!("paste.keep_failed", error = error);
             cx.notify();
@@ -262,8 +413,10 @@ mod tests {
     use super::{PasteRequest, prepare_attachment};
     use crate::{Editor, interaction::Command};
     use gpui::{
-        AppContext, ClipboardItem, Image, ImageFormat, IntoElement, TestAppContext, point, px, size,
+        AppContext, ClipboardEntry, ClipboardItem, ExternalPaths, FileDropEvent, Image,
+        ImageFormat, IntoElement, MouseButton, TestAppContext, point, px, size,
     };
+    use settings::ImageCopyMode;
     use std::{io::Cursor, path::Path, sync::Arc};
 
     fn picture(format: image::ImageFormat) -> Image {
@@ -277,6 +430,168 @@ mod tests {
 
     fn png() -> Image {
         picture(image::ImageFormat::Png)
+    }
+
+    #[gpui::test]
+    fn file_drop_uses_mouse_position_not_selection_and_copies_original(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.SVG");
+        let bytes = include_bytes!("../../../tests/fixtures/markdown-basics.svg");
+        std::fs::write(&source, bytes).unwrap();
+        let document = dir.path().join("记录 (v2.md");
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+            settings::update(cx, |s| s.image_copy_mode = ImageCopyMode::DocumentAssets);
+        });
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            let mut editor = Editor::with_contents(None, "保留\nbeforeafter", cx);
+            editor.path = Some(document.clone());
+            editor.cursor = 2;
+            editor
+        });
+        visual.simulate_resize(size(px(800.), px(600.)));
+        let position = editor.read_with(visual, |e, _| {
+            let position = e.painted[1].position("保留\nbefore".len()) + point(px(0.), px(5.));
+            assert_eq!(
+                e.mouse_hit(position).unwrap().insertion,
+                "保留\nbefore".chars().count()
+            );
+            position
+        });
+        visual.simulate_event(FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths([source.clone()].into_iter().collect()),
+        });
+        visual.simulate_event(FileDropEvent::Submit { position });
+        visual.run_until_parked();
+        editor.update(visual, |e, cx| {
+            let text = e.buffer.rope().to_string();
+            assert!(
+                text.starts_with("保留\nbefore\n![图片](") && text.ends_with("\nafter"),
+                "{text} {}",
+                e.status
+            );
+            let embed = language::ImageEmbed::from_line(text.lines().nth(2).unwrap()).unwrap();
+            let path = media::resolve_image(&embed.destination, Some(&document)).unwrap();
+            assert_eq!(path.parent().unwrap(), dir.path().join("记录 (v2.assets"));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(std::fs::read(&source).unwrap(), bytes);
+            e.execute(Command::Undo, cx);
+            assert_eq!(e.buffer.rope().to_string(), "保留\nbeforeafter");
+        });
+    }
+
+    #[gpui::test]
+    fn right_click_paste_supports_explorer_files_and_windows_bitmaps(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("photo.png");
+        std::fs::write(&source, png().bytes()).unwrap();
+        let document = dir.path().join("notes.v2.md");
+        let bitmap = picture(image::ImageFormat::Bmp);
+        let date = chrono::Local::now().format("%Y%m%d").to_string();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+        });
+        for (mode, template, expected, file) in [
+            (
+                ImageCopyMode::Current,
+                String::new(),
+                dir.path().to_owned(),
+                false,
+            ),
+            (
+                ImageCopyMode::Custom,
+                "图 &amp; 片/${filename}/${YYYYMMDD}".into(),
+                dir.path().join("图 &amp; 片/notes.v2").join(&date),
+                true,
+            ),
+            (
+                ImageCopyMode::Custom,
+                dir.path()
+                    .join("absolute/${YYYYMMDD}/${filename}")
+                    .to_str()
+                    .unwrap()
+                    .into(),
+                dir.path().join("absolute").join(&date).join("notes.v2"),
+                false,
+            ),
+        ] {
+            cx.update(|cx| {
+                settings::update(cx, |s| {
+                    s.image_copy_mode = mode;
+                    s.image_custom_path = template;
+                });
+                let mut item = ClipboardItem::new_image(&bitmap);
+                if file {
+                    item.entries
+                        .push(ClipboardEntry::ExternalPaths(ExternalPaths(
+                            [source.clone()].into_iter().collect(),
+                        )));
+                }
+                cx.write_to_clipboard(item);
+            });
+            let (editor, visual) = cx.add_window_view(|_, cx| {
+                let mut editor = Editor::with_contents(None, "abcd", cx);
+                editor.path = Some(document.clone());
+                editor
+            });
+            visual.simulate_resize(size(px(800.), px(600.)));
+            let position = editor.read_with(visual, |e, _| {
+                e.painted[0].position(2) + point(px(0.), px(5.))
+            });
+            visual.simulate_mouse_down(position, MouseButton::Right, Default::default());
+            visual.simulate_mouse_up(position, MouseButton::Right, Default::default());
+            let paste = visual.debug_bounds("menu-command-5").unwrap();
+            visual.simulate_click(paste.center(), Default::default());
+            visual.run_until_parked();
+            editor.read_with(visual, |e, _| {
+                let text = e.buffer.rope().to_string();
+                assert!(
+                    text.starts_with("ab\n![图片](") && text.ends_with("\ncd"),
+                    "{text} {}",
+                    e.status
+                );
+                let embed = language::ImageEmbed::from_line(text.lines().nth(1).unwrap()).unwrap();
+                let path = media::resolve_image(&embed.destination, Some(&document)).unwrap();
+                assert_eq!(path.parent().unwrap(), expected);
+                assert_eq!(path.extension().unwrap(), if file { "png" } else { "bmp" });
+                let original = if file { png() } else { bitmap.clone() };
+                assert_eq!(std::fs::read(&path).unwrap(), original.bytes());
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn file_paste_rejects_multiple_or_invalid_images_and_preserves_text_paths(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("broken.png");
+        std::fs::write(&source, b"not an image").unwrap();
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::with_contents(None, "keep", cx);
+            editor.path = Some(dir.path().join("note.md"));
+            editor.cursor = 4;
+            editor
+        });
+        editor.update(cx, |editor, cx| {
+            let paths = ExternalPaths([source.clone(), source.clone()].into_iter().collect());
+            editor.paste_clipboard(ClipboardEntry::ExternalPaths(paths).into(), cx);
+            assert_eq!(editor.status, i18n::t!("paste.single_image"));
+            let path = ExternalPaths([source.clone()].into_iter().collect());
+            editor.paste_clipboard(ClipboardEntry::ExternalPaths(path).into(), cx);
+        });
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.buffer.rope().to_string(), "keep");
+            assert!(!dir.path().join("assets").exists());
+            let text = source.to_str().unwrap();
+            editor.paste_clipboard(ClipboardItem::new_string(text.into()), cx);
+            assert_eq!(editor.buffer.rope().to_string(), text);
+        });
     }
 
     #[gpui::test]
@@ -347,10 +662,16 @@ mod tests {
                 editor
             });
             editor.update(cx, |editor, cx| {
-                let request = PasteRequest::capture(editor).unwrap();
+                let request = PasteRequest::capture(editor, cx).unwrap();
                 let token = Arc::new(());
                 editor.image_paste = Some(token.clone());
-                let file = prepare_attachment(&request.path, png().bytes()).unwrap();
+                let file = prepare_attachment(
+                    &request.path,
+                    &request.directory,
+                    request.inserted_at,
+                    png().bytes(),
+                )
+                .unwrap();
                 let path = file.path().to_owned();
                 match change {
                     0 => editor.cursor = 0,
@@ -420,14 +741,15 @@ mod tests {
             ("before\n", 7, "![图片](./assets/image.png)\n"),
         ] {
             let editor = cx.new(|cx| Editor::with_contents(None, text, cx));
-            editor.update(cx, |editor, _| {
+            editor.update(cx, |editor, cx| {
                 editor.path = Some(Path::new("note.md").into());
                 editor.cursor = cursor;
                 editor.anchor = cursor;
                 assert_eq!(
-                    PasteRequest::capture(editor)
+                    PasteRequest::capture(editor, cx)
                         .unwrap()
-                        .image_insertion("image.png"),
+                        .image_insertion("image.png")
+                        .unwrap(),
                     expected
                 );
             });
@@ -439,11 +761,11 @@ mod tests {
             ("| a |\n| --- |\n| b |\n", 2),
         ] {
             let editor = cx.new(|cx| Editor::with_contents(None, source, cx));
-            editor.update(cx, |editor, _| {
+            editor.update(cx, |editor, cx| {
                 editor.path = Some(Path::new("note.md").into());
                 editor.cursor = editor.buffer.rope().line_to_char(row);
                 editor.anchor = editor.cursor;
-                assert!(PasteRequest::capture(editor).is_err(), "{source}");
+                assert!(PasteRequest::capture(editor, cx).is_err(), "{source}");
             });
         }
     }

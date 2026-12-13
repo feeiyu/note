@@ -310,6 +310,11 @@ fn download_image(url: &Url) -> Result<Vec<u8>, Message> {
 /// Bounded, straight RGBA pixels and natural dimensions. PDF and screen
 /// rendering must apply the same file limits and SVG resource policy.
 pub fn load_image_pixels(path: &Path) -> Result<(image::RgbaImage, (u32, u32)), Message> {
+    decode_pixels(&read_image_file(path)?)
+}
+
+/// Shared bounded file read for preview and import. Callers validate the content.
+pub fn read_image_file(path: &Path) -> Result<Vec<u8>, Message> {
     use std::io::Read;
     let read_error = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::NotFound => {
@@ -334,15 +339,22 @@ pub fn load_image_pixels(path: &Path) -> Result<(image::RgbaImage, (u32, u32)), 
     file.take(MAX_IMAGE_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(&read_error)?;
-    decode_pixels(&bytes)
+    if bytes.len() > MAX_IMAGE_FILE_BYTES {
+        return Err(Message::new("media.file_limit"));
+    }
+    Ok(bytes)
 }
 
-fn decode_pixels(bytes: &[u8]) -> Result<(image::RgbaImage, (u32, u32)), Message> {
-    let (decoded, natural) = if std::str::from_utf8(bytes).is_ok_and(|text| {
+pub(super) fn looks_like_svg(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| {
         text.trim_start_matches('\u{feff}')
             .trim_start()
             .starts_with('<')
-    }) {
+    })
+}
+
+fn decode_pixels(bytes: &[u8]) -> Result<(image::RgbaImage, (u32, u32)), Message> {
+    let (decoded, natural) = if looks_like_svg(bytes) {
         decode_svg(bytes)?
     } else {
         let (decoded, _) = decode_image(bytes)?;
@@ -360,7 +372,7 @@ fn decode_pixels(bytes: &[u8]) -> Result<(image::RgbaImage, (u32, u32)), Message
 
 /// SVG previews are rasterized off-thread. Never resolve external files, URLs,
 /// data images or scripts, even when the SVG lives beside the document.
-fn decode_svg(bytes: &[u8]) -> Result<(image::DynamicImage, (u32, u32)), Message> {
+pub(super) fn decode_svg(bytes: &[u8]) -> Result<(image::DynamicImage, (u32, u32)), Message> {
     use resvg::{tiny_skia, usvg};
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(Message::new("media.svg_limit"));

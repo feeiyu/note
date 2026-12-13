@@ -45,6 +45,8 @@ Controls follow the setting's type:
 | `drawing_tools_panel.dock` | `"left"` | Excalidraw element properties panel placement: `"left"` or `"right"` |
 | `source_mode` | `false` | The **是否默认所见即所得** switch is on when this is `false` (rich Markdown), off when `true` (source); applies to documents opened or created afterward |
 | `preview_edit` | See [Preview editing](#preview-editing) | Shared triggers and per-type display while editing images, Mermaid, display math and embedded drawings |
+| `image_copy_mode` | `"assets"` | **Editor → Copy inserted images to**. For both dropped and pasted images, choose `"current"` (document folder), `"assets"` (`./assets`), `"document_assets"` (`./${filename}.assets`) or `"custom"`. |
+| `image_custom_path` | `"./assets/${YYYYMMDD}"` | In custom mode, enter an absolute directory or one relative to the Markdown document. `${filename}` is the document name without its final extension; `${YYYYMMDD}` is the local date. The path is retained when switching modes. |
 | `markdown_content_width` | `900` | In **Editor → Markdown content width mode**, **Follow window** saves `null` and hides the width row. **Fixed width** shows the width row and saves a maximum of 320–3840 logical pixels; switching from **Follow window** starts at 900. Changes apply immediately in rendered mode; source mode and drawing sticky notes are unchanged |
 | `section_number_depth` | `3` | Maximum heading level to number (1–6). Updates the outline and rendered headings of all documents with numbering enabled |
 | `sticky_note_markdown` | `true` | Render and edit sticky note labels as Markdown in Note. Turn off for plain text. Stored only in Note's settings, not in drawing files |

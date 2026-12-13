@@ -297,9 +297,12 @@ impl Page {
     }
 
     fn matching_fields(self, query: &str, cx: &App) -> impl Iterator<Item = Field> {
-        let show_width = settings::get(cx).markdown_content_width.is_some();
+        let settings = settings::get(cx);
         self.fields().filter(move |field| {
-            (*field != Field::MarkdownContentWidth || show_width) && field.matches(query)
+            (*field != Field::MarkdownContentWidth || settings.markdown_content_width.is_some())
+                && (*field != Field::ImageCustomPath
+                    || settings.image_copy_mode == settings::ImageCopyMode::Custom)
+                && field.matches(query)
         })
     }
 
@@ -318,6 +321,8 @@ impl Page {
             Self::Network => &[Field::Proxy],
             Self::Editor => &[
                 Field::SourceMode,
+                Field::ImageCopyMode,
+                Field::ImageCustomPath,
                 Field::PreviewTrigger(PreviewEditTrigger::Caret),
                 Field::PreviewTrigger(PreviewEditTrigger::VimI),
                 Field::PreviewTrigger(PreviewEditTrigger::Enter),
@@ -389,6 +394,8 @@ enum Field {
     PreviewMode(PreviewKind),
     MarkdownContentWidthMode,
     MarkdownContentWidth,
+    ImageCopyMode,
+    ImageCustomPath,
     SectionNumberDepth,
     StickyNoteMarkdown,
     StickyNoteVimMode,
@@ -461,13 +468,17 @@ impl Field {
                 Self::Theme
                     | Self::Language
                     | Self::CodeIndentStyle
+                    | Self::ImageCopyMode
                     | Self::MarkdownContentWidthMode
                     | Self::PreviewMode(_)
             )
     }
 
     fn is_text(self) -> bool {
-        matches!(self, Self::MathColor | Self::VimInsertExit | Self::Proxy)
+        matches!(
+            self,
+            Self::MathColor | Self::VimInsertExit | Self::Proxy | Self::ImageCustomPath
+        )
     }
 
     // Keep validation and stepping aligned with the settings' supported values,
@@ -541,6 +552,8 @@ impl Field {
                 PreviewKind::Drawing => "preview_edit.modes.drawing",
             },
             Self::MarkdownContentWidthMode => "markdown_content_width_mode",
+            Self::ImageCopyMode => "image_copy_mode",
+            Self::ImageCustomPath => "image_custom_path",
             Self::MarkdownContentWidth => "markdown_content_width",
             Self::SectionNumberDepth => "section_number_depth",
             Self::StickyNoteMarkdown => "sticky_note_markdown",
@@ -604,6 +617,8 @@ impl Field {
                 PreviewKind::Drawing => "settings.preview_mode_drawing",
             },
             Self::MarkdownContentWidthMode => "settings.markdown_content_width_mode",
+            Self::ImageCopyMode => "settings.image_copy_mode",
+            Self::ImageCustomPath => "settings.image_custom_path",
             Self::MarkdownContentWidth => "settings.markdown_content_width",
             Self::SectionNumberDepth => "settings.section_number_depth",
             Self::StickyNoteMarkdown => "settings.sticky_note_markdown",
@@ -657,6 +672,8 @@ impl Field {
             Self::PreviewTrigger(_) => "settings.preview_trigger_description",
             Self::PreviewMode(_) => "settings.preview_mode_description",
             Self::MarkdownContentWidthMode => "settings.markdown_content_width_mode_description",
+            Self::ImageCopyMode => "settings.image_copy_mode_description",
+            Self::ImageCustomPath => "settings.image_custom_path_description",
             Self::MarkdownContentWidth => "settings.markdown_content_width_description",
             Self::SectionNumberDepth => "settings.section_number_depth_description",
             Self::StickyNoteMarkdown => "settings.sticky_note_markdown_description",
@@ -770,7 +787,7 @@ impl Field {
     fn options(self, fonts: &[String]) -> Vec<(String, String)> {
         match self {
             // The width is a range of integers, not a list of preset choices.
-            Self::MarkdownContentWidth => return Vec::new(),
+            Self::MarkdownContentWidth | Self::ImageCustomPath => return Vec::new(),
             Self::PreviewMode(_) => {
                 return [
                     ("source_only", t!("settings.preview_source_only")),
@@ -875,6 +892,12 @@ impl Field {
                 ("markdown-follow-window", t!("settings.follow_window")),
                 ("markdown-fixed-width", t!("settings.fixed_width")),
             ],
+            Self::ImageCopyMode => &[
+                ("image-current", t!("settings.image_current")),
+                ("image-assets", "./assets"),
+                ("image-document-assets", "./${filename}.assets"),
+                ("image-custom", t!("settings.image_custom")),
+            ],
             Self::StickyNoteMarkdown => &[
                 ("sticky-note-markdown-off", t!("common.off")),
                 ("sticky-note-markdown-on", t!("common.on")),
@@ -960,6 +983,8 @@ impl Field {
                 usize::from(value.preview_edit.modes.get(kind) == PreviewEditMode::SourceAbove)
             }
             Self::MarkdownContentWidthMode => usize::from(value.markdown_content_width.is_some()),
+            Self::ImageCopyMode => value.image_copy_mode as usize,
+            Self::ImageCustomPath => 0,
             Self::MarkdownContentWidth => usize::from(
                 value
                     .markdown_content_width
@@ -1080,6 +1105,13 @@ impl Field {
                 kind,
                 [PreviewEditMode::SourceOnly, PreviewEditMode::SourceAbove][index],
             ),
+            Self::ImageCopyMode => {
+                use settings::ImageCopyMode::*;
+                value.image_copy_mode = [Current, Assets, DocumentAssets, Custom][index];
+            }
+            Self::ImageCustomPath => {
+                value.image_custom_path = settings::Settings::default().image_custom_path
+            }
             Self::MarkdownContentWidthMode => {
                 if index == 0 {
                     value.markdown_content_width = None;
@@ -1613,6 +1645,14 @@ impl SettingsWindow {
             } else {
                 false
             }
+        } else if field == Field::ImageCustomPath {
+            let path = text.trim();
+            if path.is_empty() || path.contains(char::is_control) {
+                false
+            } else {
+                settings::update(cx, |value| value.image_custom_path = path.into());
+                settings::error(cx).is_none()
+            }
         } else if field == Field::VimInsertExit {
             if settings::validate_vim_insert_exit(text.trim()).is_ok() {
                 settings::update(cx, |value| value.vim_insert_exit = text.trim().into());
@@ -1672,6 +1712,8 @@ impl SettingsWindow {
         let selected = field.selected(value, &self.font_names, theme.name);
         let number_label = if field == Field::VimInsertExit {
             value.vim_insert_exit.clone()
+        } else if field == Field::ImageCustomPath {
+            value.image_custom_path.clone()
         } else if field == Field::Proxy {
             value.proxy.url().unwrap_or_default().to_owned()
         } else if field == Field::MathColor {
@@ -1738,20 +1780,22 @@ impl SettingsWindow {
             let control = div()
                 .id(field.key())
                 .debug_selector(move || format!("settings-number-{}", field.key()))
-                .w(ui::u(if field == Field::Proxy {
-                    210.
-                } else if matches!(
-                    field,
-                    Field::HeadingLineHeight
-                        | Field::ListLineHeight
-                        | Field::QuoteLineHeight
-                        | Field::TableLineHeight
-                        | Field::VimInsertExit
-                ) {
-                    144.
-                } else {
-                    114.
-                }))
+                .w(ui::u(
+                    if matches!(field, Field::Proxy | Field::ImageCustomPath) {
+                        210.
+                    } else if matches!(
+                        field,
+                        Field::HeadingLineHeight
+                            | Field::ListLineHeight
+                            | Field::QuoteLineHeight
+                            | Field::TableLineHeight
+                            | Field::VimInsertExit
+                    ) {
+                        144.
+                    } else {
+                        114.
+                    },
+                ))
                 .h(ui::u(28.))
                 .flex()
                 .items_center()
@@ -1832,6 +1876,9 @@ impl SettingsWindow {
                             control.child(
                                 stepper_segment("number-value", label, theme)
                                     .w_full()
+                                    .when(field == Field::ImageCustomPath, |control| {
+                                        control.truncate()
+                                    })
                                     .debug_selector(move || {
                                         format!("settings-choice-{}", field.key())
                                     })
@@ -3262,6 +3309,48 @@ mod tests {
             assert!(view.read(cx).number_open.is_none());
             settings::init_at(path, cx);
             assert_eq!(settings::get(cx).section_number_depth, 6);
+            window.remove_window();
+        });
+    }
+
+    #[gpui::test]
+    fn image_copy_mode_shows_and_retains_custom_path(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        cx.update(|cx| {
+            theme::init(cx);
+            super::init(cx);
+            settings::init_at(path.clone(), cx);
+        });
+        let (view, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        visual.simulate_input("image");
+        let mode = "settings-choice-image_copy_mode";
+        let custom = "settings-choice-image_custom_path";
+        let click = |visual: &mut gpui::VisualTestContext, selector: &'static str| {
+            let target = visual.debug_bounds(selector).unwrap().center();
+            visual.simulate_click(target, Default::default());
+        };
+        assert!(visual.debug_bounds(custom).is_none());
+        click(visual, mode);
+        click(visual, "image-custom");
+        click(visual, custom);
+        visual.simulate_input(" ");
+        visual.simulate_keystrokes("enter");
+        visual.update(|_, cx| assert!(view.read(cx).number_input.read(cx).error));
+        let template = "../图片/${filename}/${YYYYMMDD}";
+        visual.simulate_keystrokes("ctrl-a");
+        visual.simulate_input(template);
+        visual.simulate_keystrokes("enter");
+        click(visual, mode);
+        click(visual, "image-document-assets");
+        assert!(visual.debug_bounds(custom).is_none());
+        visual.update(|window, cx| {
+            settings::init_at(path, cx);
+            assert_eq!(
+                settings::get(cx).image_copy_mode,
+                settings::ImageCopyMode::DocumentAssets
+            );
+            assert_eq!(settings::get(cx).image_custom_path, template);
             window.remove_window();
         });
     }
