@@ -6,6 +6,67 @@ use settings::PanelPosition;
 
 const DIVIDER: f32 = 6.;
 
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = workspace, no_json)]
+pub(super) enum DockShortcut {
+    ToggleSide(PanelPosition),
+    Show(Panel),
+}
+
+fn toggle_shortcut_id(side: PanelPosition) -> &'static str {
+    match side {
+        PanelPosition::Left => "workspace.toggle_left_dock",
+        PanelPosition::Right => "workspace.toggle_right_dock",
+    }
+}
+
+pub(super) fn init(cx: &mut App) {
+    use DockShortcut::*;
+    use settings::shortcuts::Shortcut;
+    let workspace = Some("Workspace");
+    settings::shortcuts::register(
+        cx,
+        [
+            Shortcut::new(
+                toggle_shortcut_id(PanelPosition::Left),
+                ToggleSide(PanelPosition::Left),
+                workspace,
+                &["ctrl-shift-b", "cmd-shift-b"],
+            ),
+            Shortcut::new(
+                toggle_shortcut_id(PanelPosition::Right),
+                ToggleSide(PanelPosition::Right),
+                workspace,
+                &["ctrl-shift-r", "cmd-shift-r"],
+            ),
+            Shortcut::new(
+                Panel::Project.show_label(),
+                Show(Panel::Project),
+                workspace,
+                &["ctrl-shift-e", "cmd-shift-e"],
+            ),
+            Shortcut::new(
+                Panel::Outline.show_label(),
+                Show(Panel::Outline),
+                workspace,
+                &["ctrl-shift-o", "cmd-shift-o"],
+            ),
+            Shortcut::new(
+                Panel::Comments.show_label(),
+                Show(Panel::Comments),
+                workspace,
+                &["ctrl-shift-c", "cmd-shift-c"],
+            ),
+            Shortcut::new(
+                Panel::DrawingTools.show_label(),
+                Show(Panel::DrawingTools),
+                workspace,
+                &["ctrl-shift-i", "cmd-shift-i"],
+            ),
+        ],
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Panel {
     Project,
@@ -16,6 +77,7 @@ pub(super) enum Panel {
 }
 
 impl Panel {
+    // Keep this in index order: dock positions are indexed by panel.
     const ALL: [Self; 5] = [
         Self::Project,
         Self::Search,
@@ -28,6 +90,36 @@ impl Panel {
         self as usize
     }
 
+    fn button_order(
+        side: PanelPosition,
+        order: &settings::StatusBarPanelOrder,
+    ) -> [Self; Self::ALL.len()] {
+        let preferred = match side {
+            PanelPosition::Left => &order.left,
+            PanelPosition::Right => &order.right,
+        };
+        let mut panels = Self::ALL;
+        // Stable sort keeps unlisted panels in their original order, except
+        // that search defaults to the end of the left group.
+        panels.sort_by_key(|panel| {
+            let name = match panel {
+                Self::Project => "project",
+                Self::Search => "search",
+                Self::Outline => "outline",
+                Self::DrawingTools => "drawing_tools",
+                Self::Comments => "comments",
+            };
+            match preferred.iter().position(|id| id == name) {
+                Some(index) => index,
+                None if side == PanelPosition::Left && *panel == Self::Search => {
+                    preferred.len() + 1
+                }
+                None => preferred.len(),
+            }
+        });
+        panels
+    }
+
     fn position(self, settings: &settings::Settings) -> PanelPosition {
         match self {
             Self::Project => settings.project_panel.dock,
@@ -38,16 +130,6 @@ impl Panel {
         }
     }
 
-    fn default_width(self) -> f32 {
-        match self {
-            Self::Project => 240.,
-            Self::Search => default_search_width(),
-            Self::Outline => 224.,
-            Self::DrawingTools => default_drawing_tools_width(),
-            Self::Comments => default_comments_width(),
-        }
-    }
-
     fn button(self) -> &'static str {
         match self {
             Self::Project => "toggle-project-panel",
@@ -55,6 +137,16 @@ impl Panel {
             Self::Outline => "toggle-outline-panel",
             Self::DrawingTools => "toggle-drawing-tools",
             Self::Comments => "toggle-comments",
+        }
+    }
+
+    fn show_label(self) -> &'static str {
+        match self {
+            Self::Project => "workspace.show_files",
+            Self::Search => "project_search.title",
+            Self::Outline => "workspace.show_outline",
+            Self::DrawingTools => "drawing.show_tools",
+            Self::Comments => "workspace.show_comments",
         }
     }
 
@@ -76,9 +168,8 @@ fn side_index(side: PanelPosition) -> usize {
 
 pub(super) struct Docks {
     positions: [PanelPosition; Panel::ALL.len()],
-    active: [Option<Panel>; 2],
-    drawing_tools_open: bool,
-    widths: [f32; Panel::ALL.len()],
+    sides: [SideDock; 2],
+    focus: [FocusHandle; 2],
     drag: Option<(Panel, PanelPosition, Pixels, f32)>,
     menu: Option<Panel>,
     hovered: Option<Panel>,
@@ -86,99 +177,122 @@ pub(super) struct Docks {
     hover_task: Option<Task<()>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct SideDock {
+    width: f32,
+    open: bool,
+    // Drawing tools can replace the regular selection, but never open a closed side.
+    selected: Option<Panel>,
+    prefer_tools: bool,
+}
+
+impl SideDock {
+    fn new(width: f32) -> Self {
+        Self {
+            width,
+            open: false,
+            selected: None,
+            prefer_tools: true,
+        }
+    }
+
+    fn restore_width(&mut self, width: f32) {
+        if width.is_finite() && width > 0. {
+            self.width = width.clamp(140., 10_000.);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(super) struct DockState {
-    // Project and outline widths in the original session format, in logical UI units.
-    widths: [f32; 2],
-    active: [Option<Panel>; 2],
-    #[serde(default = "default_search_width")]
-    search_width: f32,
-    #[serde(default = "default_drawing_tools_width")]
-    drawing_tools_width: f32,
-    #[serde(default = "default_drawing_tools_open")]
-    drawing_tools_open: bool,
-    #[serde(default = "default_comments_width")]
-    comments_width: f32,
-}
-
-fn default_comments_width() -> f32 {
-    300.
-}
-
-fn default_search_width() -> f32 {
-    300.
-}
-
-fn default_drawing_tools_width() -> f32 {
-    224.
-}
-
-fn default_drawing_tools_open() -> bool {
-    true
+#[serde(untagged)]
+pub(super) enum DockState {
+    Current {
+        sides: [SideDock; 2],
+    },
+    Legacy {
+        widths: [f32; 2],
+        active: [Option<Panel>; 2],
+        search_width: Option<f32>,
+        drawing_tools_width: Option<f32>,
+        drawing_tools_open: Option<bool>,
+        comments_width: Option<f32>,
+    },
 }
 
 impl Docks {
     pub fn snapshot(&self) -> DockState {
-        DockState {
-            widths: [
-                self.widths[Panel::Project.index()],
-                self.widths[Panel::Outline.index()],
-            ],
-            active: self.active,
-            search_width: self.widths[Panel::Search.index()],
-            drawing_tools_width: self.widths[Panel::DrawingTools.index()],
-            drawing_tools_open: self.drawing_tools_open,
-            comments_width: self.widths[Panel::Comments.index()],
-        }
+        DockState::Current { sides: self.sides }
     }
 
     pub fn restore(&mut self, state: DockState) {
-        let [project, outline] = state.widths;
-        for (panel, saved) in [
-            (Panel::Project, project),
-            (Panel::Search, state.search_width),
-            (Panel::Outline, outline),
-            (Panel::DrawingTools, state.drawing_tools_width),
-            (Panel::Comments, state.comments_width),
-        ] {
-            if saved.is_finite() && saved > 0. {
-                self.widths[panel.index()] = saved.clamp(140., 10_000.);
+        match state {
+            DockState::Current { sides } => {
+                for (index, saved) in sides.into_iter().enumerate() {
+                    let dock = &mut self.sides[index];
+                    dock.restore_width(saved.width);
+                    dock.open = saved.open;
+                    dock.prefer_tools = saved.prefer_tools;
+                    dock.selected = saved
+                        .selected
+                        .filter(|panel| side_index(self.positions[panel.index()]) == index);
+                }
             }
-        }
-        self.active = [None, None];
-        self.drawing_tools_open = state.drawing_tools_open;
-        // Use current settings for placement, preserving one panel per side.
-        for panel in state.active.into_iter().flatten() {
-            if panel != Panel::DrawingTools {
-                self.open(panel);
+            DockState::Legacy {
+                widths: [project, outline],
+                active,
+                search_width,
+                drawing_tools_width,
+                drawing_tools_open,
+                comments_width,
+            } => {
+                // Old sessions stored a width per panel. Prefer the active
+                // panel's width, or the first saved width on a closed side.
+                let saved_width = |panel| match panel {
+                    Panel::Project => Some(project),
+                    Panel::Outline => Some(outline),
+                    Panel::Search => search_width,
+                    Panel::DrawingTools => drawing_tools_width,
+                    Panel::Comments => comments_width,
+                };
+                for (index, dock) in self.sides.iter_mut().enumerate() {
+                    let on_side =
+                        |panel: &Panel| side_index(self.positions[panel.index()]) == index;
+                    dock.selected = active.into_iter().rev().flatten().find(on_side);
+                    dock.open = dock.selected.is_some();
+                    let width = dock
+                        .selected
+                        .into_iter()
+                        .chain(Panel::ALL.into_iter().filter(on_side))
+                        .find_map(saved_width);
+                    if let Some(width) = width {
+                        dock.restore_width(width);
+                    }
+                }
+                self.dock_mut(Panel::DrawingTools).prefer_tools =
+                    drawing_tools_open.unwrap_or(true);
             }
         }
         self.cancel_drag();
     }
 
-    pub fn new(cx: &App) -> Self {
+    pub fn new(cx: &mut App) -> Self {
         let settings = settings::get(cx);
         let mut docks = Self {
             positions: Panel::ALL.map(|panel| panel.position(settings)),
-            active: [None, None],
-            drawing_tools_open: default_drawing_tools_open(),
-            widths: Panel::ALL.map(Panel::default_width),
+            sides: [SideDock::new(240.), SideDock::new(300.)],
+            focus: [cx.focus_handle(), cx.focus_handle()],
             drag: None,
             menu: None,
             hovered: None,
             hover_visible: None,
             hover_task: None,
         };
-        docks.open(Panel::Project);
+        docks.show(Panel::Project, false);
         docks
     }
 
-    fn active_panel(&self, side: PanelPosition) -> Option<Panel> {
-        self.active[side_index(side)]
-    }
-
-    fn visible(&self, panel: Panel) -> bool {
-        self.active_panel(self.positions[panel.index()]) == Some(panel)
+    fn dock_mut(&mut self, panel: Panel) -> &mut SideDock {
+        &mut self.sides[side_index(self.positions[panel.index()])]
     }
 
     pub(super) fn drawing_tools_visible(&self) -> bool {
@@ -186,10 +300,34 @@ impl Docks {
             == Some(Panel::DrawingTools)
     }
 
-    pub(super) fn show_drawing_tools(&mut self) {
-        // Leave the regular dock active underneath so it returns when tools close.
-        self.drawing_tools_open = true;
-        self.dismiss();
+    fn panel_tooltip(&self, panel: Panel, visible: bool) -> impl Fn(&App) -> SharedString + use<> {
+        use settings::shortcuts::{display, hint};
+        let side = self.positions[panel.index()];
+        let label = if visible {
+            match panel {
+                Panel::Project => "workspace.close_files",
+                Panel::Search => "project_search.hide",
+                Panel::Outline => "workspace.close_outline",
+                Panel::DrawingTools => "drawing.close_tools",
+                Panel::Comments => "workspace.close_comments",
+            }
+        } else {
+            panel.show_label()
+        };
+        move |cx| {
+            let keys = if visible {
+                hint(toggle_shortcut_id(side), cx)
+            } else if panel == Panel::Search {
+                Some(display(super::project_search_panel::SHORTCUT))
+            } else {
+                hint(label, cx)
+            };
+            let text = i18n::t!(label);
+            match keys {
+                Some(keys) => format!("{text} · {keys}").into(),
+                None => text.into(),
+            }
+        }
     }
 
     fn visible_panel(
@@ -198,48 +336,46 @@ impl Docks {
         is_markdown: bool,
         is_drawing: bool,
     ) -> Option<Panel> {
-        // A drawing may temporarily use an occupied side without changing
-        // the normal dock layout when returning to Markdown.
-        if is_drawing
-            && self.drawing_tools_open
-            && self.positions[Panel::DrawingTools.index()] == side
-        {
-            return Some(Panel::DrawingTools);
+        if !self.sides[side_index(side)].open {
+            return None;
         }
-        self.active_panel(side)
-            .filter(|panel| panel.available(is_markdown, is_drawing))
+        self.preferred_panel(side, is_markdown, is_drawing)
     }
 
-    fn open(&mut self, panel: Panel) {
-        self.active[side_index(self.positions[panel.index()])] = Some(panel);
-        self.cancel_drag();
+    fn preferred_panel(
+        &self,
+        side: PanelPosition,
+        is_markdown: bool,
+        is_drawing: bool,
+    ) -> Option<Panel> {
+        let dock = &self.sides[side_index(side)];
+        if is_drawing && dock.prefer_tools && self.positions[Panel::DrawingTools.index()] == side {
+            return Some(Panel::DrawingTools);
+        }
+        // An unavailable selection (e.g. outline on an image tab) should not
+        // collapse the side or overwrite the selection for the original tab.
+        dock.selected.into_iter().chain(Panel::ALL).find(|panel| {
+            self.positions[panel.index()] == side && panel.available(is_markdown, is_drawing)
+        })
     }
 
     pub(super) fn show(&mut self, panel: Panel, is_drawing: bool) {
+        let dock = self.dock_mut(panel);
+        dock.open = true;
         if panel == Panel::DrawingTools {
-            self.show_drawing_tools();
+            dock.prefer_tools = true;
         } else {
+            dock.selected = Some(panel);
             if is_drawing {
-                self.hide_tools_on(self.positions[panel.index()]);
+                dock.prefer_tools = false;
             }
-            self.open(panel);
-            self.menu = None;
-        }
-    }
-
-    fn close(&mut self, panel: Panel) {
-        if panel == Panel::DrawingTools {
-            self.drawing_tools_open = false;
-        } else if self.visible(panel) {
-            self.active[side_index(self.positions[panel.index()])] = None;
         }
         self.dismiss();
     }
 
-    fn hide_tools_on(&mut self, side: PanelPosition) {
-        if self.positions[Panel::DrawingTools.index()] == side {
-            self.drawing_tools_open = false;
-        }
+    fn close(&mut self, panel: Panel) {
+        self.dock_mut(panel).open = false;
+        self.dismiss();
     }
 
     pub(super) fn is_panel_visible(
@@ -271,31 +407,40 @@ impl Docks {
         self.menu = None;
     }
 
-    pub fn sync(&mut self, cx: &App) {
+    pub fn sync(&mut self, is_markdown: bool, is_drawing: bool, cx: &App) {
         let settings = settings::get(cx);
         let positions = Panel::ALL.map(|panel| panel.position(settings));
-        if positions != self.positions {
-            let previous = self.positions;
-            self.positions = positions;
-            let active = std::mem::take(&mut self.active);
-            // A moved active panel replaces the destination's current panel.
-            for moved in [false, true] {
-                for panel in active.into_iter().flatten() {
-                    let index = panel.index();
-                    if (previous[index] != positions[index]) == moved {
-                        self.open(panel);
-                    }
-                }
-            }
-            self.drag = None;
+        if positions == self.positions {
+            return;
         }
+        // Resolve both sides before moving anything, including the regular
+        // selection temporarily covered by drawing tools.
+        let moved = [PanelPosition::Left, PanelPosition::Right].map(|side| {
+            let visible = self.visible_panel(side, is_markdown, is_drawing);
+            let dock = &mut self.sides[side_index(side)];
+            let leaving = |panel: &Panel| positions[panel.index()] != side;
+            let selected = dock.selected.take_if(|panel| leaving(panel));
+            if !dock.open {
+                return None;
+            }
+            if let Some(panel) = visible.filter(leaving) {
+                dock.open = dock.selected.is_some();
+                return Some(panel);
+            }
+            selected
+        });
+        self.positions = positions;
+        for panel in moved.into_iter().flatten() {
+            self.show(panel, is_drawing);
+        }
+        self.cancel_drag();
     }
 
     // Each dock is limited to half the space remaining after reserving the
     // document. This keeps both sides usable even when both are open.
-    fn width(&self, panel: Panel, available: Pixels, scale: f32) -> Pixels {
+    fn width(&self, side: PanelPosition, available: Pixels, scale: f32) -> Pixels {
         px(clamp_width(
-            self.widths[panel.index()] * scale,
+            self.sides[side_index(side)].width * scale,
             f32::from(available),
             scale,
         ))
@@ -308,6 +453,47 @@ fn clamp_width(width: f32, available: f32, scale: f32) -> f32 {
 }
 
 impl Workspace {
+    pub(super) fn dock_shortcut(
+        &mut self,
+        action: &DockShortcut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.entry_page().is_some() {
+            return;
+        }
+        let (is_markdown, is_drawing) = self.menu_panels(cx);
+        let side = match *action {
+            DockShortcut::ToggleSide(side) => {
+                if self
+                    .docks
+                    .preferred_panel(side, is_markdown, is_drawing)
+                    .is_none()
+                {
+                    return;
+                }
+                let dock = &mut self.docks.sides[side_index(side)];
+                dock.open = !dock.open;
+                self.docks.dismiss();
+                side
+            }
+            DockShortcut::Show(panel) => {
+                if !panel.available(is_markdown, is_drawing)
+                    || self.docks.is_panel_visible(panel, is_markdown, is_drawing)
+                {
+                    return;
+                }
+                self.docks.show(panel, is_drawing);
+                self.docks.positions[panel.index()]
+            }
+        };
+        // Don't leave keyboard focus in a panel that is about to disappear.
+        if self.docks.focus[side_index(side)].contains_focused(window, cx) {
+            self.focus_workspace(window, cx);
+        }
+        cx.notify();
+    }
+
     #[cfg(feature = "benchmarks")]
     pub fn benchmark_document(
         &mut self,
@@ -340,7 +526,7 @@ impl Workspace {
                 .visible_panel(side, markdown_editor.is_some(), drawing_editor.is_some())?;
         let width = self
             .docks
-            .width(panel, window.viewport_size().width, ui::scale(cx));
+            .width(side, window.viewport_size().width, ui::scale(cx));
         let padding = ui::scaled(ui::panel_padding(cx), cx);
         let card_width = (width - padding).max(px(0.));
         let wrap_card = |card| {
@@ -371,6 +557,7 @@ impl Workspace {
                     PanelPosition::Left => "left-dock",
                     PanelPosition::Right => "right-dock",
                 })
+                .track_focus(&self.docks.focus[side_index(side)])
                 .debug_selector(move || {
                     match side {
                         PanelPosition::Left => "left-dock",
@@ -402,7 +589,7 @@ impl Workspace {
                 let panel = self.docks.visible_panel(side, is_markdown, is_drawing)?;
                 let width = self
                     .docks
-                    .width(panel, window.viewport_size().width, ui::scale(cx));
+                    .width(side, window.viewport_size().width, ui::scale(cx));
                 Some(self.dock_divider(panel, side, width, cx).into_any_element())
             })
             .collect()
@@ -506,8 +693,7 @@ impl Workspace {
                             }
                             moving
                                 .update(cx, |workspace, cx| {
-                                    if let Some((panel, side, start, width)) = workspace.docks.drag
-                                    {
+                                    if let Some((_, side, start, width)) = workspace.docks.drag {
                                         if event.dragging() {
                                             let delta = f32::from(event.position.x - start)
                                                 * if side == PanelPosition::Left {
@@ -516,11 +702,12 @@ impl Workspace {
                                                     -1.
                                                 };
                                             let scale = ui::scale(cx);
-                                            workspace.docks.widths[panel.index()] = clamp_width(
+                                            let width = clamp_width(
                                                 width + delta,
                                                 f32::from(window.viewport_size().width),
                                                 scale,
                                             ) / scale;
+                                            workspace.docks.sides[side_index(side)].width = width;
                                         } else {
                                             workspace.docks.drag = None;
                                         }
@@ -565,7 +752,7 @@ impl Workspace {
         let is_drawing = drawing.is_some();
         let buttons = |side, cx: &mut Context<Self>| {
             let mut buttons = Vec::new();
-            for panel in Panel::ALL {
+            for panel in Panel::button_order(side, &settings::get(cx).status_bar_panel_order) {
                 if self.docks.positions[panel.index()] != side
                     || !panel.available(is_markdown, is_drawing)
                 {
@@ -583,17 +770,7 @@ impl Workspace {
                             Panel::DrawingTools => ui::Icon::SlidersHorizontal,
                             Panel::Comments => ui::Icon::MessageCircle,
                         },
-                        match (panel, visible) {
-                            (Panel::Project, true) => i18n::t!("workspace.close_files"),
-                            (Panel::Project, false) => i18n::t!("workspace.show_files"),
-                            (Panel::Search, true) => i18n::t!("project_search.hide"),
-                            (Panel::Search, false) => i18n::t!("project_search.show"),
-                            (Panel::Outline, true) => i18n::t!("workspace.close_outline"),
-                            (Panel::Outline, false) => i18n::t!("workspace.show_outline"),
-                            (Panel::DrawingTools, true) => i18n::t!("drawing.close_tools"),
-                            (Panel::DrawingTools, false) => i18n::t!("drawing.show_tools"),
-                            (Panel::Comments, _) => i18n::t!("comments.title"),
-                        },
+                        self.docks.panel_tooltip(panel, visible),
                         visible,
                         &theme,
                     )
@@ -750,15 +927,7 @@ impl Workspace {
                                 Panel::DrawingTools => settings.drawing_tools_panel.dock = target,
                                 Panel::Comments => settings.comments_panel.dock = target,
                             });
-                            workspace.docks.sync(cx);
-                            let position = workspace.docks.positions[panel.index()];
-                            if is_drawing
-                                && panel != Panel::DrawingTools
-                                && side != position
-                                && workspace.docks.visible(panel)
-                            {
-                                workspace.docks.hide_tools_on(position);
-                            }
+                            workspace.docks.sync(is_markdown, is_drawing, cx);
                             if settings::error(cx).is_none() {
                                 workspace.docks.menu = None;
                             }
@@ -777,36 +946,274 @@ mod tests {
     use gpui::{MouseButton, TestAppContext, point, px, size};
 
     #[gpui::test]
-    fn restoring_invalid_widths_preserves_safe_defaults(cx: &mut TestAppContext) {
+    fn hovering_panel_buttons_shows_the_effective_click_shortcut(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+            settings::update(cx, |s| {
+                s.language = settings::Language::English;
+                s.key_bindings = serde_json::from_str(
+                    r#"{"workspace.toggle_left_dock":"f8","workspace.toggle_right_dock":"f9",
+                        "workspace.show_files":"ctrl-k e","workspace.show_comments":null,
+                        "drawing.show_tools":"f7"}"#,
+                )
+                .unwrap();
+            });
+        });
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        visual.simulate_resize(size(px(1200.), px(800.)));
+        visual.run_until_parked();
+        let hover = |visual: &mut gpui::VisualTestContext, panel: Panel, tip: &'static str| {
+            let center = visual.debug_bounds(panel.button()).unwrap().center();
+            visual.simulate_mouse_move(center, None, Default::default());
+            visual.run_until_parked();
+            visual
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            visual.run_until_parked();
+            assert!(visual.debug_bounds(tip).is_some(), "missing {tip}");
+        };
+        hover(visual, Panel::Project, "tooltip:Close file panel · F8");
+        hover(
+            visual,
+            Panel::Search,
+            if cfg!(target_os = "macos") {
+                "tooltip:Find in Files · Cmd-Shift-F"
+            } else {
+                "tooltip:Find in Files · Ctrl-Shift-F"
+            },
+        );
+        hover(
+            visual,
+            Panel::Outline,
+            if cfg!(target_os = "macos") {
+                "tooltip:Open outline panel · Cmd-Shift-O"
+            } else {
+                "tooltip:Open outline panel · Ctrl-Shift-O"
+            },
+        );
+        hover(visual, Panel::Comments, "tooltip:Open comments panel");
+        visual.simulate_keystrokes("f8 f9");
+        hover(visual, Panel::Project, "tooltip:Open file panel · Ctrl-K E");
+        hover(visual, Panel::Comments, "tooltip:Close comments panel · F9");
+        workspace.update_in(visual, |w, window, cx| w.add_drawing(None, window, cx));
+        hover(
+            visual,
+            Panel::DrawingTools,
+            "tooltip:Show element properties · F7",
+        );
+        visual.simulate_keystrokes("ctrl-shift-i");
+        assert!(visual.debug_bounds("drawing-tools-panel").is_none());
+        visual.simulate_keystrokes("f7");
+        assert!(visual.debug_bounds("drawing-tools-panel").is_some());
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn dock_shortcuts_toggle_sides_but_only_open_named_panels(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        visual.simulate_resize(size(px(1200.), px(800.)));
+        visual.run_until_parked();
+        visual.simulate_keystrokes("ctrl-shift-r");
+        assert!(visual.debug_bounds("comments-card").is_some());
+        visual.simulate_keystrokes("ctrl-shift-o ctrl-shift-o");
+        assert!(visual.debug_bounds("outline-card").is_some());
+        assert!(!visual.did_prompt_for_paths());
+        visual.simulate_keystrokes("ctrl-shift-b");
+        assert!(visual.debug_bounds("left-dock").is_none());
+        assert!(visual.debug_bounds("comments-card").is_some());
+        visual.simulate_keystrokes("ctrl-shift-r ctrl-shift-b");
+        assert!(visual.debug_bounds("right-dock").is_none());
+        assert!(visual.debug_bounds("outline-card").is_some());
+        visual.simulate_keystrokes("ctrl-shift-c ctrl-shift-c");
+        assert!(visual.debug_bounds("comments-card").is_some());
+        visual.simulate_keystrokes("ctrl-shift-e ctrl-shift-e");
+        assert!(visual.debug_bounds("project-panel").is_some());
+        workspace.update_in(visual, |w, window, cx| {
+            window.focus(w.folders.focus.as_ref().unwrap(), cx);
+        });
+        visual.simulate_keystrokes("ctrl-shift-b");
+        assert!(visual.debug_bounds("left-dock").is_none());
+        visual.simulate_keystrokes("ctrl-shift-b");
+        assert!(visual.debug_bounds("project-panel").is_some());
+
+        workspace.update_in(visual, |w, window, cx| w.add_drawing(None, window, cx));
+        visual.simulate_keystrokes("ctrl-shift-o ctrl-shift-c ctrl-shift-r");
+        assert!(visual.debug_bounds("drawing-tools-panel").is_some());
+        assert!(visual.debug_bounds("right-dock").is_none());
+        visual.simulate_keystrokes("ctrl-shift-e");
+        assert!(visual.debug_bounds("project-panel").is_some());
+        visual.simulate_keystrokes("ctrl-shift-i ctrl-shift-i");
+        assert!(visual.debug_bounds("drawing-tools-panel").is_some());
+        visual.simulate_keystrokes("ctrl-tab");
+        assert!(visual.debug_bounds("comments-card").is_some());
+        visual.simulate_keystrokes("ctrl-shift-b ctrl-shift-i");
+        assert!(visual.debug_bounds("left-dock").is_none());
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn dock_shortcuts_follow_placement_and_live_key_overrides(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"outline_panel":{"dock":"right"},"key_bindings":{
+                "workspace.show_outline":"ctrl-k o","workspace.toggle_right_dock":null
+            }}"#,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(path, cx);
+        });
+        let (_, visual) = cx.add_window_view(Workspace::with_empty_document);
+        visual.simulate_resize(size(px(1200.), px(800.)));
+        visual.run_until_parked();
+        visual.simulate_keystrokes("ctrl-shift-o");
+        assert!(visual.debug_bounds("right-dock").is_none());
+        visual.simulate_keystrokes("ctrl-k o");
+        assert!(visual.debug_bounds("outline-card").is_some());
+        assert!(visual.debug_bounds("project-panel").is_some());
+        visual.simulate_keystrokes("ctrl-shift-r");
+        assert!(visual.debug_bounds("outline-card").is_some());
+        visual.update(|_, cx| settings::update(cx, |s| s.key_bindings.clear()));
+        visual.simulate_keystrokes("ctrl-shift-r");
+        assert!(visual.debug_bounds("right-dock").is_none());
+        visual.simulate_keystrokes("ctrl-shift-o");
+        assert!(visual.debug_bounds("outline-card").is_some());
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn search_follows_document_tools_on_the_left_by_default(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        visual.simulate_resize(size(px(1200.), px(800.)));
+        visual.run_until_parked();
+        let project = visual.debug_bounds("toggle-project-panel").unwrap();
+        let outline = visual.debug_bounds("toggle-outline-panel").unwrap();
+        let search = visual.debug_bounds("toggle-project-search").unwrap();
+        assert!(project.right() < outline.left() && outline.right() < search.left());
+
+        workspace.update_in(visual, |w, window, cx| w.add_drawing(None, window, cx));
+        visual.run_until_parked();
+        let tools = visual.debug_bounds("toggle-drawing-tools").unwrap();
+        let search = visual.debug_bounds("toggle-project-search").unwrap();
+        assert!(tools.right() < search.left());
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn panel_buttons_follow_each_sides_order_when_moved(cx: &mut TestAppContext) {
+        let config = tempfile::tempdir().unwrap();
+        let path = config.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"status_bar_panel_order":{
+                "left":["comments","future","search","outline","search"],
+                "right":["comments","search"]
+            }}"#,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(path.clone(), cx);
+        });
+        let (_, visual) = cx.add_window_view(Workspace::with_empty_document);
+        visual.simulate_resize(size(px(1200.), px(800.)));
+        visual.run_until_parked();
+        let search = visual.debug_bounds("toggle-project-search").unwrap();
+        let outline = visual.debug_bounds("toggle-outline-panel").unwrap();
+        let project = visual.debug_bounds("toggle-project-panel").unwrap();
+        let comments = visual.debug_bounds("toggle-comments").unwrap();
+        assert!(search.right() < outline.left() && outline.right() < project.left());
+        assert!(project.right() < px(600.) && comments.left() > px(600.));
+
+        visual.simulate_mouse_down(search.center(), MouseButton::Right, Default::default());
+        visual.simulate_mouse_up(search.center(), MouseButton::Right, Default::default());
+        let target = visual.debug_bounds("move-panel-right").unwrap().center();
+        visual.simulate_click(target, Default::default());
+        visual.run_until_parked();
+        let comments = visual.debug_bounds("toggle-comments").unwrap();
+        let search = visual.debug_bounds("toggle-project-search").unwrap();
+        assert!(comments.right() < search.left());
+        let saved: settings::Settings =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.search_panel.dock, PanelPosition::Right);
+        assert_eq!(saved.status_bar_panel_order.right, ["comments", "search"]);
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn each_side_stays_closed_across_tab_types_and_restore(cx: &mut TestAppContext) {
+        let config = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(config.path().join("settings.json"), cx);
+            for side in [PanelPosition::Left, PanelPosition::Right] {
+                settings::update(cx, |settings| {
+                    settings.outline_panel.dock = side;
+                    settings.drawing_tools_panel.dock = side;
+                });
+                let mut docks = super::Docks::new(cx);
+                let other = if side == PanelPosition::Left {
+                    Panel::Comments
+                } else {
+                    Panel::Project
+                };
+                docks.show(other, false);
+                docks.show(Panel::Outline, false);
+                assert!(docks.drawing_tools_visible());
+                docks.toggle(Panel::DrawingTools, false, true);
+                assert_eq!(docks.visible_panel(side, false, true), None);
+                assert_eq!(docks.visible_panel(side, true, false), None);
+                assert!(docks.is_panel_visible(other, true, false));
+
+                let mut restored = super::Docks::new(cx);
+                restored.restore(docks.snapshot());
+                assert_eq!(restored.visible_panel(side, true, false), None);
+                assert!(!restored.drawing_tools_visible());
+                restored.toggle(Panel::DrawingTools, false, true);
+                assert!(restored.is_panel_visible(Panel::Outline, true, false));
+                restored.toggle(Panel::Outline, true, false);
+                assert!(!restored.drawing_tools_visible());
+                assert!(restored.is_panel_visible(other, true, false));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn restore_validates_side_widths_and_migrates_active_panels(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut docks = super::Docks::new(cx);
-            let defaults = docks.snapshot();
-            docks.restore(super::DockState {
-                widths: [f32::NAN, -10.],
-                active: [None, None],
-                search_width: -1.,
-                drawing_tools_width: f32::NAN,
-                ..defaults.clone()
-            });
-            assert_eq!(
-                docks.snapshot(),
-                super::DockState {
-                    active: [None, None],
-                    ..defaults
-                }
-            );
+            let mut sides = docks.sides;
+            sides[0].width = f32::NAN;
+            sides[1].width = -10.;
+            docks.restore(super::DockState::Current { sides });
+            assert_eq!(docks.sides.map(|dock| dock.width), [240., 300.]);
+
             let legacy_state = r#"{"widths":[320,275],"active":["Project","Outline"]}"#;
             docks.restore(serde_json::from_str(legacy_state).unwrap());
-            assert_eq!(docks.snapshot().widths, [320., 275.]);
-            assert_eq!(docks.snapshot().search_width, super::default_search_width());
-            assert_eq!(
-                docks.snapshot().drawing_tools_width,
-                super::default_drawing_tools_width()
-            );
-            assert!(docks.drawing_tools_open);
             // Both panels default to the same side: only one stays active.
-            assert!(!docks.visible(Panel::Project));
-            assert!(docks.visible(Panel::Outline));
+            assert_eq!(docks.sides[0].width, 275.);
+            assert!(docks.is_panel_visible(Panel::Outline, true, false));
+            assert!(!docks.sides[1].open);
+
+            let legacy_state = r#"{"widths":[320,275],"active":["Search","Comments"],
+                "search_width":360,"comments_width":410,"drawing_tools_open":false}"#;
+            docks.restore(serde_json::from_str(legacy_state).unwrap());
+            assert_eq!(docks.sides.map(|dock| dock.width), [360., 410.]);
+            assert!(docks.is_panel_visible(Panel::Search, false, true));
+            assert!(docks.is_panel_visible(Panel::Comments, true, false));
+
+            let closed = r#"{"widths":[320,275],"active":[null,null],"comments_width":410}"#;
+            docks.restore(serde_json::from_str(closed).unwrap());
+            assert_eq!(docks.sides.map(|dock| dock.width), [320., 410.]);
+            assert!(!docks.drawing_tools_visible());
+            assert!(!docks.sides[1].open);
         });
     }
 
@@ -912,7 +1319,11 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("panel-position-menu").is_none());
         workspace.read_with(visual, |workspace, cx| {
-            assert!(workspace.docks.visible(Panel::Project));
+            assert!(
+                workspace
+                    .docks
+                    .is_panel_visible(Panel::Project, true, false)
+            );
             assert_eq!(settings::get(cx).project_panel.dock, PanelPosition::Right);
         });
         assert!(

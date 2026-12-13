@@ -43,6 +43,8 @@ Controls follow the setting's type:
 | `file_scan_inclusions` | `[".env*"]` | JSON-only: show matching ignored entries even when `hide_gitignore` is enabled |
 | `outline_panel.dock` | `"left"` | Outline placement: `"left"` or `"right"` |
 | `drawing_tools_panel.dock` | `"left"` | Excalidraw element properties panel placement: `"left"` or `"right"` |
+| `comments_panel.dock` | `"right"` | Comments panel placement: `"left"` or `"right"` |
+| `status_bar_panel_order` | `{}` | JSON-only: [order panel icons on each side](#side-panels-and-status-bar) |
 | `source_mode` | `false` | The **是否默认所见即所得** switch is on when this is `false` (rich Markdown), off when `true` (source); applies to documents opened or created afterward |
 | `preview_edit` | See [Preview editing](#preview-editing) | Shared triggers and per-type display while editing images, Mermaid, display math and embedded drawings |
 | `image_copy_mode` | `"assets"` | **Editor → Copy inserted images to**. For both dropped and pasted images, choose `"current"` (document folder), `"assets"` (`./assets`), `"document_assets"` (`./${filename}.assets`) or `"custom"`. |
@@ -133,19 +135,33 @@ installed after defaults. A replacement takes the place of all built-in
 variants for that command, including Ctrl and Cmd variants.
 
 Only commands listed on the page are configurable here: settings commands,
-Open Folder, tab-group close commands, the drawing link command, Markdown
-find/replace and match navigation, selected Markdown formatting and view
+Open Folder, sidebar and panel shortcuts, tab-group close commands, the drawing
+link command, Markdown find/replace and match navigation, selected formatting and view
 commands, and Ctrl/Cmd zoom shortcuts for text documents and media viewers.
 The media viewer's single-key controls, text input, Vim modal commands, panel
 navigation, and commands not listed remain unchanged. The Vim Insert escape
 sequence still has its own setting under **Editor**.
 
 Overrides can also be set in `settings.json`. A missing entry uses the
-defaults; `null` unbinds a command. Use space-separated GPUI keystrokes:
+defaults; `null` unbinds a command. Use space-separated GPUI keystrokes.
+
+| Sidebar command | `key_bindings` key | Default (Ctrl or Cmd) |
+| --- | --- | --- |
+| Toggle left sidebar | `workspace.toggle_left_dock` | `ctrl-shift-b` |
+| Toggle right sidebar | `workspace.toggle_right_dock` | `ctrl-shift-r` |
+| Open file panel | `workspace.show_files` | `ctrl-shift-e` |
+| Open outline panel (Markdown) | `workspace.show_outline` | `ctrl-shift-o` |
+| Open comments panel (Markdown) | `workspace.show_comments` | `ctrl-shift-c` |
+| Show element properties (whiteboard) | `drawing.show_tools` | `ctrl-shift-i` |
+
+Toggling a side restores its previous selection when available. Opening a
+specific panel never closes it. For example, to change the left sidebar
+shortcut alongside other overrides:
 
 ```json
 {
   "key_bindings": {
+    "workspace.toggle_left_dock": "ctrl-k l",
     "editor.bold": "ctrl-k b",
     "editor.italic": null
   }
@@ -329,15 +345,41 @@ Preview uses `note-preview` and Dev (the default for source builds) uses `note-d
 
 Each side displays at most one panel. Clicking a panel's status-bar icon opens
 it, replacing the other panel on that side; clicking the active icon closes it.
-Panels on opposite sides can be open together. Drag the divider next to the
-document to resize either panel; closing or moving a panel retains its width
-for the current window.
+Panels on opposite sides can be open together. Each side has its own width
+and open/closed state, shared by all panels on that side. Drag the divider
+to resize the side. Switching panels keeps the divider in place, and moving
+a panel uses the destination side's width. Switching tabs never reopens a
+closed side. If the selected panel is unavailable on a tab, an open side
+temporarily shows another available panel, if any.
 
 Right-click a panel or its status-bar icon and choose **放在左边** or **放在右边**.
 This saves the corresponding `dock` setting and moves its icon to that side of
 the status bar. These settings can also be edited in `settings.json`; only
 `left` and `right` are accepted. Placement persists in settings; panel visibility
 and preferred widths are restored by [session recovery](session-recovery.md).
+
+`status_bar_panel_order` sets the icon order **from left to right** within each
+side. It does not change where panels dock. The default orders are:
+
+| Side | Icons, before filtering by dock and document type |
+| --- | --- |
+| `left` | `project`, `outline`, `drawing_tools`, `comments`, `search` |
+| `right` | `project`, `search`, `outline`, `drawing_tools`, `comments` |
+
+For example, to put search first on the left and comments first on the right:
+
+```json
+{
+  "status_bar_panel_order": {
+    "left": ["search"],
+    "right": ["comments"]
+  }
+}
+```
+
+Unlisted icons follow in their default order. Unknown names and repeated
+occurrences are ignored. Omit a side or use `[]` to keep its default order.
+Moving a panel uses the destination side's order.
 
 The single status bar spans the entire window beneath both docks and the
 document. It shows the panel buttons, current line/column, total line count,

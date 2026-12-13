@@ -523,7 +523,7 @@ impl Workspace {
                     match result {
                         Ok(Ok(Some(paths))) => {
                             workspace.folders.error = None;
-                            let resume_search = keep_search && workspace.project_search_visible();
+                            let resume_search = keep_search && workspace.project_search_visible(cx);
                             for path in paths {
                                 workspace.add_folder(path, cx);
                             }

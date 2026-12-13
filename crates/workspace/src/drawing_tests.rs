@@ -552,6 +552,7 @@ fn drawing_tools_use_the_shared_dock_menu_and_resize_handle(cx: &mut TestAppCont
     let group = visual.debug_bounds("document-group").unwrap();
     assert!(tools.right() < group.left());
     assert!(visual.debug_bounds("project-panel").is_none());
+    let left_width = visual.debug_bounds("left-dock").unwrap().size.width;
 
     let toggle = visual
         .debug_bounds("toggle-drawing-tools")
@@ -565,7 +566,11 @@ fn drawing_tools_use_the_shared_dock_menu_and_resize_handle(cx: &mut TestAppCont
     let right = visual.debug_bounds("drawing-tools-panel").unwrap();
     let group = visual.debug_bounds("document-group").unwrap();
     assert!(right.left() > group.right());
-    assert_eq!(right.size.width, tools.size.width);
+    let right_width = visual.debug_bounds("right-dock").unwrap().size.width;
+    assert_eq!(
+        visual.debug_bounds("left-dock").unwrap().size.width,
+        left_width
+    );
     assert!(visual.debug_bounds("project-panel").unwrap().right() < group.left());
     let settings_json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(settings_path).unwrap()).unwrap();
@@ -581,6 +586,17 @@ fn drawing_tools_use_the_shared_dock_menu_and_resize_handle(cx: &mut TestAppCont
     visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
     let resized = visual.debug_bounds("drawing-tools-panel").unwrap();
     assert_eq!(resized.size.width, right.size.width + px(40.));
+    visual.simulate_keystrokes("ctrl-shift-tab");
+    assert!(visual.debug_bounds("comments-card").is_some());
+    assert_eq!(
+        visual.debug_bounds("right-dock").unwrap().size.width,
+        right_width + px(40.)
+    );
+    assert_eq!(
+        visual.debug_bounds("left-dock").unwrap().size.width,
+        left_width
+    );
+    visual.simulate_keystrokes("ctrl-tab");
     let toggle = visual
         .debug_bounds("toggle-drawing-tools")
         .unwrap()
@@ -588,6 +604,11 @@ fn drawing_tools_use_the_shared_dock_menu_and_resize_handle(cx: &mut TestAppCont
     assert!(toggle.x > group.right());
     visual.simulate_click(toggle, Default::default());
     assert!(visual.debug_bounds("drawing-tools-divider").is_none());
+    visual.simulate_keystrokes("ctrl-shift-tab");
+    assert!(visual.debug_bounds("right-dock").is_none());
+    assert!(visual.debug_bounds("left-dock").is_some());
+    visual.simulate_keystrokes("ctrl-tab");
+    assert!(visual.debug_bounds("right-dock").is_none());
     visual.simulate_click(toggle, Default::default());
     assert_eq!(visual.debug_bounds("drawing-tools-panel").unwrap(), resized);
 
@@ -596,7 +617,7 @@ fn drawing_tools_use_the_shared_dock_menu_and_resize_handle(cx: &mut TestAppCont
     let move_left = visual.debug_bounds("move-panel-left").unwrap().center();
     visual.simulate_click(move_left, Default::default());
     let left = visual.debug_bounds("drawing-tools-panel").unwrap();
-    assert_eq!(left.size.width, resized.size.width);
+    assert_eq!(left.size.width, tools.size.width);
     assert!(left.right() < visual.debug_bounds("document-group").unwrap().left());
     assert!(visual.debug_bounds("project-panel").is_none());
 

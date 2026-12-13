@@ -469,7 +469,7 @@ impl Workspace {
             .map(|tab| &tab.editor)
     }
 
-    fn menu_panels(&self, cx: &App) -> (bool, bool) {
+    pub(super) fn menu_panels(&self, cx: &App) -> (bool, bool) {
         match self.active_menu_document() {
             Some(DocumentView::Text(editor)) => (editor.read(cx).is_markdown(), false),
             Some(DocumentView::Drawing(_)) => (false, true),

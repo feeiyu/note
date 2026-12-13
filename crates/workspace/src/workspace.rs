@@ -84,6 +84,7 @@ impl Workspace {
         editor::init_shortcuts(cx);
         drawing_ui::init_shortcuts(cx);
         settings_ui::init(cx);
+        super::docks::init(cx);
         super::project_panel::init(cx);
         super::tab_menu::init(cx);
         super::command_palette::init(cx);
@@ -932,7 +933,7 @@ impl Workspace {
                     drawing_ui::DrawingEvent::Open => workspace.open_file_dialog(window, cx),
                     drawing_ui::DrawingEvent::ShowProperties => {
                         if workspace.active == id {
-                            workspace.docks.show_drawing_tools();
+                            workspace.docks.show(docks::Panel::DrawingTools, true);
                             cx.notify();
                         }
                     }
@@ -1370,7 +1371,7 @@ impl Render for Workspace {
         let is_markdown = markdown.is_some();
         let drawing = document.as_ref().and_then(DocumentView::drawing);
         let is_drawing = drawing.is_some();
-        self.docks.sync(cx);
+        self.docks.sync(is_markdown, is_drawing, cx);
         self.sync_project_search(window, cx);
         let palette_open = self.command_palette.is_some();
         let content = div()
@@ -1396,6 +1397,7 @@ impl Render for Workspace {
                 content
                     .on_key_down(cx.listener(Self::workspace_key_down))
                     .on_action(cx.listener(Self::open_settings))
+                    .on_action(cx.listener(Self::dock_shortcut))
                     .on_action(cx.listener(Self::show_project_search))
             })
             .on_action(cx.listener(Self::open_folder))
@@ -1674,7 +1676,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn panel_widths_and_active_panel_survive_session_restart(cx: &mut TestAppContext) {
+    fn shared_dock_width_and_active_panel_survive_session_restart(cx: &mut TestAppContext) {
         use gpui::{MouseButton, point, px, size};
         cx.update(theme::init);
         let directory = tempfile::tempdir().unwrap();
@@ -1692,7 +1694,7 @@ mod tests {
         visual.simulate_input("# Document");
         visual.simulate_resize(size(px(1400.), px(900.)));
         visual.run_until_parked();
-        let mut widths = Vec::new();
+        let mut width = visual.debug_bounds("left-dock").unwrap().size.width;
         for (panel, divider, toggle, delta) in [
             (
                 "project-panel",
@@ -1713,6 +1715,7 @@ mod tests {
                 visual.simulate_click(button, Default::default());
                 visual.run_until_parked();
             }
+            assert_eq!(visual.debug_bounds("left-dock").unwrap().size.width, width);
             let start = visual.debug_bounds(divider).unwrap().center();
             visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
             visual.simulate_mouse_move(
@@ -1726,7 +1729,8 @@ mod tests {
                 Default::default(),
             );
             visual.run_until_parked();
-            widths.push(visual.debug_bounds(panel).unwrap().size.width);
+            width += px(delta);
+            assert_eq!(visual.debug_bounds("left-dock").unwrap().size.width, width);
         }
         let saved = workspace.read_with(visual, |workspace, _| workspace.docks.snapshot());
         workspace.update_in(visual, |workspace, window, cx| {
@@ -1753,22 +1757,13 @@ mod tests {
             assert!(workspace.session_error.is_none());
             assert_eq!(workspace.docks.snapshot(), saved);
         });
-        assert_eq!(
-            visual
-                .debug_bounds("project-search-panel")
-                .unwrap()
-                .size
-                .width,
-            widths[2]
-        );
-        for (panel, toggle, width) in [
-            ("project-panel", "toggle-project-panel", widths[0]),
-            ("outline-card", "toggle-outline-panel", widths[1]),
-        ] {
+        assert!(visual.debug_bounds("project-search-panel").is_some());
+        assert_eq!(visual.debug_bounds("left-dock").unwrap().size.width, width);
+        for toggle in ["toggle-project-panel", "toggle-outline-panel"] {
             let button = visual.debug_bounds(toggle).unwrap().center();
             visual.simulate_click(button, Default::default());
             visual.run_until_parked();
-            assert_eq!(visual.debug_bounds(panel).unwrap().size.width, width);
+            assert_eq!(visual.debug_bounds("left-dock").unwrap().size.width, width);
         }
         visual.update(|window, _| window.remove_window());
     }

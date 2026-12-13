@@ -26,15 +26,20 @@ actions!(project_search, [ShowProjectSearch]);
 struct Initialized;
 impl Global for Initialized {}
 
+pub(super) const SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-f"
+} else {
+    "ctrl-shift-f"
+};
+
 pub(super) fn init(cx: &mut App) {
     if !cx.has_global::<Initialized>() {
         cx.set_global(Initialized);
-        let key = if cfg!(target_os = "macos") {
-            "cmd-shift-f"
-        } else {
-            "ctrl-shift-f"
-        };
-        cx.bind_keys([KeyBinding::new(key, ShowProjectSearch, Some("Workspace"))]);
+        cx.bind_keys([KeyBinding::new(
+            SHORTCUT,
+            ShowProjectSearch,
+            Some("Workspace"),
+        )]);
     }
 }
 
@@ -218,15 +223,16 @@ fn search_input(key: &'static str, cx: &mut Context<TextInput>) -> TextInput {
 }
 
 impl Workspace {
-    pub(super) fn project_search_visible(&self) -> bool {
+    pub(super) fn project_search_visible(&self, cx: &App) -> bool {
+        let (is_markdown, is_drawing) = self.menu_panels(cx);
         self.entry_page().is_none()
             && self
                 .docks
-                .is_panel_visible(Panel::Search, false, self.active_drawing().is_some())
+                .is_panel_visible(Panel::Search, is_markdown, is_drawing)
     }
 
     pub(super) fn sync_project_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project_search_visible() {
+        if self.project_search_visible(cx) {
             // Rendering handles visibility only. Changes to inputs and scope
             // request their own refresh, without rebuilding a query on redraw.
             if self.project_search.request.is_none() {
@@ -296,7 +302,7 @@ impl Workspace {
     }
 
     pub(super) fn refresh_project_search(&mut self, immediate: bool, cx: &mut Context<Self>) {
-        if !self.project_search_visible() || self.project_search.replacing {
+        if !self.project_search_visible(cx) || self.project_search.replacing {
             return;
         }
         let query = self.project_search_query(cx);
@@ -451,7 +457,7 @@ impl Workspace {
             let _ = workspace.update_in(cx, |workspace, _, cx| {
                 workspace.project_search.replacing = false;
                 if confirmed
-                    && workspace.project_search_visible()
+                    && workspace.project_search_visible(cx)
                     && workspace
                         .project_search
                         .replacement_for(true, workspace.folders.busy)

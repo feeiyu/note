@@ -31,6 +31,16 @@ pub enum PanelPosition {
     Right,
 }
 
+/// Left-to-right preferences for each side, independent of panel placement.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusBarPanelOrder {
+    pub left: Vec<String>,
+    pub right: Vec<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelSettings {
@@ -241,6 +251,7 @@ pub struct Settings {
     pub comments_panel: PanelSettings,
     pub drawing_tools_panel: PanelSettings,
     pub search_panel: PanelSettings,
+    pub status_bar_panel_order: StatusBarPanelOrder,
     #[serde(flatten)]
     pub typography: Typography,
     #[serde(flatten)]
@@ -302,6 +313,7 @@ impl Default for Settings {
             },
             drawing_tools_panel: PanelSettings::default(),
             search_panel: PanelSettings::default(),
+            status_bar_panel_order: StatusBarPanelOrder::default(),
             typography: Typography::default(),
             interface: Interface::default(),
             extra: Default::default(),

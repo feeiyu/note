@@ -49,14 +49,22 @@ pub fn icon_button(
     disabled: bool,
     theme: &theme::Theme,
 ) -> Stateful<Div> {
-    styled_icon_button(id.into(), kind, tooltip, selected, disabled, false, theme)
+    styled_icon_button(
+        id.into(),
+        kind,
+        move |_| tooltip.into(),
+        selected,
+        disabled,
+        false,
+        theme,
+    )
 }
 
 /// Transparent panel switcher; selection is conveyed by the icon color.
 pub fn panel_button(
     id: &'static str,
     kind: Icon,
-    tooltip: &'static str,
+    tooltip: impl Fn(&App) -> SharedString + 'static,
     selected: bool,
     theme: &theme::Theme,
 ) -> Stateful<Div> {
@@ -73,10 +81,11 @@ pub fn compact_icon_button(
 ) -> Stateful<Div> {
     let hover = rgb(theme.hover);
     let color = rgb(if disabled { theme.muted } else { theme.text }).into();
+    let tooltip = tooltip.into();
     button(
         id.into(),
         kind.element(color),
-        tooltip.into(),
+        move |_| tooltip.clone(),
         22.,
         disabled,
     )
@@ -105,7 +114,7 @@ pub fn subtle_icon_button(
     button(
         id.into(),
         kind.element(color).size(crate::u(12.)),
-        tooltip.into(),
+        move |_| tooltip.into(),
         18.,
         disabled,
     )
@@ -117,7 +126,7 @@ pub fn subtle_icon_button(
 fn styled_icon_button(
     id: SharedString,
     kind: Icon,
-    tooltip: &'static str,
+    tooltip: impl Fn(&App) -> SharedString + 'static,
     selected: bool,
     disabled: bool,
     transparent: bool,
@@ -126,14 +135,7 @@ fn styled_icon_button(
     let theme = *theme;
     let color = Hsla::from(rgb(if selected { theme.accent } else { theme.text }))
         .opacity(if disabled { 0.35 } else { 1. });
-    button(
-        id,
-        kind.element(color),
-        tooltip.into(),
-        ICON_BUTTON_SIZE,
-        disabled,
-    )
-    .when(!transparent, |el| {
+    button(id, kind.element(color), tooltip, ICON_BUTTON_SIZE, disabled).when(!transparent, |el| {
         el.when_some(theme.toggle_background(selected, false), |el, color| {
             el.bg(color)
         })
@@ -146,7 +148,7 @@ fn styled_icon_button(
 fn button(
     id: SharedString,
     glyph: impl IntoElement,
-    tooltip: SharedString,
+    tooltip: impl Fn(&App) -> SharedString + 'static,
     size: f32,
     disabled: bool,
 ) -> Stateful<Div> {
@@ -164,6 +166,6 @@ fn button(
         } else {
             CursorStyle::PointingHand
         })
-        .tooltip(move |_, cx| text_tooltip(tooltip.clone(), cx))
+        .tooltip(move |_, cx| text_tooltip(tooltip(cx), cx))
         .child(glyph)
 }
