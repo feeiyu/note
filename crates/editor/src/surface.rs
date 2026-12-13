@@ -5,6 +5,21 @@ use language::{AlertKind, Alignment, Projection, ROW_CHARS, RichLine, TableInfo}
 
 const DIAGRAM_FOOTER_GAP: f32 = 8.;
 
+fn alert_style(kind: AlertKind, theme: &theme::Theme) -> (ui::Icon, u32) {
+    match kind {
+        AlertKind::Note => (ui::Icon::Info, theme.accent),
+        AlertKind::Tip => (ui::Icon::Lightbulb, theme.tip),
+        AlertKind::Important => (ui::Icon::MessageSquareWarning, theme.important),
+        AlertKind::Warning => (ui::Icon::Warning, theme.warning),
+        AlertKind::Caution => (ui::Icon::OctagonAlert, theme.caution),
+    }
+}
+
+fn alert_icon_width(font_size: u8) -> Pixels {
+    // One em for the icon and half an em before the title.
+    px(f32::from(font_size) * 1.5)
+}
+
 fn formula_selection_outline(bounds: Bounds<Pixels>, theme: &theme::Theme) -> PaintQuad {
     outline(bounds, rgb(theme.accent), BorderStyle::Solid)
 }
@@ -219,6 +234,18 @@ impl PaintedRow {
             self.layout.first_baseline() - marker.first_baseline()
         };
         self.marker_origin() + point(px(0.), offset)
+    }
+
+    pub(super) fn alert_icon_bounds(&self, font_size: u8) -> Bounds<Pixels> {
+        let side = px(f32::from(font_size));
+        Bounds::new(
+            self.origin
+                + point(
+                    -alert_icon_width(font_size),
+                    (px(self.layout.line_height()) - side) / 2.,
+                ),
+            size(side, side),
+        )
     }
 
     /// Only quote levels that continue across a paragraph gap paint into it.
@@ -1227,7 +1254,15 @@ impl Editor {
                         && source_end == snapshot.rope.char_to_byte(self.line_end(row)))))
             .then(|| projection.source_to_display(caret_byte - source_byte));
             let pending = caret.and_then(|_| self.vim_pending_input(window));
-            let row_theme = if projection.rich.code {
+            let title_theme;
+            let row_theme = if let Some(kind) = projection.alert.filter(|_| projection.alert_title)
+            {
+                title_theme = theme::Theme {
+                    editor_text: alert_style(kind, theme).1,
+                    ..*theme
+                };
+                &title_theme
+            } else if projection.rich.code {
                 &code_theme
             } else {
                 theme
@@ -1252,17 +1287,20 @@ impl Editor {
             } else {
                 None
             };
-            let section_number_width = section_number
+            let mut prefix_width = section_number
                 .as_deref()
                 .map_or(px(0.), TextLayout::unwrapped_width);
+            if projection.alert_title {
+                prefix_width += alert_icon_width(row_typography.buffer_font_size);
+            }
             let mut layout = TextLayout::with_pending_input(
                 &projection.rich,
                 projection.heading,
                 self.source_mode,
-                false,
+                projection.alert_title,
                 (width
                     - indent
-                    - section_number_width
+                    - prefix_width
                     - code_padding * 2.
                     - px(if !self.source_mode && self.section_folded(row) {
                         crate::folding::PLACEHOLDER_SPACE
@@ -1421,7 +1459,7 @@ impl Editor {
                 marker: marker.filter(|_| hanging.is_none()),
                 section_number,
                 origin: point(
-                    bounds.left() + left + indent + section_number_width + code_padding,
+                    bounds.left() + left + indent + prefix_width + code_padding,
                     y + top_padding,
                 ),
                 bounds: Bounds::new(
@@ -2023,19 +2061,28 @@ impl Editor {
                             )),
                         );
                     }
-                    let quote_color = rgb(match projection.alert {
-                        Some(AlertKind::Warning) => theme.warning,
-                        Some(AlertKind::Caution) => theme.caution,
-                        Some(AlertKind::Tip) => theme.tip,
-                        Some(AlertKind::Important) => theme.important,
-                        _ => theme.quote_border,
-                    });
                     if !self.source_mode {
+                        let alert = projection.alert.map(|kind| alert_style(kind, theme));
+                        let quote_color = rgb(alert.map_or(theme.quote_border, |(_, color)| color));
                         for depth in 0..projection.quote_depth {
                             window.paint_quad(fill(
                                 item.quote_border_bounds(depth, &theme.markdown),
                                 quote_color,
                             ));
+                        }
+                        if projection.alert_title
+                            && let Some((icon, _)) = alert
+                        {
+                            window
+                                .paint_svg(
+                                    item.alert_icon_bounds(self.typography.buffer_font_size),
+                                    icon.path().into(),
+                                    None,
+                                    TransformationMatrix::default(),
+                                    quote_color.into(),
+                                    cx,
+                                )
+                                .ok();
                         }
                         if projection.rule {
                             let body = item.rule_body_bounds();

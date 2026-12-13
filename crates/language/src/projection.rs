@@ -168,6 +168,8 @@ pub struct Projection {
     pub outer_quote_indent: usize,
     pub indent: usize,
     pub alert: Option<AlertKind>,
+    /// Only the rendered title gets an icon, not the body or editable marker.
+    pub alert_title: bool,
     pub rule: bool,
     pub fence: bool,
     /// Paint-only hint: never participates in text or caret mapping.
@@ -387,9 +389,11 @@ impl Projection {
             result.quote_depth = prefix.quote_markers.len();
         }
         result.quote = result.quote_depth > 0;
-        result.alert = context
+        result.alert = prefix
             .alert
-            .or(prefix.alert.as_ref().map(|(_, kind)| *kind))
+            .as_ref()
+            .map(|(_, kind)| *kind)
+            .or(context.alert)
             .filter(|_| result.quote);
         result.rich.block = context.clone();
         result
@@ -574,6 +578,9 @@ impl Projection {
             start = end + source[end..].len() - source[end..].trim_start_matches([' ', '\t']).len();
             result.append(&source[end..start], end..start, source, Style::Text);
         }
+        // Keep the ATX marker as parser context: parsing only the heading body
+        // would reinterpret text such as "1. title" as a new block-level list.
+        let mut parse_start = prefix.heading.as_ref().map_or(start, |range| range.start);
         if let Some((range, kind)) = &prefix.alert {
             if active {
                 result.append(
@@ -584,12 +591,18 @@ impl Projection {
                 );
                 return result;
             }
-            result.append(kind.label(), range.clone(), source, Style::Heading);
-            start = range.end;
+            result.alert_title = true;
+            let title = source[range.end..].trim_start_matches([' ', '\t']);
+            if title.is_empty() {
+                result.append(kind.label(), range.clone(), source, Style::Text);
+                return result;
+            }
+            start = source.len() - title.len();
+            result.prefix_end = start;
+            // The closing bracket keeps titles such as "# topic" or "---"
+            // inline. Only text from `start` onward is displayed.
+            parse_start = range.end - 1;
         }
-        // Keep the ATX marker as parser context: parsing only the heading body
-        // would reinterpret text such as "1. title" as a new block-level list.
-        let parse_start = prefix.heading.as_ref().map_or(start, |range| range.start);
         let parse_source = context.definitions.inline_source(&source[parse_start..]);
         if !result.append_inline(
             source,
@@ -826,14 +839,15 @@ impl Projection {
         let openings = paired_html_openings(&events);
         let mut marks = Vec::new();
         let mut literal_block_end = 0;
+        let body = body_start.unwrap_or(0) as isize;
         for (event, range) in highlight::events(parsed, events) {
             let from = range.start as isize + offset;
             let to = range.end as isize + offset;
-            if to <= 0 || from >= source.len() as isize {
+            if to <= body || from >= source.len() as isize {
                 continue;
             }
             let original_start = range.start;
-            let range = from.max(0) as usize..(to as usize).min(source.len());
+            let range = from.max(body) as usize..(to as usize).min(source.len());
             if matches!(event, Inline::MarkStart) {
                 self.formats.push(range.clone());
             }
@@ -895,7 +909,7 @@ impl Projection {
                     styles.pop();
                 }
                 Event::Text(text) => {
-                    let text = &text[from.min(0).unsigned_abs()..];
+                    let text = &text[(body - from).max(0) as usize..];
                     if range.start >= literal_block_end && *text == source[range.clone()] {
                         on_text(&range);
                     }
@@ -1808,9 +1822,41 @@ mod tests {
         let active = Projection::for_editor("```rust", false, &BlockContext::default(), true);
         assert_eq!(active.rich.text, "rust");
         assert_eq!(active.display_to_source(4), 7);
-        let alert = Projection::markdown("> [!warning]", false);
-        assert_eq!(alert.rich.text, "Warning");
-        assert_eq!(alert.alert, Some(AlertKind::Warning));
+    }
+
+    #[test]
+    fn alert_titles_use_the_label_only_when_the_custom_title_is_empty() {
+        for kind in [
+            AlertKind::Note,
+            AlertKind::Tip,
+            AlertKind::Important,
+            AlertKind::Warning,
+            AlertKind::Caution,
+        ] {
+            let marker = format!("> [!{}]", kind.label());
+            for suffix in ["", "  \t"] {
+                let alert = Projection::markdown(&format!("{marker}{suffix}"), false);
+                assert_eq!(alert.alert, Some(kind));
+                assert!(alert.alert_title);
+                assert_eq!(alert.rich.text, kind.label());
+                assert_eq!(alert.source_range_for_display(0..1), Some(2..marker.len()));
+            }
+            let source = format!("{marker}  详情 **info**");
+            let alert = Projection::markdown(&source, false);
+            assert!(alert.alert_title);
+            assert_eq!(alert.rich.text, "详情 info");
+            assert_eq!(alert.display_to_source(0), marker.len() + 2);
+            let info = source.find("info").unwrap();
+            assert_eq!(alert.source_to_display(info), "详情 ".len());
+            let active = Projection::for_editor(&source, false, &BlockContext::default(), true);
+            assert!(!active.alert_title);
+            assert_eq!(active.rich.text, &source[2..]);
+        }
+        for title in ["---", "# topic", "1. title"] {
+            let alert = Projection::markdown(&format!("> [!warning] {title}"), false);
+            assert_eq!(alert.rich.text, title);
+            assert!(!alert.rule);
+        }
     }
 
     #[test]

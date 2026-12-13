@@ -113,6 +113,7 @@ pub(super) struct BlockFlowIndex {
 
 struct QuoteFlow {
     lines: Range<usize>,
+    follows_list_content: bool,
     rows: FlowRows,
 }
 
@@ -131,11 +132,17 @@ struct BlockSpan {
 }
 
 impl BlockFlowIndex {
-    pub(super) fn open_quote(&mut self, depth: usize, lines: Range<usize>) {
+    pub(super) fn open_quote(
+        &mut self,
+        depth: usize,
+        lines: Range<usize>,
+        follows_list_content: bool,
+    ) {
         self.quotes
             .resize_with(self.quotes.len().max(depth), Vec::new);
         self.quotes[depth - 1].push(QuoteFlow {
             lines,
+            follows_list_content,
             rows: FlowRows::default(),
         });
     }
@@ -168,20 +175,27 @@ impl BlockFlowIndex {
 
     pub(super) fn at(&self, snapshot: &Snapshot, row: usize, quote_depth: usize) -> BlockFlow {
         let mut flow = self.root.at(snapshot, row, 0, snapshot.rope.len_lines());
-        for (i, quotes) in self.quotes.iter().take(quote_depth).enumerate() {
+        for (parent_depth, quotes) in self.quotes.iter().take(quote_depth).enumerate() {
             let Some(quote) = quotes
                 .get(quotes.partition_point(|quote| quote.lines.end <= row))
                 .filter(|quote| quote.lines.contains(&row))
             else {
                 break;
             };
-            let depth = i + 1;
+            let depth = parent_depth + 1;
             let end = quote.lines.end.min(snapshot.rope.len_lines());
             let mut inside = quote.rows.at(snapshot, row, depth, end);
             inside.quote_start = Some(quote.lines.start);
             if row == quote.lines.start {
-                // The parent owns the margin before the opening row; the
-                // children determine whether Enter there edits prose.
+                // The parent owns the opening margin. A list is indexed as
+                // one block, so its internal quote edge isn't in rows.blocks.
+                if quote.follows_list_content {
+                    flow.before = RowBoundary::BlockGap {
+                        left: BlockKind::List,
+                        right: BlockKind::Quote,
+                        quote_depth: parent_depth,
+                    };
+                }
                 flow.paragraph = inside.paragraph;
                 flow.quote_start = inside.quote_start;
             } else {
@@ -593,6 +607,28 @@ mod tests {
             };
             assert_eq!(context.flow.before, before, "row {row}");
         }
+    }
+
+    #[test]
+    fn a_quote_after_list_content_keeps_only_the_outer_quote_open() {
+        let snapshot = Snapshot {
+            rope: text::Rope::from_str(
+                "> - item\n>   continued\n>   > quote\n>   > body\n> - next",
+            ),
+            revision: 0,
+        };
+        let rows = crate::local_block_contexts(&snapshot, 0..5, 16);
+        assert_eq!(rows[1].flow.before, RowBoundary::None);
+        assert_eq!(
+            rows[2].flow.before,
+            RowBoundary::BlockGap {
+                left: BlockKind::List,
+                right: BlockKind::Quote,
+                quote_depth: 1,
+            }
+        );
+        assert_eq!(rows[3].flow.before, RowBoundary::None);
+        assert_eq!(rows[4].flow.before, RowBoundary::ListGap { quote_depth: 1 });
     }
 
     #[test]

@@ -329,15 +329,15 @@ impl BlockIndex {
             // Heading sections group blocks without introducing a Markdown
             // container; their children still belong to the enclosing quote.
             let parent = std::iter::successors(node.parent(), |node| node.parent())
-                .find(|node| node.kind() != "section")
-                .map(|node| node.kind());
+                .find(|node| node.kind() != "section");
+            let parent_kind = parent.map(|node| node.kind());
             if let Some(depth) = quote_depth
                 && node.is_named()
                 && !matches!(
                     kind,
                     "document" | "section" | "block_quote_marker" | "block_continuation"
                 )
-                && matches!(parent, Some("document" | "block_quote"))
+                && matches!(parent_kind, Some("document" | "block_quote"))
             {
                 let lines = block_lines(source, node, depth);
                 if kind == "paragraph" {
@@ -359,7 +359,7 @@ impl BlockIndex {
                     index.index_outer_block(flow_source, tree, node, lines, depth, cancelled)?;
                 }
             } else if kind == "paragraph"
-                && parent == Some("list_item")
+                && parent_kind == Some("list_item")
                 && let Some(depth) = quote_depth
             {
                 index.index_list_prose(source, node, depth, cancelled)?;
@@ -374,9 +374,11 @@ impl BlockIndex {
                         (depth == parent + 1).then_some(depth)
                     });
                     if let Some(depth) = depth {
-                        index
-                            .flow
-                            .open_quote(depth, block_lines(source, node, depth - 1));
+                        let lines = block_lines(source, node, depth - 1);
+                        let follows_list_content = parent_kind == Some("list_item")
+                            && parent.is_some_and(|item| item.start_position().row < lines.start)
+                            && !is_container_blank(source, lines.start - 1, depth - 1);
+                        index.flow.open_quote(depth, lines, follows_list_content);
                     }
                     quotes.push((node.id(), depth));
                 }

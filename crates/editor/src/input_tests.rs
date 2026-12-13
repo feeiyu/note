@@ -689,6 +689,29 @@ fn a_quote_paragraph_break_joins_without_putting_markers_in_the_text(cx: &mut Te
 }
 
 #[gpui::test]
+fn custom_callout_title_enters_the_body_without_a_blank_line(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let (editor, visual) = cx.add_window_view(|window, cx| {
+        let editor = Editor::empty(cx);
+        window.focus(&editor.focus, cx);
+        editor
+    });
+    visual.simulate_input("> [!Note] info");
+    visual.simulate_keystrokes("enter");
+    visual.simulate_input("body");
+    assert_eq!(text(&editor, visual), "> [!Note] info\n> body");
+    editor.read_with(visual, |e, _| {
+        let title = &e.painted[0];
+        let body = &e.painted[1];
+        assert_eq!(title.projection.rich.text, "info");
+        assert!(title.projection.alert_title);
+        assert!(!body.projection.alert_title);
+        let icon = title.alert_icon_bounds(e.typography.buffer_font_size);
+        assert_eq!(icon.left(), body.origin.x);
+    });
+}
+
+#[gpui::test]
 fn empty_nested_list_exits_to_quote_without_losing_callout(cx: &mut TestAppContext) {
     cx.update(theme::init);
     let (editor, visual) = cx.add_window_view(|window, cx| {

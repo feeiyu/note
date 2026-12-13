@@ -1688,13 +1688,35 @@ fn list_indent_moves_the_whole_quote_but_not_its_inner_padding(cx: &mut TestAppC
             assert_eq!(quote.bounds.right(), row(0).bounds.right());
             assert_eq!(quote.quote_border_bounds(0, style).left(), left);
         }
-        for (n, depth) in [(3, 1), (4, 1), (5, 2)] {
+        let icon = row(3).alert_icon_bounds(e.typography.buffer_font_size);
+        assert_eq!(icon.left(), row(4).origin.x);
+        assert!(row(3).origin.x > icon.right());
+        for (n, depth) in [(4, 1), (5, 2)] {
             assert_eq!(
                 row(n).origin.x - row(n).quote_border_bounds(depth - 1, style).right(),
                 px(f32::from(style.quote_padding))
             );
         }
         assert_eq!(row(6).origin.x, row(7).origin.x);
+    });
+}
+
+#[gpui::test]
+fn warning_in_a_list_starts_after_the_quote_margin(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let source = "- item\n  > [!warning]\n  > hello\n  > \n  > note";
+    let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
+    visual.simulate_resize(size(px(900.), px(700.)));
+    editor.read_with(visual, |e, _| {
+        let row = |n| e.painted.iter().find(|row| row.row == n).unwrap();
+        let warning = row(1);
+        assert_eq!(
+            warning.bounds.top() - row(0).bounds.bottom(),
+            px(f32::from(e.typography.document.quote_margin))
+        );
+        assert_eq!(warning.quote_paint_bounds(0), warning.bounds);
+        assert_eq!(row(2).bounds.top(), warning.bounds.bottom());
+        assert_eq!(row(4).quote_paint_bounds(0).top(), row(2).bounds.bottom());
     });
 }
 

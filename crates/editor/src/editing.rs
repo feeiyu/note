@@ -1919,11 +1919,8 @@ impl Editor {
                 let previous = self.edit_block_context(snapshot, row - 1);
                 previous.flow.paragraph && previous.quote_depth == 0
             };
-        let alert_header = block_prefix
-            .alert
-            .is_some_and(|(marker, _)| source[marker.end..].trim().is_empty());
         if context.in_fence
-            || !((context.flow.paragraph && !alert_header)
+            || !((context.flow.paragraph && block_prefix.alert.is_none())
                 || after_prose_newline
                 || (top_level_heading && cursor == source.len()))
         {
