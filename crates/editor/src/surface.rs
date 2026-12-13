@@ -2862,6 +2862,9 @@ impl Render for Editor {
                                                 },
                                             ))
                                             .child(Self::document_canvas(cx))
+                                            .when(self.is_markdown() && cx.has_active_drag(), |surface| {
+                                                surface.child(Self::image_drop_guide(cx))
+                                            })
                                             .when(
                                                 self.loading || self.waiting_for_first_analysis,
                                                 |surface| {

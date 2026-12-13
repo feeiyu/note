@@ -86,13 +86,16 @@ struct BlockPaste {
 
 impl BlockPaste {
     fn capture(editor: &Editor) -> Result<Self, &'static str> {
+        Self::for_range(editor, editor.selection())
+    }
+
+    fn for_range(editor: &Editor, mut range: Range<usize>) -> Result<Self, &'static str> {
         if editor.loading || editor.mermaid_inspector.is_some() || editor.marked.is_some() {
             return Err(i18n::t!("paste.busy"));
         }
-        if editor.selection().is_empty() && editor.in_media_preview(editor.cursor) {
+        if range.is_empty() && editor.in_media_preview(range.start) {
             return Err(i18n::t!("paste.position"));
         }
-        let mut range = editor.selection();
         if range.is_empty() {
             let position = editor.rendered_caret(range.start);
             range = position..position;
@@ -210,6 +213,68 @@ impl PasteRequest {
 }
 
 impl Editor {
+    // Resolve against the rows just painted, without moving the user's caret or
+    // changing the selection. The drop itself goes through the same cursor mapping.
+    fn image_drop_caret(&self, pointer: Point<Pixels>) -> Option<Bounds<Pixels>> {
+        if self.path.is_none()
+            || self.waiting_for_first_analysis
+            || self.code_language.is_some()
+            || self.image_paste.is_some()
+        {
+            return None;
+        }
+        let position = self.cursor_destination(self.cursor, self.hit_test(pointer)?, false);
+        let placement = BlockPaste::for_range(self, position..position).ok()?;
+        let byte = self.buffer.rope().char_to_byte(placement.range.start);
+        let row = self.painted.iter().rfind(|row| row.contains(byte))?;
+        Some(Bounds::new(
+            row.position(byte) - point(px(1.), px(0.)),
+            size(px(2.), px(row.layout.line_height())),
+        ))
+    }
+
+    pub(super) fn image_drop_guide(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let editor = cx.entity();
+        div()
+            .absolute()
+            .inset_0()
+            .invisible()
+            .drag_over::<ExternalPaths>(|style, paths, _, _| {
+                if matches!(paths.paths(), [path] if is_image_path(path)) {
+                    style.visible()
+                } else {
+                    style
+                }
+            })
+            .drag_over::<DraggedEntry>(|style, entry, _, _| {
+                if is_image_path(&entry.0) {
+                    style.visible()
+                } else {
+                    style
+                }
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, cx| {
+                        let editor = editor.read(cx);
+                        let Some(caret) = editor.image_drop_caret(window.mouse_position()) else {
+                            return;
+                        };
+                        let color = rgb(editor.document_theme(cx).accent);
+                        window.paint_quad(fill(caret, color));
+                        // Caps distinguish the non-blinking drop guide from the editing caret.
+                        for y in [caret.top(), caret.bottom() - px(2.)] {
+                            let cap =
+                                Bounds::new(point(caret.left() - px(3.), y), size(px(8.), px(2.)));
+                            window.paint_quad(fill(cap, color));
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+
     pub(super) fn drop_image(
         &mut self,
         paths: &[PathBuf],
@@ -235,14 +300,14 @@ impl Editor {
         {
             self.painted = self.layout_surface(bounds, window, cx);
         }
-        let Some(hit) = self.mouse_hit(window.mouse_position()) else {
+        let Some(position) = self.hit_test(window.mouse_position()) else {
             self.status = i18n::t!("paste.position").into();
             cx.notify();
             return;
         };
         window.focus(&self.focus, cx);
         self.context_menu = None;
-        self.move_host_cursor(hit.insertion, false, cx);
+        self.move_host_cursor(position, false, cx);
         self.import_image(input, cx);
     }
 
@@ -432,6 +497,17 @@ mod tests {
         picture(image::ImageFormat::Png)
     }
 
+    fn guide_at(visual: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) -> bool {
+        visual.update(|window, cx| {
+            let scale = window.scale_factor();
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds.contains(&position.scale(scale))
+                    && quad.bounds.size.width == px(2.).scale(scale)
+                    && quad.background == gpui::rgb(theme::theme(cx).accent).into()
+            })
+        })
+    }
+
     #[gpui::test]
     fn file_drop_uses_mouse_position_not_selection_and_copies_original(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -459,12 +535,24 @@ mod tests {
             );
             position
         });
+        let start = editor.read_with(visual, |e, _| {
+            e.painted[1].position("保留\nbe".len()) + point(px(0.), px(5.))
+        });
         visual.simulate_event(FileDropEvent::Entered {
-            position,
+            position: start,
             paths: ExternalPaths([source.clone()].into_iter().collect()),
+        });
+        assert!(guide_at(visual, start));
+        visual.simulate_event(FileDropEvent::Pending { position });
+        assert!(!guide_at(visual, start));
+        assert!(guide_at(visual, position));
+        editor.read_with(visual, |e, _| {
+            assert_eq!((e.anchor, e.cursor), (0, 2));
+            assert_eq!(e.buffer.rope().to_string(), "保留\nbeforeafter");
         });
         visual.simulate_event(FileDropEvent::Submit { position });
         visual.run_until_parked();
+        assert!(!guide_at(visual, position));
         editor.update(visual, |e, cx| {
             let text = e.buffer.rope().to_string();
             assert!(
@@ -480,6 +568,43 @@ mod tests {
             e.execute(Command::Undo, cx);
             assert_eq!(e.buffer.rope().to_string(), "保留\nbeforeafter");
         });
+    }
+
+    #[gpui::test]
+    fn image_drop_guide_hides_outside_body_and_on_cancel(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            let mut editor = Editor::with_contents(None, "text\n- list", cx);
+            editor.path = Some(dir.path().join("note.md"));
+            editor.source_mode = true;
+            editor
+        });
+        visual.simulate_resize(size(px(800.), px(600.)));
+        let (body, list) = editor.read_with(visual, |e, _| {
+            let offset = point(px(0.), px(5.));
+            (
+                e.painted[0].position(2) + offset,
+                e.painted[1].position(8) + offset,
+            )
+        });
+        let enter = |name: &str| FileDropEvent::Entered {
+            position: body,
+            paths: ExternalPaths([dir.path().join(name)].into_iter().collect()),
+        };
+        visual.simulate_event(enter("file.txt"));
+        assert!(!guide_at(visual, body));
+        visual.simulate_event(FileDropEvent::Exited);
+        visual.simulate_event(enter("photo.png"));
+        assert!(guide_at(visual, body));
+        visual.simulate_event(FileDropEvent::Pending { position: list });
+        assert!(!guide_at(visual, list));
+        assert!(!guide_at(visual, body));
+        visual.simulate_event(FileDropEvent::Pending { position: body });
+        assert!(guide_at(visual, body));
+        visual.simulate_event(FileDropEvent::Exited);
+        assert!(!guide_at(visual, body));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[gpui::test]

@@ -36,7 +36,10 @@ fn entry_icon(path: &std::path::Path, is_dir: bool, expanded: bool) -> ui::Icon 
     file_icons::for_path(path)
 }
 
-struct PathTip(String);
+struct PathTip {
+    path: String,
+    image_drag_offset: Option<Point<Pixels>>,
+}
 
 impl Render for PathTip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -44,6 +47,12 @@ impl Render for PathTip {
         let theme = theme::theme(cx);
         div()
             .debug_selector(|| "directory-path-tip".into())
+            // GPUI anchors the drag preview at the original row, not the pointer.
+            // Move the label clear of the Markdown insertion guide.
+            .when_some(self.image_drag_offset, |tip, offset| {
+                let gap = ui::scaled(16., cx);
+                tip.relative().left(offset.x + gap).top(offset.y + gap)
+            })
             .p_2()
             .max_w(ui::u(480.))
             .rounded_md()
@@ -53,7 +62,7 @@ impl Render for PathTip {
             .text_color(rgb(theme.text))
             .font(ui::font(cx))
             .text_size(ui::u(12.))
-            .child(self.0.clone())
+            .child(self.path.clone())
     }
 }
 
@@ -815,7 +824,13 @@ impl Workspace {
                         .into_any_element()
                 })
                 .when(self.folders.menu.is_none() && !renaming, |row| {
-                    row.tooltip(move |_, cx| cx.new(|_| PathTip(tooltip.clone())).into())
+                    row.tooltip(move |_, cx| {
+                        cx.new(|_| PathTip {
+                            path: tooltip.clone(),
+                            image_drag_offset: None,
+                        })
+                        .into()
+                    })
                 })
                 .on_mouse_down(
                     MouseButton::Right,
@@ -831,9 +846,15 @@ impl Workspace {
                     }),
                 )
                 .when(!renaming && !self.folders.roots.contains(path), |row| {
-                    row.on_drag(editor::DraggedEntry(path.clone()), |entry, _, _, cx| {
-                        cx.new(|_| PathTip(i18n::display_path(&entry.0)))
-                    })
+                    row.on_drag(
+                        editor::DraggedEntry(path.clone()),
+                        |entry, offset, _, cx| {
+                            cx.new(|_| PathTip {
+                                path: i18n::display_path(&entry.0),
+                                image_drag_offset: media::is_image_path(&entry.0).then_some(offset),
+                            })
+                        },
+                    )
                 })
                 .when(is_dir, |row| {
                     row.drag_over::<editor::DraggedEntry>(move |style, _, _, _| {
@@ -1391,6 +1412,18 @@ mod tests {
             Default::default(),
         );
         visual.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+        let tip = visual.debug_bounds("directory-path-tip").unwrap();
+        assert!(tip.left() > end.x && tip.top() > end.y);
+        visual.update(|window, cx| {
+            let scale = window.scale_factor();
+            assert!(
+                window.painted_quads().iter().any(|quad| {
+                    quad.bounds.size == gpui::size(px(8.), px(2.)).scale(scale)
+                        && quad.background == gpui::rgb(theme::theme(cx).accent).into()
+                }),
+                "missing insertion guide on the empty document"
+            );
+        });
         visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
         visual.run_until_parked();
         workspace.read_with(visual, |workspace, cx| {
