@@ -235,6 +235,12 @@ impl BlockPrefix {
         &source[..self.quote_markers.last().map(|r| r.end).unwrap_or(0)]
     }
 
+    pub(super) fn outer_quote_indent(&self, source: &str) -> usize {
+        self.quote_markers.first().map_or(0, |marker| {
+            source[..marker.start].bytes().map(markdown_columns).sum()
+        })
+    }
+
     pub fn list_item<'a>(&self, source: &'a str) -> Option<ListItemPrefix<'a>> {
         let outer = self.list.as_ref()?.range.start;
         let mut inner = self.clone();

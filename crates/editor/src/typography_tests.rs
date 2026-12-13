@@ -1671,6 +1671,54 @@ fn quote_theme_geometry_aligns_and_reflows_without_editing(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn list_indent_moves_the_whole_quote_but_not_its_inner_padding(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let source = "- item\n  - subitem\n    - list\n      > [!note]\n      > info\n      > > nested\n      >   - inside\n      >     continued";
+    let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
+    visual.simulate_resize(size(px(900.), px(700.)));
+    editor.read_with(visual, |e, _| {
+        let row = |n| e.painted.iter().find(|row| row.row == n).unwrap();
+        let style = &e.typography.document;
+        let left = row(0).bounds.left() + px(3. * f32::from(e.typography.buffer_font_size));
+        assert_eq!(row(3).projection.rich.text, "Note");
+        assert_eq!(row(4).projection.rich.text, "info");
+        for n in 3..=7 {
+            let quote = row(n);
+            assert_eq!(quote.bounds.left(), left, "background at row {n}");
+            assert_eq!(quote.bounds.right(), row(0).bounds.right());
+            assert_eq!(quote.quote_border_bounds(0, style).left(), left);
+        }
+        for (n, depth) in [(3, 1), (4, 1), (5, 2)] {
+            assert_eq!(
+                row(n).origin.x - row(n).quote_border_bounds(depth - 1, style).right(),
+                px(f32::from(style.quote_padding))
+            );
+        }
+        assert_eq!(row(6).origin.x, row(7).origin.x);
+    });
+}
+
+#[gpui::test]
+fn warning_background_fills_only_the_gap_inside_the_quote(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let source = "Outside\n\n> [!warning]\n> hello\n> \n> note";
+    let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
+    visual.simulate_resize(size(px(900.), px(700.)));
+    editor.read_with(visual, |e, _| {
+        let row = |n| e.painted.iter().find(|row| row.row == n).unwrap();
+        let (warning, hello, note) = (row(2), row(3), row(5));
+        assert!(warning.bounds.top() > row(0).bounds.bottom());
+        assert_eq!(warning.quote_paint_bounds(0), warning.bounds);
+        assert!(note.bounds.top() > hello.bounds.bottom());
+        let background = note.quote_paint_bounds(0);
+        assert_eq!(background.top(), hello.bounds.bottom());
+        assert_eq!(background.bottom(), note.bounds.bottom());
+        assert_eq!(background.left(), hello.bounds.left());
+        assert_eq!(background.right(), hello.bounds.right());
+    });
+}
+
+#[gpui::test]
 fn quote_paragraph_spacing_is_independent_and_fills_the_border(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| {

@@ -221,24 +221,28 @@ impl PaintedRow {
         self.marker_origin() + point(px(0.), offset)
     }
 
+    /// Only quote levels that continue across a paragraph gap paint into it.
+    pub(super) fn quote_paint_bounds(&self, depth: usize) -> Bounds<Pixels> {
+        let mut bounds = self.bounds;
+        if let language::RowBoundary::BlockGap { quote_depth, .. } =
+            self.projection.rich.block.flow.before
+            && depth < quote_depth
+        {
+            bounds.origin.y -= self.leading_gap;
+            bounds.size.height += self.leading_gap;
+        }
+        bounds
+    }
+
     pub(crate) fn quote_border_bounds(
         &self,
         depth: usize,
         style: &theme::DocumentStyle,
     ) -> Bounds<Pixels> {
-        let gap = match self.projection.rich.block.flow.before {
-            language::RowBoundary::BlockGap { quote_depth, .. } if depth < quote_depth => {
-                self.leading_gap
-            }
-            _ => px(0.),
-        };
-        Bounds::new(
-            self.bounds.origin + point(px(depth as f32 * style.quote_indent()), -gap),
-            size(
-                px(f32::from(style.quote_border_width)),
-                self.bounds.size.height + gap,
-            ),
-        )
+        let mut bounds = self.quote_paint_bounds(depth);
+        bounds.origin.x += px(depth as f32 * style.quote_indent());
+        bounds.size.width = px(f32::from(style.quote_border_width));
+        bounds
     }
 
     pub(crate) fn code_background_bounds(&self, style: &theme::DocumentStyle) -> Bounds<Pixels> {
@@ -1192,16 +1196,21 @@ impl Editor {
                 )
                 .unwrapped_width();
             }
-            let indent = if self.source_mode {
-                px(0.)
+            let (indent, quote_inset) = if self.source_mode {
+                (px(0.), px(0.))
             } else {
-                (px(projection.quote_depth as f32 * self.typography.document.quote_indent()
-                    + item_prefix.indent as f32 * (f32::from(self.typography.buffer_font_size) / 2.)
-                    // Shift the whole list by one indentation character once
-                    // its separator is typed. The marker adds only one space.
-                    + if marker.is_some() { f32::from(self.typography.buffer_font_size) / 2. } else { 0. })
-                    + marker_column)
-                    .min(width / 2.)
+                let column_width = px(f32::from(self.typography.buffer_font_size) / 2.);
+                let quote_width = px(projection.quote_depth as f32 * style.quote_indent());
+                // Shift the whole list by one indentation character once
+                // its separator is typed. The marker adds only one space.
+                let columns = item_prefix.indent + usize::from(marker.is_some());
+                let indent =
+                    (quote_width + column_width * columns as f32 + marker_column).min(width / 2.);
+                // The text already includes the outer indent. Move only the
+                // quote box, keeping room for its borders on narrow surfaces.
+                let quote_inset = (column_width * projection.outer_quote_indent as f32)
+                    .min((indent - quote_width).max(px(0.)));
+                (indent, quote_inset)
             };
             let code_padding = if !self.source_mode && projection.rich.code {
                 px(f32::from(self.typography.document.code_padding))
@@ -1415,7 +1424,10 @@ impl Editor {
                     bounds.left() + left + indent + section_number_width + code_padding,
                     y + top_padding,
                 ),
-                bounds: Bounds::new(point(bounds.left() + left, y), size(width, height)),
+                bounds: Bounds::new(
+                    point(bounds.left() + left + quote_inset, y),
+                    size(width - quote_inset, height),
+                ),
                 leading_gap: spacing.leading,
                 source_byte,
                 source_end,
@@ -1961,7 +1973,7 @@ impl Editor {
                     }
                 } else {
                     if projection.quote && !self.source_mode && self.embedded.is_none() {
-                        window.paint_quad(fill(item.bounds, rgb(theme.quote)));
+                        window.paint_quad(fill(item.quote_paint_bounds(0), rgb(theme.quote)));
                     }
                     if projection.rich.code && !self.source_mode {
                         let role = projection.rich.block.fence;

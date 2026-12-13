@@ -164,6 +164,8 @@ pub struct Projection {
     pub bullet_start: Option<usize>,
     pub quote: bool,
     pub quote_depth: usize,
+    /// Columns before the first `>`, excluding indentation inside the quote.
+    pub outer_quote_indent: usize,
     pub indent: usize,
     pub alert: Option<AlertKind>,
     pub rule: bool,
@@ -323,6 +325,7 @@ impl Projection {
         let prefix = BlockPrefix::parse(source);
         let start = prefix.quote_prefix(source).len();
         let mut result = Self::with_quote(source, &prefix, context);
+        result.indent = result.outer_quote_indent;
         result.prefix_end = start;
         let mut from = start;
         if let Some(dim) = dim {
@@ -377,6 +380,7 @@ impl Projection {
     fn with_quote(source: &str, prefix: &BlockPrefix, context: &BlockContext) -> Self {
         let mut result = Self {
             quote_depth: context.quote_depth.max(prefix.quote_markers.len()),
+            outer_quote_indent: prefix.outer_quote_indent(source),
             ..Self::default()
         };
         if source[prefix.content_start..].starts_with('>') {
@@ -519,11 +523,14 @@ impl Projection {
         if code {
             result.quote_depth = context.quote_depth;
             result.quote = result.quote_depth > 0;
+            if !result.quote {
+                result.outer_quote_indent = 0;
+            }
             let start = prefix.code_body_start(source, context);
             // Only hidden container whitespace contributes layout indentation.
             // The retained code whitespace is already measured by text shaping.
             result.indent = if context.indented_code {
-                0
+                result.outer_quote_indent
             } else if context.in_fence {
                 context.fence_indent
             } else {
