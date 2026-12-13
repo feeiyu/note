@@ -139,7 +139,8 @@ pub struct Editor {
     pub(crate) column: usize,
     top_offset: f32,
     scroll_to_caret: bool,
-    reveal_paste_end: bool,
+    // Start of the pending paste, to distinguish a pasted table from a cell edit.
+    paste_start: Option<usize>,
     scroll_heights: scrollbar::HeightIndex,
     layout_width: Option<Pixels>,
     panes: panes::PaneLayout,
@@ -334,7 +335,7 @@ impl Editor {
             column: 0,
             top_offset: 0.,
             scroll_to_caret: true,
-            reveal_paste_end: false,
+            paste_start: None,
             scroll_heights: scrollbar::HeightIndex::default(),
             layout_width: None,
             panes: panes::PaneLayout::default(),
@@ -952,7 +953,7 @@ impl Editor {
     }
 
     fn reveal_cursor(&mut self) {
-        self.reveal_paste_end = false;
+        self.paste_start = None;
         self.unfold_position(self.cursor);
         // Schedule vertical reveal against the next layout, never stale
         // pre-edit painted ranges (a newline changes every following byte).

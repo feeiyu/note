@@ -90,6 +90,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.restore_host_endpoints();
+        if position == 0 {
+            self.table_horizontal = 0.;
+        }
         self.move_cursor(position, select, cx);
         self.adopt_host_selection();
     }

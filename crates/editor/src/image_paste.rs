@@ -363,8 +363,9 @@ impl Editor {
                     && let Some(table) = language::table_from_tsv(text, placement.eol)
                 {
                     let insertion = placement.table_insertion(self, table);
+                    let start = placement.range.start;
                     self.replace(placement.range, &insertion, cx);
-                    self.reveal_paste_end = true;
+                    self.paste_start = Some(start);
                 } else {
                     self.paste_text(text, cx);
                 }
@@ -390,10 +391,11 @@ impl Editor {
 
     pub(super) fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let revision = self.buffer.snapshot().revision;
+        let start = self.selection().start;
         let text = self.normalized_paste_text(text);
         self.insert_text(&text, cx);
         if self.buffer.snapshot().revision != revision && self.code_language.is_none() {
-            self.reveal_paste_end = true;
+            self.paste_start = Some(start);
         }
     }
 
@@ -418,8 +420,9 @@ impl Editor {
         match request {
             Ok((placement, embed)) => {
                 let text = placement.insertion(&embed);
+                let start = placement.range.start;
                 self.replace(placement.range, &text, cx);
-                self.reveal_paste_end = true;
+                self.paste_start = Some(start);
             }
             Err(message) => {
                 self.status = message.into();

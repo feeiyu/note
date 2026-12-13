@@ -788,14 +788,17 @@ impl Editor {
         }
         let on_canvas = self.embedded_canvas_bounds().is_some();
         let hover = self.popup_bounds().and_then(|pane| {
+            let viewport = self.table_viewport(self.bounds?);
             self.painted.iter().find_map(|item| {
                 let (table, column) = item.table.as_ref()?;
                 let row_zone = *column == 0
-                    && position.x >= item.bounds.left() - p(28.)
-                    && position.x < item.bounds.left()
+                    && position.x >= viewport.left() - p(28.)
+                    && position.x < viewport.left()
                     && position.y >= item.bounds.top()
                     && position.y < item.bounds.bottom();
                 let column_zone = item.row == table.lines.start
+                    && position.x >= viewport.left()
+                    && position.x < viewport.right()
                     && position.x >= item.bounds.left()
                     && position.x < item.bounds.right()
                     && position.y >= item.bounds.top() - p(TABLE_HANDLE_HEIGHT)
@@ -808,14 +811,14 @@ impl Editor {
                 let grip = match axis {
                     Axis::Column => Bounds::new(
                         point(
-                            item.bounds.center().x - p(6.),
+                            item.bounds.intersect(&viewport).center().x - p(6.),
                             item.bounds.top() - grip_offset,
                         ),
                         size(p(12.), p(6.)),
                     ),
                     Axis::Row => Bounds::new(
                         point(
-                            item.bounds.left() - grip_offset,
+                            viewport.left() - grip_offset,
                             item.bounds.center().y - p(6.),
                         ),
                         size(p(6.), p(12.)),
@@ -837,7 +840,7 @@ impl Editor {
                     Axis::Row if grip.left() - p(32.) >= pane.left() => {
                         (grip.left() - p(32.), grip.center().y - p(52.))
                     }
-                    Axis::Row => (item.bounds.left() - p(28.), grip.bottom() + p(4.)),
+                    Axis::Row => (viewport.left() - p(28.), grip.bottom() + p(4.)),
                 };
                 let width = p(if axis == Axis::Column { 252. } else { 28. }).min(pane.size.width);
                 let x = x.clamp(pane.left(), (pane.right() - width).max(pane.left()));

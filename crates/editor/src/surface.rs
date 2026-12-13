@@ -5,6 +5,18 @@ use language::{AlertKind, Alignment, Projection, ROW_CHARS, RichLine, TableInfo}
 
 const DIAGRAM_FOOTER_GAP: f32 = 8.;
 
+// Every measured table row includes all its columns, even when clipped.
+fn visible_tables(rows: &[PaintedRow]) -> impl Iterator<Item = Bounds<Pixels>> + '_ {
+    rows.chunk_by(|a, b| {
+        a.table.as_ref().map(|(t, _)| t.lines.start) == b.table.as_ref().map(|(t, _)| t.lines.start)
+    })
+    .filter_map(|group| {
+        let first = group.first()?;
+        first.table.as_ref()?;
+        Some(first.bounds.union(&group.last()?.bounds))
+    })
+}
+
 fn alert_style(kind: AlertKind, theme: &theme::Theme) -> (ui::Icon, u32) {
     match kind {
         AlertKind::Note => (ui::Icon::Info, theme.accent),
@@ -730,6 +742,41 @@ impl Editor {
         (pane_width - left - right).max(px(40.))
     }
 
+    pub(super) fn table_viewport(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        Bounds::new(
+            point(
+                bounds.left() + self.content_inset(bounds.size.width),
+                bounds.top(),
+            ),
+            size(self.content_width(bounds.size.width), bounds.size.height),
+        )
+    }
+
+    fn scroll_document(&mut self, delta: Point<Pixels>, shift: bool) {
+        if !shift && delta.x == px(0.) {
+            self.scroll_vertical(-f32::from(delta.y));
+            return;
+        }
+        let width = self
+            .bounds
+            .map(|b| self.content_width(b.size.width))
+            .unwrap_or_default();
+        // Layout retains offscreen cells. Use their measured span, not the
+        // number of columns times a guessed minimum width.
+        let max = visible_tables(&self.painted)
+            .map(|table| table.size.width - width)
+            .fold(px(0.), Pixels::max);
+        let horizontal = shift && delta.x == px(0.) && max > px(0.);
+        if !horizontal {
+            self.scroll_vertical(-f32::from(delta.y));
+        }
+        let dx = if horizontal { delta.y } else { delta.x };
+        if dx != px(0.) {
+            self.table_horizontal =
+                (self.table_horizontal - f32::from(dx)).clamp(0., f32::from(max));
+        }
+    }
+
     fn viewport_row_budget(&self, height: Pixels) -> usize {
         let style = &self.typography.document;
         let minimum = if self.source_mode {
@@ -1037,7 +1084,16 @@ impl Editor {
                     {
                         frame.table_width_ms += width_started.elapsed().as_secs_f64() * 1000.;
                     }
-                    if self.scroll_to_caret
+                    // Show a newly inserted table from its first column, even
+                    // when the paste ends in the last cell. Ordinary edits and
+                    // subsequent keyboard navigation still follow the caret.
+                    if let Some(info) = &table
+                        && let Some(start) = self.paste_start
+                        && start <= snapshot.rope.line_to_char(info.lines.start)
+                        && caret_row >= info.delimiter_row()
+                    {
+                        self.table_horizontal = 0.;
+                    } else if self.scroll_to_caret
                         && let Some(cell) = table.as_ref().and_then(|info| {
                             info.cell_at(&snapshot, snapshot.rope.char_to_byte(self.cursor))
                         })
@@ -1594,22 +1650,23 @@ impl Editor {
         self.table_widths.begin_frame();
         self.place_embedded_caret(bounds, window, cx);
         let mut painted = self.layout_surface(bounds, window, cx);
-        // Paste/history can end on a raw separator before the Markdown
-        // geometry is available. Resolve it before trying to reveal a row
-        // that has no painted bounds.
-        if self.code_language.is_none()
-            && !self.has_multi_cursor()
-            && self.selection().is_empty()
-            && self.cached_separator(
-                &self.buffer.snapshot(),
-                self.buffer.rope().char_to_line(self.cursor),
-            ) == Some(true)
-        {
-            self.cursor = self.rendered_caret(self.cursor);
-            self.anchor = self.cursor;
+        let paste = self.paste_start.is_some();
+        // A block separator or the closing pipe of a pasted table has no
+        // painted caret. Resolve it before seeking, or the last table row
+        // becomes the top of the viewport with no caret to scroll back to.
+        if self.code_language.is_none() && !self.has_multi_cursor() && self.selection().is_empty() {
+            let rope = self.buffer.rope();
+            let row = rope.char_to_line(self.cursor);
+            let past_cell = paste
+                && self
+                    .cell_at(self.cursor)
+                    .is_some_and(|(_, cell)| rope.char_to_byte(self.cursor) > cell.slot.end);
+            if past_cell || self.cached_separator(&self.buffer.snapshot(), row) == Some(true) {
+                self.cursor = self.rendered_caret(self.cursor);
+                self.anchor = self.cursor;
+            }
         }
         let cursor = self.code_language_caret().unwrap_or(self.cursor);
-        let paste = std::mem::take(&mut self.reveal_paste_end);
         if self.scroll_to_caret {
             let reveal_byte = self.buffer.rope().char_to_byte(cursor);
             let seek = !painted.iter().any(|item| item.contains(reveal_byte));
@@ -1684,6 +1741,7 @@ impl Editor {
                 cx.notify();
             }
         }
+        self.paste_start = None;
         self.prefetch_media(bounds.size.height, cx);
         self.request_analysis(false);
         Some(PreparedSurface {
@@ -1716,6 +1774,7 @@ impl Editor {
             .map(|r| rope.char_to_byte(r.start)..rope.char_to_byte(r.end));
         let caret_item = painted.iter().rposition(|item| item.contains(caret_byte));
         let viewport = bounds.intersect(&window.content_mask().bounds);
+        let table_viewport = self.table_viewport(bounds);
         let block = !self.vim.accepts_text();
         let shape_block = |item: &PaintedRow, caret_byte: usize, window: &mut Window| {
             use crate::cursor::BlockContent;
@@ -1759,7 +1818,9 @@ impl Editor {
             if item.inline_preview_at_byte(byte).is_some() {
                 return None;
             }
-            let clip = if item.table.is_some() || item.language.is_some() {
+            let clip = if item.table.is_some() {
+                viewport.intersect(&table_viewport).intersect(&item.bounds)
+            } else if item.language.is_some() {
                 viewport.intersect(&item.bounds)
             } else {
                 viewport
@@ -1872,8 +1933,8 @@ impl Editor {
                 // Offscreen columns still determine row height and navigation,
                 // but need no paint commands. Wide tables can have 64 columns.
                 if item.table.is_some()
-                    && (item.bounds.right() <= bounds.left()
-                        || item.bounds.left() >= bounds.right()
+                    && (item.bounds.right() <= table_viewport.left()
+                        || item.bounds.left() >= table_viewport.right()
                         || item.bounds.bottom() <= bounds.top()
                         || item.bounds.top() >= bounds.bottom())
                 {
@@ -1953,62 +2014,73 @@ impl Editor {
                     ));
                 }
                 if let Some((table, column)) = &item.table {
-                    let header = item.row == table.lines.start;
-                    let vertical_borders = settings::get(cx).table_vertical_borders;
-                    if (vertical_borders || self.embedded.is_some())
-                        && (header || self.embedded.is_none())
-                    {
-                        window.paint_quad(fill(
-                            item.bounds,
-                            rgb(if header {
-                                theme.table_header
-                            } else if (item.row - table.lines.start - 1) % 2 == 0 {
-                                theme.table_alternate
-                            } else {
-                                theme.table_body
-                            }),
-                        ));
-                    }
-                    let color = rgb(theme.table_border);
-                    // Each shared edge is painted once, not on both adjacent cells.
-                    // In horizontal-only mode, omit the outer bottom edge,
-                    // including a header-only table with no body rows.
-                    let last = item.row + 1 == table.lines.end
-                        || (header && table.lines.end == table.delimiter_row() + 1);
-                    if vertical_borders || !last {
-                        let thickness = px(if header && !vertical_borders { 2. } else { 1. });
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(item.bounds.left(), item.bounds.bottom() - thickness),
-                                size(item.bounds.size.width, thickness),
-                            ),
-                            color,
-                        ));
-                    }
-                    if header && vertical_borders {
-                        window.paint_quad(fill(
-                            Bounds::new(item.bounds.origin, size(item.bounds.size.width, px(1.))),
-                            color,
-                        ));
-                    }
-                    if vertical_borders {
-                        if *column == 0 {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    item.bounds.origin,
-                                    size(px(1.), item.bounds.size.height),
-                                ),
-                                color,
-                            ));
-                        }
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(item.bounds.right() - px(1.), item.bounds.top()),
-                                size(px(1.), item.bounds.size.height),
-                            ),
-                            color,
-                        ));
-                    }
+                    window.with_content_mask(
+                        Some(ContentMask {
+                            bounds: table_viewport,
+                        }),
+                        |window| {
+                            let header = item.row == table.lines.start;
+                            let vertical_borders = settings::get(cx).table_vertical_borders;
+                            if (vertical_borders || self.embedded.is_some())
+                                && (header || self.embedded.is_none())
+                            {
+                                window.paint_quad(fill(
+                                    item.bounds,
+                                    rgb(if header {
+                                        theme.table_header
+                                    } else if (item.row - table.lines.start - 1) % 2 == 0 {
+                                        theme.table_alternate
+                                    } else {
+                                        theme.table_body
+                                    }),
+                                ));
+                            }
+                            let color = rgb(theme.table_border);
+                            // Each shared edge is painted once, not on both adjacent cells.
+                            // In horizontal-only mode, omit the outer bottom edge,
+                            // including a header-only table with no body rows.
+                            let last = item.row + 1 == table.lines.end
+                                || (header && table.lines.end == table.delimiter_row() + 1);
+                            if vertical_borders || !last {
+                                let thickness =
+                                    px(if header && !vertical_borders { 2. } else { 1. });
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(item.bounds.left(), item.bounds.bottom() - thickness),
+                                        size(item.bounds.size.width, thickness),
+                                    ),
+                                    color,
+                                ));
+                            }
+                            if header && vertical_borders {
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        item.bounds.origin,
+                                        size(item.bounds.size.width, px(1.)),
+                                    ),
+                                    color,
+                                ));
+                            }
+                            if vertical_borders {
+                                if *column == 0 {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            item.bounds.origin,
+                                            size(px(1.), item.bounds.size.height),
+                                        ),
+                                        color,
+                                    ));
+                                }
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(item.bounds.right() - px(1.), item.bounds.top()),
+                                        size(px(1.), item.bounds.size.height),
+                                    ),
+                                    color,
+                                ));
+                            }
+                        },
+                    );
                 } else {
                     if projection.quote && !self.source_mode && self.embedded.is_none() {
                         window.paint_quad(fill(item.quote_paint_bounds(0), rgb(theme.quote)));
@@ -2148,7 +2220,9 @@ impl Editor {
                         }
                     }
                 }
-                let text_bounds = if item.table.is_some() || item.language.is_some() {
+                let text_bounds = if item.table.is_some() {
+                    item.bounds.intersect(&table_viewport)
+                } else if item.language.is_some() {
                     item.bounds
                 } else if projection.rich.code && !self.source_mode {
                     item.code_background_bounds(&self.typography.document)
@@ -2381,6 +2455,24 @@ impl Editor {
                         &self.diagram_theme(theme),
                         window,
                         cx,
+                    );
+                }
+            }
+            for table in visible_tables(&painted) {
+                let width = table_viewport.size.width;
+                if table.size.width <= width + px(0.5) {
+                    continue;
+                }
+                let scale = width / table.size.width;
+                let x = table_viewport.left() + (table_viewport.left() - table.left()) * scale;
+                let y = table.bottom().min(bounds.bottom()) - px(3.);
+                if y >= table.top().max(bounds.top()) {
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(point(x, y), size(width * scale, px(3.))),
+                            rgb(theme.muted),
+                        )
+                        .corner_radii(px(1.5)),
                     );
                 }
             }
@@ -2890,30 +2982,7 @@ impl Render for Editor {
                                                     editor.table_hover = None;
                                                     editor.table_drag = None;
                                                     editor.scroll_to_caret = false;
-                                                    editor.scroll_vertical(-f32::from(delta.y));
-                                                    let width = editor
-                                                        .bounds
-                                                        .map(|b| {
-                                                            f32::from(
-                                                                editor.content_width(b.size.width),
-                                                            )
-                                                        })
-                                                        .unwrap_or(900.);
-                                                    let max = editor
-                                                        .painted
-                                                        .iter()
-                                                        .filter_map(|p| p.table.as_ref())
-                                                        .map(|(t, _)| {
-                                                            (crate::table::MIN_COLUMN_WIDTH
-                                                                * t.alignments.len() as f32
-                                                                - width)
-                                                                .max(0.)
-                                                        })
-                                                        .fold(0., f32::max);
-                                                    editor.table_horizontal = (editor
-                                                        .table_horizontal
-                                                        - f32::from(delta.x))
-                                                    .clamp(0., max);
+                                                    editor.scroll_document(delta, event.modifiers.shift);
                                                     editor.request_analysis(false);
                                                     cx.notify();
                                                 },
@@ -3350,6 +3419,107 @@ mod tests {
                 assert_eq!(editor.recovery_scroll(), after);
             });
         }
+    }
+
+    #[gpui::test]
+    fn wide_table_paste_starts_left_and_scrolls_to_measured_end(cx: &mut TestAppContext) {
+        use super::visible_tables;
+        use gpui::IntoElement;
+
+        cx.update(theme::init);
+        let prefix = "before\n\n";
+        let table = format!(
+            "{}|\n{}|\n{}|",
+            "| ID ".repeat(8),
+            "| --- ".repeat(8),
+            "| 这是一段较长的说明文字 ".repeat(8),
+        );
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, prefix, |e| {
+            e.cursor = prefix.len();
+            e.anchor = e.cursor;
+        });
+        let draw = |visual: &mut gpui::VisualTestContext| {
+            visual.draw(point(px(0.), px(0.)), size(px(650.), px(500.)), |_, _| {
+                editor.clone().into_any_element()
+            });
+        };
+        draw(visual);
+        editor.update(visual, |e, cx| {
+            e.table_horizontal = 100.;
+            e.paste_text(&table, cx);
+            e.analysis = None;
+        });
+        draw(visual);
+        editor.update(visual, |e, _| {
+            let viewport = e.table_viewport(e.bounds.unwrap());
+            let span = visible_tables(&e.painted).next().unwrap();
+            assert_eq!(span.left(), viewport.left());
+            assert!(span.size.width > px(8. * 80.));
+            assert_eq!(e.buffer.rope().to_string(), format!("{prefix}{table}"));
+            let before = e.recovery_scroll();
+            e.scroll_document(point(px(0.), px(-2000.)), true);
+            assert_eq!(e.recovery_scroll(), before);
+        });
+        draw(visual);
+        editor.update(visual, |e, cx| {
+            let viewport = e.table_viewport(e.bounds.unwrap());
+            let span = visible_tables(&e.painted).next().unwrap();
+            assert_eq!(span.right(), viewport.right());
+            let last = e.painted.last().unwrap();
+            assert!(last.contains(e.buffer.rope().char_to_byte(e.cursor)));
+            e.paste_text("!", cx);
+            e.analysis = None;
+        });
+        draw(visual);
+        editor.read_with(visual, |e, _| {
+            assert!(
+                e.table_horizontal > 0.,
+                "cell paste must not reset the table"
+            );
+        });
+        visual.simulate_keystrokes("ctrl-home");
+        editor.read_with(visual, |e, _| assert_eq!(e.table_horizontal, 0.));
+    }
+
+    #[gpui::test]
+    fn pasted_table_reveals_last_cell_without_losing_context(cx: &mut TestAppContext) {
+        use gpui::IntoElement;
+
+        cx.update(theme::init);
+        let prefix = "before\n".repeat(60);
+        let table = "| 模块 | 状态 |\n| --- | --- |\n| 甲 | 完成 |\n| 乙 | 待办 |";
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, &prefix, |e| {
+            e.cursor = prefix.len();
+            e.anchor = e.cursor;
+        });
+        visual.simulate_resize(size(px(700.), px(320.)));
+        editor.update(visual, |e, cx| {
+            e.paste_text(table, cx);
+            // Exercise the frame where table geometry is already available.
+            e.analysis = None;
+        });
+        visual.draw(point(px(0.), px(0.)), size(px(700.), px(320.)), |_, _| {
+            editor.clone().into_any_element()
+        });
+        editor.read_with(visual, |e, _| {
+            let rope = e.buffer.rope();
+            assert_eq!(rope.to_string(), format!("{prefix}{table}"));
+            let bounds = e.bounds.unwrap();
+            let byte = rope.char_to_byte(e.cursor);
+            let cell = e
+                .painted
+                .iter()
+                .find(|r| r.contains(byte))
+                .expect("visible caret");
+            assert_eq!(cell.row, 63);
+            assert_eq!(cell.table.as_ref().unwrap().1, 1);
+            assert!(bounds.contains(&cell.position(byte)));
+            assert!(
+                e.painted
+                    .iter()
+                    .any(|r| r.row == 60 && r.bounds.top() >= bounds.top())
+            );
+        });
     }
 
     #[gpui::test]

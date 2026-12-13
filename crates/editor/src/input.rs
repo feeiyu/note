@@ -300,10 +300,18 @@ impl Editor {
         }) {
             return Some(row);
         }
+        // A clipped column still has layout bounds, but is not a target
+        // when clicking in the document margin.
+        let viewport = self.bounds.map(|bounds| self.table_viewport(bounds));
+        let visible = |row: &surface::PaintedRow| {
+            row.table.is_none()
+                || viewport
+                    .is_none_or(|v| row.bounds.right() > v.left() && row.bounds.left() < v.right())
+        };
         let row = self
             .painted
             .iter()
-            .find(|row| row.bounds.contains(&position))
+            .find(|row| visible(row) && row.bounds.contains(&position))
             .or_else(|| {
                 // A virtual leading gap belongs to the following row. As for
                 // table margins, choose the nearest cell when outside its x range.
@@ -311,6 +319,7 @@ impl Editor {
                     .iter()
                     .filter(|row| {
                         row.language.is_none()
+                            && visible(row)
                             && position.y >= row.flow_top()
                             && position.y < row.bounds.bottom()
                     })
@@ -327,9 +336,11 @@ impl Editor {
             })
             .or_else(|| {
                 if position.y < self.bounds?.top() {
-                    self.painted.first()
+                    self.painted.iter().find(|row| visible(row))
                 } else {
-                    self.painted.iter().rfind(|row| row.language.is_none())
+                    self.painted
+                        .iter()
+                        .rfind(|row| row.language.is_none() && visible(row))
                 }
             })?;
         if row

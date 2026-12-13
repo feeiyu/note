@@ -3,7 +3,9 @@ use language::{
     Projection, TableAction, TableCell, TableInfo, escape_cell_input, table_cells, table_line,
 };
 
-pub(crate) const MIN_COLUMN_WIDTH: f32 = 80.;
+const MIN_COLUMN_WIDTH: f32 = 80.;
+// Leave room for a short phrase in descriptive columns, without stretching IDs.
+const BODY_MIN_WIDTH_CAP: f32 = 160.;
 pub(super) const CELL_PADDING_X: f32 = 10.;
 // Keep ordinary headers on one line in narrow panes, but don't force
 // horizontal scrolling for the entire length of an unusually long header.
@@ -156,6 +158,9 @@ impl Editor {
                 widths[cell.column] = widths[cell.column].max(measured);
                 if row == table.lines.start {
                     minimums[cell.column] = widths[cell.column].min(MAX_HEADER_MIN_WIDTH);
+                } else {
+                    minimums[cell.column] =
+                        minimums[cell.column].max(measured.min(BODY_MIN_WIDTH_CAP));
                 }
             }
         }
