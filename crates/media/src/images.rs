@@ -2,8 +2,10 @@ use crate::RetiredImages;
 use gpui::RenderImage;
 use i18n::Message;
 use image::ImageFormat;
+use reqwest::blocking::Client;
 use std::{
     collections::VecDeque,
+    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
@@ -284,27 +286,29 @@ fn render_image(mut pixels: image::RgbaImage, natural: (u32, u32)) -> LoadedImag
 }
 
 pub fn download_image(url: &Url) -> Result<Vec<u8>, Message> {
-    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-        ureq::Agent::config_builder()
-            .max_redirects(5)
-            .timeout_global(Some(Duration::from_secs(15)))
+    static CLIENT: LazyLock<Result<Client, Message>> = LazyLock::new(|| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .referer(false)
+            .user_agent(concat!("Note-media/", env!("CARGO_PKG_VERSION")))
             .build()
-            .into()
+            .map_err(download_error)
     });
-    AGENT
-        .get(url.as_str())
-        .call()
-        .and_then(|mut response| {
-            response
-                .body_mut()
-                .with_config()
-                .limit(MAX_IMAGE_FILE_BYTES as u64)
-                .read_to_vec()
-        })
-        .map_err(|error| match error {
-            ureq::Error::BodyExceedsLimit(_) => Message::new("media.too_large"),
-            _ => Message::new("media.download_failed").arg("error", error.to_string()),
-        })
+    let response = CLIENT
+        .as_ref()
+        .map_err(Clone::clone)?
+        .get(url.clone())
+        .timeout(Duration::from_secs(15))
+        .send()
+        .and_then(|response| response.error_for_status())
+        .map_err(download_error)?;
+    read_image_bytes(response, "media.too_large", |error| {
+        Message::new("media.download_failed").arg("error", error.to_string())
+    })
+}
+
+fn download_error(error: reqwest::Error) -> Message {
+    Message::new("media.download_failed").arg("error", error.without_url().to_string())
 }
 
 /// Bounded, straight RGBA pixels and natural dimensions. PDF and screen
@@ -315,7 +319,6 @@ pub fn load_image_pixels(path: &Path) -> Result<(image::RgbaImage, (u32, u32)), 
 
 /// Shared bounded file read for preview and import. Callers validate the content.
 pub fn read_image_file(path: &Path) -> Result<Vec<u8>, Message> {
-    use std::io::Read;
     let read_error = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::NotFound => {
             Message::new("media.not_found").arg("path", i18n::display_path(path))
@@ -335,12 +338,22 @@ pub fn read_image_file(path: &Path) -> Result<Vec<u8>, Message> {
     if !metadata.is_file() || metadata.len() > MAX_IMAGE_FILE_BYTES as u64 {
         return Err(Message::new("media.file_limit"));
     }
+    read_image_bytes(file, "media.file_limit", read_error)
+}
+
+// Bound the actual stream, including decompressed HTTP bodies and files that grew after stat.
+fn read_image_bytes(
+    reader: impl Read,
+    limit_error: &'static str,
+    read_error: impl FnOnce(std::io::Error) -> Message,
+) -> Result<Vec<u8>, Message> {
     let mut bytes = Vec::new();
-    file.take(MAX_IMAGE_FILE_BYTES as u64 + 1)
+    reader
+        .take(MAX_IMAGE_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(&read_error)?;
+        .map_err(read_error)?;
     if bytes.len() > MAX_IMAGE_FILE_BYTES {
-        return Err(Message::new("media.file_limit"));
+        return Err(Message::new(limit_error));
     }
     Ok(bytes)
 }

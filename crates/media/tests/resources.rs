@@ -148,6 +148,20 @@ fn remote_preview_downloads_the_query_once_and_reuses_the_decoded_image() {
 }
 
 #[test]
+fn remote_download_follows_redirects_and_decodes_gzip() {
+    // gzip-compressed "<svg/>", served without a Content-Length.
+    let gzip = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03\xb3\x29\x2e\x4b\xd7\xb7\
+                 \x03\x00\x49\xfb\xb9\xac\x06\x00\x00\x00";
+    let (target, image) = serve_image("200 OK\r\nContent-Encoding: gzip", gzip.to_vec());
+    let (url, redirect) = serve_image(&format!("302 Found\r\nLocation: {target}"), Vec::new());
+
+    let bytes = media::download_image(&url.parse().unwrap()).unwrap();
+    assert_eq!(bytes, b"<svg/>");
+    redirect.join().unwrap();
+    image.join().unwrap();
+}
+
+#[test]
 fn remote_errors_reject_http_failures_invalid_images_and_unbounded_bodies() {
     for (status, bytes, expected) in [
         ("404 Not Found", picture(image::ImageFormat::Png), None),
@@ -170,7 +184,10 @@ fn remote_errors_reject_http_failures_invalid_images_and_unbounded_bodies() {
         let err = cache.next_job().unwrap().run().err().unwrap();
         match expected {
             Some(key) => assert_eq!(err.to_string(), i18n::Message::new(key).to_string()),
-            None => assert!(err.to_string().contains("404")),
+            None => {
+                assert!(err.to_string().contains("404"));
+                assert!(!err.to_string().contains("size=32"));
+            }
         }
         assert_eq!(server.join().unwrap(), "GET /asset?size=32 HTTP/1.1");
     }

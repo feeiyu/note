@@ -19,8 +19,9 @@ ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-svg.workspace = true
 ratex-types.workspace = true
+reqwest.workspace = true
+reqwest.features = ["gzip"]
 tempfile.workspace = true
-ureq.workspace = true
 url.workspace = true
 
 [dev-dependencies]

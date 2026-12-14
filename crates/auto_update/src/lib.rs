@@ -110,6 +110,8 @@ pub struct Available {
 fn update_client(proxy: Option<&str>, no_proxy: Option<reqwest::NoProxy>) -> Result<Client> {
     let mut builder = Client::builder()
         .https_only(true)
+        // Media enables gzip on reqwest, but release size and SHA-256 refer to the original bytes.
+        .no_gzip()
         .user_agent(concat!("Note-updater/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300));
