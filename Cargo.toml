@@ -49,7 +49,7 @@ libc = "0.2"
 log = "0.4"
 lyon = "1"
 lz-str = "0.2.1"
-merman = { version = "=0.8.0-alpha.5", default-features = false, features = ["svg", "layout-cytoscape"] }
+merman = { version = "=0.12.2", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre"] }
 notify = "8"
 percent-encoding = "2"
 profiling = "1"
@@ -63,7 +63,7 @@ renamore = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls", "socks"] }
 resvg = { version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
-roughr = { package = "roughr-merman", version = "=0.12.3", default-features = false }
+roughr = { package = "roughr-merman", version = "=0.12.8", default-features = false }
 rusqlite = { version = "0.32", features = ["bundled"] }
 self-replace = "1"
 semver = "1"

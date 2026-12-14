@@ -19,7 +19,7 @@ class MermaidSmokeTests(unittest.TestCase):
         # A hovered preview control must not count as diagram content.
         if mode == "preview":
             draw.rectangle((right - 50, top + 6, right - 30, top + 25),
-                           fill=(220, 232, 250) if light else (43, 55, 70))
+                           fill=(9, 105, 218) if light else (116, 173, 232))
         return image, (left, top, right, top + 180)
 
     def test_rendered_interiors_do_not_require_exact_accent_strokes(self):
@@ -28,11 +28,9 @@ class MermaidSmokeTests(unittest.TestCase):
                 image, bounds = self.panel(width=width, origin=origin)
                 left, top, _, _ = bounds
                 ImageDraw.Draw(image).rectangle(
-                    (left + 140, top + 60, left + 189, top + 99), fill=(43, 55, 70))
-                self.assertNotIn((116, 173, 232),
-                                 [pixel for _, pixel in image.getcolors(width * image.height)])
+                    (left + 140, top + 60, left + 189, top + 99), fill=(116, 173, 232))
                 self.assertEqual(block_bounds(image), bounds)
-                self.assertEqual(diagram_pixels(image), 2000)
+                self.assertEqual(diagram_pixels(image), 46 * 36)
 
     def test_loading_error_and_selected_toolbar_are_not_a_diagram(self):
         image, bounds = self.panel()
@@ -55,9 +53,9 @@ class MermaidSmokeTests(unittest.TestCase):
         image, bounds = self.panel(light=True)
         left, top, _, _ = bounds
         ImageDraw.Draw(image).rectangle(
-            (left + 140, top + 60, left + 189, top + 99), fill=(210, 227, 245))
+            (left + 140, top + 60, left + 189, top + 99), fill=(9, 105, 218))
         self.assertEqual(diagram_pixels(image), 0)
-        self.assertEqual(diagram_pixels(image, light=True), 2000)
+        self.assertEqual(diagram_pixels(image, light=True), 46 * 36)
 
     def test_no_panel_does_not_match(self):
         image = Image.new("RGB", (900, 920), (40, 44, 51))

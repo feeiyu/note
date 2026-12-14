@@ -154,7 +154,7 @@
   "media.invalid_scale": "Invalid image scale",
   "media.allocation": "Unable to allocate the diagram image",
   "media.diagram_limit": "The diagram is too large; reduce it to 16 KiB or less",
-  "media.diagram_type": "This diagram type is not supported; view its source in code mode",
+  "media.diagram_text_limit": "Too much diagram text to measure; shorten the labels",
   "media.empty_diagram": "Mermaid did not produce a diagram",
   "media.svg_limit": "The diagram SVG is too large",
   "media.renderer_failed": "Renderer failed; check the Mermaid source",

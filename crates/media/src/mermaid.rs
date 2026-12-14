@@ -1,5 +1,5 @@
 use crate::RetiredImages;
-use ::mermaid::{Diagram, Palette};
+use ::mermaid::{Diagram, OperationControl, Palette};
 use gpui::RenderImage;
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
@@ -32,7 +32,7 @@ impl DiagramImage {
 
 struct Entry {
     key: Key,
-    token: Arc<()>,
+    control: OperationControl,
     dispatched: bool,
     result: Option<Result<DiagramImage, i18n::Message>>,
     fallback: Option<DiagramImage>,
@@ -54,15 +54,20 @@ pub struct MermaidCache {
 #[derive(Clone)]
 pub struct DiagramJob {
     key: Key,
-    token: Arc<()>,
+    control: OperationControl,
 }
 
 impl DiagramJob {
     /// Run off the UI thread; renderer panics become displayable errors.
     pub fn run(&self) -> Result<DiagramImage, i18n::Message> {
-        std::panic::catch_unwind(|| ::mermaid::render(&self.key.source, self.key.palette))
-            .unwrap_or_else(|_| Err(i18n::Message::new("media.renderer_failed")))
-            .map(DiagramImage::from_raster)
+        // Only the cancellation handle is shared. A failed renderer is never reused.
+        let control = std::panic::AssertUnwindSafe(&self.control);
+        let key = &self.key;
+        std::panic::catch_unwind(move || {
+            ::mermaid::render_with_control(&key.source, key.palette, (*control).clone())
+        })
+        .unwrap_or_else(|_| Err(i18n::Message::new("media.renderer_failed")))
+        .map(DiagramImage::from_raster)
     }
 }
 
@@ -78,11 +83,11 @@ fn diagram_palette(theme: &theme::Theme) -> Palette {
         dark: theme.is_dark,
         background: theme.code_block,
         surface: theme.panel,
-        secondary: theme.button,
-        hover: theme.hover,
+        container: theme.button,
+        warning: theme.warning,
+        danger: theme.danger,
         text: theme.text,
         border: theme.border,
-        border_variant: theme.border_variant,
         accents: theme.diagram_accents,
     }
 }
@@ -201,7 +206,7 @@ impl MermaidCache {
     fn enqueue(&mut self, key: Key, fallback: Option<DiagramImage>) {
         self.entries.push_back(Entry {
             key,
-            token: Arc::new(()),
+            control: OperationControl::new(),
             dispatched: false,
             result: None,
             fallback,
@@ -251,7 +256,7 @@ impl MermaidCache {
         entry.dispatched = true;
         Some(DiagramJob {
             key: entry.key.clone(),
-            token: entry.token.clone(),
+            control: entry.control.clone(),
         })
     }
 
@@ -264,7 +269,7 @@ impl MermaidCache {
         if let Some(entry) = self
             .entries
             .iter_mut()
-            .find(|e| e.dispatched && Arc::ptr_eq(&e.token, &job.token))
+            .find(|e| e.dispatched && e.control.shares_scope(&job.control))
         {
             entry.dispatched = false;
             if let Some(image) = entry.fallback.take() {
@@ -289,6 +294,9 @@ impl MermaidCache {
 }
 
 fn retire_entry(entry: Entry, retired: &mut RetiredImages) {
+    if entry.dispatched {
+        entry.control.cancel();
+    }
     if let Some(Ok(image)) = entry.result {
         retired.retire(image.image);
     }
@@ -301,6 +309,22 @@ fn retire_entry(entry: Entry, retired: &mut RetiredImages) {
 mod tests {
     use super::{Diagram, DiagramView, MermaidCache, RetiredImages};
     use text::{Buffer, Rope};
+
+    #[test]
+    fn gallery_renders_in_both_editor_themes() {
+        let gallery = include_str!("../../../tests/fixtures/mermaid.md");
+        for block in gallery.split("```mermaid\n").skip(1) {
+            let (source, _) = block.split_once("```").unwrap();
+            for theme in [&theme::LIGHT, &theme::DARK] {
+                let raster = ::mermaid::render(source, super::diagram_palette(theme))
+                    .unwrap_or_else(|e| panic!("{}: {source}: {e}", theme.name));
+                assert!(
+                    raster.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
+                    "{source}"
+                );
+            }
+        }
+    }
 
     fn diagram() -> Diagram {
         Diagram {
@@ -446,6 +470,8 @@ mod tests {
             }
             cache.request(&d, &theme::DARK, &mut retired);
             let new = cache.next_job().unwrap();
+            assert!(old.control.is_cancelled());
+            assert!(!new.control.is_cancelled());
             assert!(!cache.finish(old.clone(), Err("stale".into()), &mut retired));
             assert!(!cache.finish(old, Err("duplicate".into()), &mut retired));
             assert!(cache.finish(new, Err("current".into()), &mut retired));

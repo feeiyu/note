@@ -154,7 +154,7 @@
   "media.invalid_scale": "无效图像缩放比例",
   "media.allocation": "无法分配图表图像",
   "media.diagram_limit": "图表过大，请缩小到 16 KiB 以内",
-  "media.diagram_type": "暂不支持此图表类型；可在代码模式查看源码",
+  "media.diagram_text_limit": "图表文字过多，请缩短标签",
   "media.empty_diagram": "Mermaid 没有生成图形",
   "media.svg_limit": "图表 SVG 过大",
   "media.renderer_failed": "渲染器失败，请检查 Mermaid 源码",

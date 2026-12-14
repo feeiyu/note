@@ -6,7 +6,7 @@ import subprocess as sp
 import tempfile
 import time
 
-from PIL import ImageChops
+from PIL import ImageChops, ImageFilter
 from native_session import isolated_environment, session
 
 
@@ -27,22 +27,26 @@ def block_bounds(image, background=DARK_BLOCK):
     return None
 
 
-def diagram_pixels(image, *, light=False):
+def diagram_pixels(image, *, light=False, sequence=False):
     background = LIGHT_BLOCK if light else DARK_BLOCK
     bounds = block_bounds(image, background)
     if bounds is None:
         return 0
     left, top, right, bottom = bounds
-    # Merman fills nodes with 15% accent over the code background. Thin strokes
-    # are resampled by the GPU and need not contain any exact accent pixels.
-    # Count solid node interiors, not toolbar labels, caret or ordinary text.
-    accents = ((9, 105, 218), (207, 34, 46), (154, 103, 0)) if light else (
+    # Theme v2 uses solid accents for nodes and the node surface for actors.
+    # Syntax highlighting shares the accents, so require a solid 5x5 interior.
+    fills = ((9, 105, 218), (207, 34, 46), (154, 103, 0)) if light else (
         (116, 173, 232), (190, 80, 70), (191, 149, 106))
-    fills = {tuple(int(a * .15 + b * .85 + .5) for a, b in zip(accent, background))
-             for accent in accents}
+    if sequence:
+        fills = ((47, 52, 62),)
     crop = image.crop((left, top + 34, right, bottom))
-    return sum(count for count, pixel in crop.getcolors(crop.width * crop.height)
-               if pixel in fills)
+    mask = None
+    for color in fills:
+        r, g, b = [channel.point(lambda pixel, c=c: 255 if pixel == c else 0)
+                   for channel, c in zip(crop.split(), color)]
+        solid = ImageChops.multiply(ImageChops.multiply(r, g), b)
+        mask = solid if mask is None else ImageChops.lighter(mask, solid)
+    return mask.filter(ImageFilter.MinFilter(5)).histogram()[255]
 
 
 def preview(ui):
@@ -196,11 +200,16 @@ def main():
         wait_picture(ui, lambda im: diagram_pixels(im, light=True) > 20, "mermaid-second-tab")
         print("PASS: hover editing, preview selection, caret-leave preview, error recovery, themes, resize and independent tabs")
 
-    with session("Diagram\n\n```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\nBob-->>Alice: Hi\n```\n", args.screenshots) as ui:
-        wait_picture(ui, lambda im: diagram_pixels(im) > 40, "mermaid-sequence")
+    with tempfile.TemporaryDirectory() as fixture, session(
+        "Diagram\n\n```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\nBob-->>Alice: Hi\n```\n",
+        args.screenshots, environment=isolated_environment(Path(fixture), theme="dark"),
+    ) as ui:
+        wait_picture(ui, lambda im: diagram_pixels(im, sequence=True) > 40, "mermaid-sequence")
         print("PASS: sequence diagram rendered in the real GPUI window")
 
-    with session(original, args.screenshots) as ui:
+    with tempfile.TemporaryDirectory() as fixture, session(
+        original, args.screenshots, environment=isolated_environment(Path(fixture), theme="dark"),
+    ) as ui:
         wait_picture(ui, lambda im: diagram_pixels(im) > 40, "mermaid-cache-start")
         code(ui)
         ui.key("Down", "End", "Left")

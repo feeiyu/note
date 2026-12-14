@@ -1,7 +1,9 @@
 //! Offline, bounded Mermaid rendering. No GPUI, browser, JavaScript or network.
 mod engine;
+mod measurement;
 pub use engine::render_svg;
 use language::FenceMarker;
+pub use merman::OperationControl;
 use resvg::{tiny_skia, usvg};
 use std::{
     ops::Range,
@@ -79,11 +81,11 @@ pub struct Palette {
     pub dark: bool,
     pub background: u32,
     pub surface: u32,
-    pub secondary: u32,
-    pub hover: u32,
+    pub container: u32,
+    pub warning: u32,
+    pub danger: u32,
     pub text: u32,
     pub border: u32,
-    pub border_variant: u32,
     pub accents: [u32; 8],
 }
 
@@ -126,19 +128,31 @@ pub fn svg_font_database() -> Arc<usvg::fontdb::Database> {
     FONTS.clone()
 }
 
-/// Must be called off the UI thread. Bounded input/graph/raster sizes limit
-/// resource use, but this in-process renderer does not provide a hard timeout.
-pub fn render(source: &str, palette: Palette) -> Result<Raster, i18n::Message> {
-    let svg = render_svg(source, palette)?;
-    let options = usvg::Options {
+fn svg_options() -> usvg::Options<'static> {
+    usvg::Options {
         fontdb: svg_font_database(),
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
             resolve_string: Box::new(|_, _| None),
         },
         ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;
+    }
+}
+
+/// Must be called off the UI thread. Bounded input/graph/raster sizes limit
+/// resource use, but this in-process renderer does not provide a hard timeout.
+pub fn render(source: &str, palette: Palette) -> Result<Raster, i18n::Message> {
+    render_with_control(source, palette, OperationControl::new())
+}
+
+pub fn render_with_control(
+    source: &str,
+    palette: Palette,
+    control: OperationControl,
+) -> Result<Raster, i18n::Message> {
+    let svg = engine::render_controlled(source, palette, control.clone())?;
+    let tree = usvg::Tree::from_str(&svg, &svg_options()).map_err(|e| e.to_string())?;
+    control.checkpoint().map_err(|e| e.to_string())?;
     rasterize(Arc::new(Vector { tree }), 2., MAX_RASTER_SIDE)
 }
 
@@ -158,9 +172,12 @@ fn rasterize(vector: Arc<Vector>, scale: f32, max_side: f32) -> Result<Raster, i
     let h = (height * scale).ceil().clamp(1., max_side) as u32;
     let mut pixmap =
         tiny_skia::Pixmap::new(w, h).ok_or_else(|| i18n::Message::new("media.allocation"))?;
+    // Map the entire viewBox onto the rounded pixel grid. A transparent last
+    // column or row would bleed into the canvas during texture filtering.
+    // The viewer still draws the bitmap at the original logical aspect ratio.
     resvg::render(
         &vector.tree,
-        tiny_skia::Transform::from_scale(scale, scale),
+        tiny_skia::Transform::from_scale(w as f32 / width, h as f32 / height),
         &mut pixmap.as_mut(),
     );
     let mut pixels = pixmap.take();
@@ -193,11 +210,11 @@ mod tests {
         dark: true,
         background: 0x282c33,
         surface: 0x2f343e,
-        secondary: 0x2e343e,
-        hover: 0x363c46,
+        container: 0x2e343e,
+        warning: 0xdec184,
+        danger: 0xd07277,
         text: 0xdce0e5,
         border: 0x464b57,
-        border_variant: 0x363c46,
         accents: [
             0x74ade8, 0xbe5046, 0xbf956a, 0xb477cf, 0x6eb4bf, 0xd07277, 0xdec184, 0xa1c181,
         ],
@@ -233,6 +250,16 @@ mod tests {
         }
         assert!(render("unsupported\nA-->B", PALETTE).is_err());
         assert!(render("flowchart TD\nA[", PALETTE).is_err());
+    }
+
+    #[test]
+    fn diagram_directives_cannot_replace_the_host_theme() {
+        let source = r##"%%{init: {"themeVariables":{"primaryColor":"#12ab34"},"themeCSS":".node rect { fill: #12ab34; }"}}%%
+flowchart LR
+  A["<b>Open</b>"] --> B[Save]"##;
+        let svg = render_svg(source, PALETTE).unwrap();
+        assert!(!svg.contains("#12ab34"));
+        assert!(!svg.contains("<foreignObject"));
     }
 
     #[test]
@@ -337,5 +364,33 @@ mod tests {
         let bounded = render_detail(base.vector.clone(), 1000.).unwrap();
         assert!(bounded.width <= 3200 && bounded.height <= 3200);
         assert!(render_detail(base.vector, f32::NAN).is_err());
+    }
+
+    #[test]
+    fn fractional_canvas_covers_the_last_row_and_column_at_every_zoom() {
+        // Mermaid sizes the canvas from measured labels. Model its non-zero
+        // viewBox origin and fractional dimensions without depending on fonts.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="5 5 120.01 80.01">
+            <rect x="5" y="5" width="120.01" height="80.01" fill="#f6f8fa"/>
+        </svg>"##;
+        let vector = Arc::new(Vector {
+            tree: usvg::Tree::from_str(svg, &svg_options()).unwrap(),
+        });
+        for raster in [
+            rasterize(vector.clone(), 2., MAX_RASTER_SIDE).unwrap(),
+            render_detail(vector, 2.17 * 1.5).unwrap(),
+        ] {
+            assert!(
+                raster
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == [250, 248, 246, 255]),
+                "canvas did not cover the full {}x{} raster",
+                raster.width,
+                raster.height
+            );
+        }
     }
 }

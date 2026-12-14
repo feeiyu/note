@@ -1,8 +1,11 @@
 # Mermaid 图表
 
 在 Markdown 中使用
-闭合的顶层 ` ```mermaid ` 或 `~~~mermaid` 围栏，支持流程图、时序图、类图、状态图、
-ER 图和饼图。整篇笔记[导出为 PDF](markdown-editing.md#导出为-pdf)时会包含支持的图表。
+闭合的顶层 ` ```mermaid ` 或 `~~~mermaid` 围栏。图表类型直接由 Merman 识别，
+包括围栏内以 YAML 元数据、注释或指令开头的图表。除流程图、时序图、类图、状态图、
+ER 图和饼图外，还可使用甘特图、思维导图、C4、Git 分支图、时间线和 XY 图等，
+见[示例文档](../tests/fixtures/mermaid.md)。整篇笔记[导出为 PDF](markdown-editing.md#导出为-pdf)
+时使用同一渲染引擎和浅色主题；无法渲染的图保留源码。
 嵌套在引用或列表中的图、围栏缩放参数、图内链接和单独导出图表不受支持。
 
 悬停预览可编辑或展开。编辑时显示普通代码块，光标离开后后台重新渲染；
@@ -13,27 +16,28 @@ ER 图和饼图。整篇笔记[导出为 PDF](markdown-editing.md#导出为-pdf)
 渲染失败可用编辑按钮返回源码；未闭合、超提取限制的块按普通代码处理。
 渲染不需要浏览器、Node.js 或在线服务，也不保证与 Mermaid.js 的所有语法和布局一致。
 
-参考版本为 Zed 1.23.3，提交
-`96a1b1b5389efff473fc2306f7f8c690f2e1a417`：
-[原始渲染模块](https://github.com/zed-industries/zed/tree/96a1b1b5389efff473fc2306f7f8c690f2e1a417/crates/mermaid_render)。
+渲染配置参考 [Zed `b30d015` 的原始渲染模块](https://github.com/zed-industries/zed/tree/b30d01564ebc2dc6bdd6811d83fbe847e53d4289/crates/mermaid_render)。
 
 ## 渲染配置
 
-Note 使用同版本 `merman 0.8.0-alpha.5`，启用 `svg`、`layout-cytoscape`，
-以及 `resvg 0.46.0`。请保留锁文件中的 Merman 子库版本，避免全量更新引入不同布局。
-使用 vendored text measurer、IBM Plex Sans、flowchart padding 16、
-`SvgPipeline::resvg_safe()`，HTML 标签经过安全转换成为可栅格化的 SVG。
-应用不启用外部 SVG 图像资源加载。
+Note 使用 `merman 0.12.2`，启用 `all-diagrams`、`svg`、`layout-cytoscape` 和
+`layout-dagre`，使用 `resvg 0.46.0` 栅格化。请保留锁文件中的 Merman 子库版本。
+使用经典布局，流程图和状态图的默认换行宽度为 200px，不设节点最小宽度。
+文字宽度由 `usvg` 使用与预览相同的字体库测量，单次渲染按文本和字体样式缓存宽度，
+测量超出工作量预算时取消渲染。`SvgPipeline::resvg_safe()` 将 HTML 标签转换为原生 SVG 文字。
+不启用外部 SVG 图像资源加载。
 
 单块提取仍受 16KiB 字节上限保护，但不限制源码行数：多行类成员和空行不等于
 高图形复杂度。模型上限为 512 项、嵌套深度 32、布局工作量 1,000,000；
-SVG 上限 2 MiB，预览栅格最长边 1600px。这些资源限制不是硬超时，已开始的布局不能强制中止。
+SVG 上限 2 MiB，预览栅格最长边 1600px。清空或淘汰缓存条目时会通知对应任务取消；
+Merman 在检查点响应取消，不能强制中止正在执行的操作。
 每个编辑器优先渲染可见图，也会沿滚动方向提前约一屏准备预览，按内容和主题缓存最多 8 项。
 新请求无需固定等待。渲染与图片、公式共用额度：每编辑器最多 4 个、进程最多 16 个。
 展开视图也使用同一额度，缩放或改尺寸时复用 SVG 提高清晰度，最长边为 3200px，不重复 Mermaid 布局。
 
-预览和展开视图背景使用当前主题的代码块背景，节点边框循环使用主题强调色，节点填充为强调色与背景
-按 15% 混合；文字、连线、标签底色和各类图表的主题角色统一映射。
+预览和展开视图使用当前主题的代码块背景。通过 Merman 原生 Theme v2 设置文字、
+连线、标签底色及数据系列颜色，并自动修正低对比度配色。流程图等按节点循环使用强调色，
+C4 等按元素含义配色。图表类型的识别与这些配色选项无关。
 One Dark 对齐 Zed；浅色主题为 One Light。
 Mermaid 和图片共用悬停控件，不为控件预留独立行。
 Mermaid 的控件叠加在整个背景块右上角；图片预览不绘制背景，控件叠加在实际图片右上角。
@@ -75,7 +79,7 @@ python3 scripts/compare_mermaid_reference.py
 python3 scripts/compare_mermaid_reference.py --channel-tolerance 1
 ```
 
-首次准备需要网络获取固定版本的 Zed 原始渲染模块，之后 Cargo 离线运行。
+首次准备需要网络获取固定版本的 Zed 原始渲染模块和图表示例，之后 Cargo 离线运行。
 该模块为 GPL-3.0 代码，仅存入 `target/mermaid-reference` 验证目录，
 保留许可证，不编入 Note 应用。应用中的 SVG 样式适配是独立实现。
 验证脚本需要 Pillow；生成两侧 SVG、PNG、差分图片和 `report.json`。
@@ -83,16 +87,15 @@ python3 scripts/compare_mermaid_reference.py --channel-tolerance 1
 两侧使用相同字体、resvg 和 2 倍栅格化参数。此脚本显式传入 Zed 背景以验证引擎；
 应用按产品要求使用代码块背景，不要求应用背景与 Zed 截图一致。
 这是原始渲染模块的离线输出对照，
-不是 Zed 整个窗口的截图对照。当前 One Dark 的 12 个样例覆盖六类图表、
-长标签、子图、时序控制结构、ER 属性、复合状态以及 welcome 中的 SDK/Worker 图。
-尺寸全部一致，11 个逐像素一致；复合状态的混色有单通道最大 1/255 差异。
-严格默认模式如实返回失败，显式容差模式通过。结果不代表所有 Mermaid 语法、
-所有主题、所有平台字体回退均完全一致。
+不是 Zed 整个窗口的截图对照。除原有 12 个样例外，还会读取上游 Gallery 的 38 个样例。
+为消除 SVG ID 引入的随机差异，对照时给 Cynefin 的两侧输入设置相同的随机种子。
+在 Linux 上，脚本通过临时 Fontconfig 配置让参考渲染器也能找到随附的字重和斜体。
+结果不代表所有 Mermaid 语法、所有主题、所有平台字体回退均完全一致。
 
 ## 字体来源和许可
 
 `crates/mermaid/assets/IBMPlexSans-*.ttf` 的 Regular、Italic、SemiBold、
-SemiBoldItalic 来自上述 Zed 固定提交中的 IBM Plex 字体资产。
+SemiBoldItalic 来自 Zed `96a1b1b` 中的 IBM Plex 字体资产。
 字体版权属于 IBM，按 SIL Open Font License 1.1 分发，许可证随附于
 `crates/mermaid/assets/OFL.txt`。
 `scripts/vendor_mermaid_fonts.py` 固定下载版本并验证 SHA-256；

@@ -79,6 +79,24 @@ mod tests {
     use typst::layout::{Abs, Frame, FrameItem};
 
     #[test]
+    fn mermaid_gallery_is_exported_as_vectors_not_source_code() {
+        use typst::foundations::Value;
+        let source = include_str!("../../../tests/fixtures/mermaid.md");
+        let snapshot = text::Buffer::new(text::Rope::from_str(source)).snapshot();
+        let body = markdown::body(&snapshot, None).unwrap();
+        let vectors = body
+            .iter()
+            .filter(|item| {
+                let Value::Dict(dict) = item else {
+                    return false;
+                };
+                matches!(dict.get("format"), Ok(Value::Str(s)) if s.as_str() == "svg")
+            })
+            .count();
+        assert_eq!(vectors, source.matches("```mermaid").count());
+    }
+
+    #[test]
     fn long_code_stays_within_the_margin_without_altering_its_text() {
         fn collect(frame: &Frame, offset: Abs, right: Abs, text: &mut String) {
             for (pos, item) in frame.items() {

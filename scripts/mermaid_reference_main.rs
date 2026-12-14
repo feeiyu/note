@@ -1,27 +1,31 @@
 //! Validation-only driver. The upstream renderer is fetched separately by
 //! compare_mermaid_reference.py, never included in the application's sources.
-use gpui::{Hsla, rgb};
+use gpui::{AssetSource, Hsla, SharedString, SvgRenderer, rgb};
 use resvg::{tiny_skia, usvg};
-use std::{path::Path, sync::Arc};
-use zed_mermaid_reference::{AccentColor, MermaidTheme};
+use std::{borrow::Cow, path::Path, sync::Arc};
+use zed_mermaid_reference::MermaidTheme;
+
+struct Fonts;
+
+impl AssetSource for Fonts {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        Ok((path == "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf")
+            .then(|| Cow::Borrowed(mermaid::BUNDLED_FONTS[0])))
+    }
+
+    fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
 
 fn reference_theme() -> MermaidTheme {
     let c = |v| Hsla::from(rgb(v));
     let accents = [0x74ade8, 0xbe5046, 0xbf956a, 0xb477cf, 0x6eb4bf, 0xd07277, 0xdec184, 0xa1c181].map(c);
     MermaidTheme {
-        dark_mode: true, font_family: "IBM Plex Sans, sans-serif".into(),
-        background: c(0x282c33), primary_color: c(0x2f343e), primary_text_color: c(0xdce0e5),
-        primary_border_color: c(0x464b57), secondary_color: c(0x2e343e), tertiary_color: c(0x363c46),
-        line_color: c(0x464b57), text_color: c(0xdce0e5), edge_label_background: c(0x282c33),
-        cluster_background: c(0x2f343e), cluster_border: c(0x363c46),
-        note_background: c(0x2f343e), note_border: c(0x363c46),
-        actor_background: c(0x2e343e), actor_border: c(0x464b57),
-        activation_background: c(0x363c46), activation_border: c(0x464b57),
-        git_branch_colors: accents,
-        git_branch_label_colors: accents.map(zed_mermaid_reference::text_color_for_background),
-        er_attr_bg_odd: c(0x2f343e), er_attr_bg_even: c(0x2e343e),
-        error_color: c(0xd07277), warning_color: c(0xdec184),
-        accent_colors: accents.into_iter().map(|color| AccentColor { foreground: color, background: color }).collect(),
+        dark_mode: true, font_family: "IBM Plex Sans".into(),
+        background: c(0x282c33), surface: c(0x2f343e), text: c(0xdce0e5),
+        border: c(0x464b57), container: c(0x2e343e),
+        error: c(0xd07277), warning: c(0xdec184), accents,
     }
 }
 
@@ -43,15 +47,16 @@ fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
     let palette = ::mermaid::Palette {
-        dark: true, background: 0x282c33, surface: 0x2f343e, secondary: 0x2e343e,
-        hover: 0x363c46, text: 0xdce0e5, border: 0x464b57, border_variant: 0x363c46,
+        dark: true, background: 0x282c33, surface: 0x2f343e, container: 0x2e343e,
+        warning: 0xdec184, danger: 0xd07277, text: 0xdce0e5, border: 0x464b57,
         accents: [0x74ade8, 0xbe5046, 0xbf956a, 0xb477cf, 0x6eb4bf, 0xd07277, 0xdec184, 0xa1c181],
     };
+    let renderer = SvgRenderer::new(Arc::new(Fonts));
     for fixture in fixtures.as_array().unwrap() {
         let name = fixture["name"].as_str().unwrap();
         let source = fixture["source"].as_str().unwrap();
         for (implementation, svg) in [
-            ("zed", zed_mermaid_reference::render_to_svg(source, &reference_theme())?),
+            ("zed", zed_mermaid_reference::render_to_svg(source, &reference_theme(), &renderer)?),
             ("note", ::mermaid::render_svg(source, palette).map_err(anyhow::Error::msg)?),
         ] {
             std::fs::write(output.join(format!("{name}-{implementation}.svg")), &svg)?;

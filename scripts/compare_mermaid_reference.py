@@ -1,4 +1,4 @@
-"""Headless comparison against the pinned Zed 1.23.3 renderer.
+"""Headless comparison against the pinned Zed Merman 0.12.2 renderer.
 
 Downloads GPL-3.0 Zed renderer sources to a validation-only directory under
 target/ (or --work-dir), not into the application's crates. Only its tracing
@@ -7,12 +7,15 @@ Requires network for the first preparation, the workspace Rust toolchain and Pil
 """
 import argparse
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from urllib.request import urlopen
+from xml.sax.saxutils import escape
 
-REVISION = "96a1b1b5389efff473fc2306f7f8c690f2e1a417"
+REVISION = "b30d01564ebc2dc6bdd6811d83fbe847e53d4289"
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -43,6 +46,8 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     if not (work / f"prepared-{REVISION}").exists():
         fetch_tree("crates/mermaid_render/src", work / "upstream")
+        with urlopen(f"https://raw.githubusercontent.com/zed-industries/zed/{REVISION}/crates/mermaid_render/tests/gallery.md", timeout=30) as response:
+            (work / "gallery.md").write_bytes(response.read())
         with urlopen(f"https://raw.githubusercontent.com/zed-industries/zed/{REVISION}/LICENSE-GPL", timeout=30) as response:
             (work / "LICENSE-GPL").write_bytes(response.read())
         (work / f"prepared-{REVISION}").touch()
@@ -63,11 +68,10 @@ path = "upstream/mermaid_render.rs"
 name = "mermaid-reference"
 path = "main.rs"
 [dependencies]
-gpui = "=0.2.2"
+gpui = {{ git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }}
 anyhow = "1"
 serde_json = "1"
-quick-xml = "=0.41.0"
-merman = {{ version = "=0.8.0-alpha.5", default-features = false, features = ["svg", "layout-cytoscape"] }}
+merman = {{ version = "=0.12.2", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre"] }}
 resvg = {{ version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }}
 mermaid = {{ path = {json.dumps(str(ROOT / "crates/mermaid"))} }}
 ''')
@@ -87,14 +91,31 @@ mermaid = {{ path = {json.dumps(str(ROOT / "crates/mermaid"))} }}
     welcome = (ROOT / "tests/fixtures/welcome.md").read_text()
     if "```mermaid" in welcome:
         fixtures.append(("sdk-workers", welcome.rsplit("```mermaid", 1)[1].split("```", 1)[0]))
+    gallery = re.findall(r"^```mermaid\n(.*?)^```", (work / "gallery.md").read_text(), re.M | re.S)
+    if not gallery:
+        raise ValueError("No diagrams found in Zed's gallery")
+    for i, source in enumerate(gallery, 1):
+        # Cynefin otherwise derives its hand-drawn curves from the host's SVG id.
+        if source.startswith("cynefin-beta"):
+            source = "---\nconfig:\n  cynefin:\n    seed: 42\n---\n" + source
+        fixtures.append((f"gallery-{i:02}", source))
     fixtures_path = work / "fixtures.json"
     fixtures_path.write_text(json.dumps([dict(name=n, source=s) for n, s in fixtures], ensure_ascii=False))
     if args.prepare_only:
         print(work)
         return
+    # GPUI bundles only the Regular face. Make the same bold/italic faces
+    # available to the reference measurer without installing system fonts.
+    env = os.environ.copy()
+    fonts = ROOT / "crates/mermaid/assets"
+    if Path("/etc/fonts/fonts.conf").exists():
+        config = work / "fonts.conf"
+        config.write_text("<fontconfig><include>/etc/fonts/fonts.conf</include>"
+                          f"<dir>{escape(str(fonts))}</dir></fontconfig>")
+        env["FONTCONFIG_FILE"] = str(config)
     subprocess.run(["cargo", "run", "--offline", "-j", "4", "--manifest-path", str(work / "Cargo.toml"),
                     "--target-dir", str(ROOT / "target"), "--bin", "mermaid-reference", "--",
-                    str(fixtures_path), str(work), str(ROOT / "crates/mermaid/assets")], check=True, cwd=ROOT)
+                    str(fixtures_path), str(work), str(fonts)], check=True, cwd=ROOT, env=env)
     from PIL import Image, ImageChops, ImageStat
     report = []
     for name, _ in fixtures:

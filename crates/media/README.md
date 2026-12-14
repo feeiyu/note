@@ -28,8 +28,9 @@ this crate adapts its results to GPUI images and manages their cache lifetime.
    Collect periodically on the UI thread, after obsolete paint/view references
    have been released.
 5. On host release, release views/painted rows, clear the caches into the queue
-   and collect. Clearing does not cancel a dispatched job: while the cache lives,
-   its completion must still be delivered to release the running slot.
+   and collect. Clearing or evicting a Mermaid entry requests cooperative
+   cancellation. This does not release the running slot: while the cache lives,
+   the host must still deliver completion even for a cancelled job.
 
 Tickets identify a cache entry rather than only its path/content. Eviction or
 clearing followed by readmission cannot accept an old result into the new entry.
