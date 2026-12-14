@@ -1,7 +1,7 @@
 //! Paint-only sketch contours in scene units. Editing, hit testing, and
 //! bindings keep using the original geometry.
 use drawing::{ArrowType, Element, ElementKind, StrokeStyle, geometry};
-use lyon::geom::{CubicBezierSegment, euclid::point2};
+use lyon_geom::{CubicBezierSegment, euclid::point2};
 use roughr::{
     PathSegment, Point2D,
     core::{OpSet, OpType, OptionsBuilder},

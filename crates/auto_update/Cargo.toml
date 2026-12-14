@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+hex.workspace = true
 release_channel.workspace = true
 reqwest.workspace = true
 semver.workspace = true

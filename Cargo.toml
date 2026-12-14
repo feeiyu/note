@@ -36,18 +36,19 @@ async-channel = "2"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 embed-resource = "3.0.12"
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false, features = ["humantime", "regex"] }
 fs2 = "0.4"
 globset = "0.4"
 grep-matcher = "=0.1.9"
 grep-regex = "=0.1.14"
 grep-searcher = "=0.1.17"
 hayro-syntax = { version = "0.7", default-features = false, features = ["std"] }
+hex = "0.4"
 ignore = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 libc = "0.2"
 log = "0.4"
-lyon = "1"
+lyon_geom = "1"
 lz-str = "0.2.1"
 merman = { version = "=0.12.2", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre"] }
 notify = "8"
@@ -61,7 +62,7 @@ ratex-types = "0.1.16"
 regex = "1"
 renamore = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls", "socks"] }
-resvg = { version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }
+resvg = { version = "=0.47.0", default-features = false, features = ["text", "system-fonts"] }
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 roughr = { package = "roughr-merman", version = "=0.12.8", default-features = false }
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -70,7 +71,7 @@ semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-sha2 = "0.10"
+sha2 = "0.11"
 shlex = "2"
 sys-locale = "0.3"
 tempfile = "3"
@@ -81,7 +82,7 @@ typst-pdf = "0.15.1"
 unicode-linebreak = "0.1"
 unicode-segmentation = "1.12"
 url = "2"
-usvg = { version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }
+usvg = { version = "=0.47.0", default-features = false, features = ["text", "system-fonts"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 x11rb = "0.13.2"
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
@@ -124,7 +125,7 @@ tree-sitter-matlab = "1.3"
 tree-sitter-latex = { package = "codebook-tree-sitter-latex", version = "0.6" }
 tree-sitter-diff = "0.1"
 # The CJK-friendly emphasis extension is upstream but not in the 0.13 releases.
-pulldown-cmark = { git = "https://github.com/pulldown-cmark/pulldown-cmark", rev = "a9dc6d93641238c5256e6e7a6a6ed072483c6e5e" }
+pulldown-cmark = { git = "https://github.com/pulldown-cmark/pulldown-cmark", rev = "a9dc6d93641238c5256e6e7a6a6ed072483c6e5e", default-features = false, features = ["std"] }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767", default-features = false, features = ["font-kit", "wayland", "x11"] }
 

@@ -204,7 +204,7 @@ fn main() {
     });
     let result = serde_json::json!({
         "schema": 2, "mode": "headless-workspace-cpu", "units": "microseconds",
-        "bytes": fixture.source.len(), "sha256": format!("{:x}", Sha256::digest(fixture.source.as_bytes())),
+        "bytes": fixture.source.len(), "sha256": hex::encode(Sha256::digest(fixture.source.as_bytes())),
         "threads": threads, "panel_open": open, "edit_target": edit_target, "window": [1440,920],
         "workload": operations.iter().map(|op| serde_json::json!({
             "name": op.name, "group": op.group, "count": pairs,

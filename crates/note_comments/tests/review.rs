@@ -16,6 +16,15 @@ fn anchored(doc: &str, quote: &str) -> (Review, note_comments::Uuid) {
 }
 
 #[test]
+fn anchor_revision_preserves_the_full_document_sha256_format() {
+    let (review, _) = anchored("abc", "b");
+    assert_eq!(
+        review.threads[0].anchor.revision,
+        "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
 fn raw_unicode_ranges_survive_reopen_and_corroborated_moves() {
     let text = "# Raft\r\n\r\n客户端选择 **一致性🦀** 后继续。\r\n";
     let quote = "一致性🦀";

@@ -21,7 +21,7 @@ ER 图和饼图外，还可使用甘特图、思维导图、C4、Git 分支图�
 ## 渲染配置
 
 Note 使用 `merman 0.12.2`，启用 `all-diagrams`、`svg`、`layout-cytoscape` 和
-`layout-dagre`，使用 `resvg 0.46.0` 栅格化。请保留锁文件中的 Merman 子库版本。
+`layout-dagre`，使用 `resvg 0.47.0` 栅格化。请保留锁文件中的 Merman 子库版本。
 使用经典布局，流程图和状态图的默认换行宽度为 200px，不设节点最小宽度。
 文字宽度由 `usvg` 使用与预览相同的字体库测量，单次渲染按文本和字体样式缓存宽度，
 测量超出工作量预算时取消渲染。`SvgPipeline::resvg_safe()` 将 HTML 标签转换为原生 SVG 文字。

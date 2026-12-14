@@ -36,7 +36,7 @@ pub(super) fn fingerprint(rope: &Rope) -> String {
     for chunk in rope.chunks() {
         hash.update(chunk.as_bytes());
     }
-    format!("sha256:{:x}", hash.finalize())
+    format!("sha256:{}", hex::encode(hash.finalize()))
 }
 
 impl Location {

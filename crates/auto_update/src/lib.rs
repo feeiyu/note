@@ -239,7 +239,7 @@ fn copy_verified(
     }
     ensure!(count > 0 && count == size, "incomplete update download");
     ensure!(
-        format!("{:x}", sha.finalize()) == digest,
+        hex::encode(sha.finalize()) == digest,
         "update checksum mismatch"
     );
     output.flush()?;
@@ -375,18 +375,18 @@ mod tests {
     #[test]
     fn incomplete_oversized_or_corrupt_download_is_not_installable() {
         let bytes = b"fixture";
-        let digest = format!("{:x}", Sha256::digest(bytes));
+        let digest = "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d";
         let copy = |size, hash: &str| copy_verified(&bytes[..], Vec::new(), size, hash, |_| Ok(()));
-        assert!(copy(7, &digest).is_ok());
-        assert!(copy(8, &digest).is_err());
-        assert!(copy(6, &digest).is_err());
+        assert!(copy(7, digest).is_ok());
+        assert!(copy(8, digest).is_err());
+        assert!(copy(6, digest).is_err());
         assert!(copy(7, "wrong").is_err());
     }
 
     #[test]
     fn progress_tracks_bytes_written_to_the_package() {
         let bytes = vec![1; 4 * 64 * 1024];
-        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let digest = hex::encode(Sha256::digest(&bytes));
         let mut updates = Vec::new();
         copy_verified(
             bytes.as_slice(),

@@ -72,7 +72,7 @@ gpui = {{ git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b
 anyhow = "1"
 serde_json = "1"
 merman = {{ version = "=0.12.2", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre"] }}
-resvg = {{ version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }}
+resvg = {{ version = "=0.47.0", default-features = false, features = ["text", "system-fonts"] }}
 mermaid = {{ path = {json.dumps(str(ROOT / "crates/mermaid"))} }}
 ''')
     fixtures = [

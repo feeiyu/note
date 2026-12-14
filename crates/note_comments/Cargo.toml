@@ -8,6 +8,7 @@ license.workspace = true
 text.workspace = true
 chrono.workspace = true
 chrono.features = ["serde"]
+hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
