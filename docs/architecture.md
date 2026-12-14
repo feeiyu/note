@@ -10,6 +10,7 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 | [`editor`](../crates/editor/src/lib.rs) | 编辑、选区、输入法、可见区排版和后台任务调度 |
 | [`text`](../crates/text) · [`language`](../crates/language) · [`vim`](../crates/vim) | 文本缓冲区与快照、语法与源码映射、Vim 命令和移动规则；不依赖主题 |
 | [`media`](../crates/media/README.md) · [`mermaid`](../crates/mermaid) | 图片与附件、预览缓存和查看器；独立的 Mermaid 布局、SVG 生成与栅格化 |
+| [`image_hosting`](../crates/image_hosting/src/lib.rs) | 图床服务接口、图片传输计划、下载到本地、链接检查、发布副本；复用 `media` 的受限读取、解码和附件写入，不依赖编辑器或工作区 |
 | [`pdf_export`](../crates/pdf_export) | 将 Markdown 快照与本地资源交给受限的内置 Typst 模板排版，原子写入 PDF；不使用窗口可见区或命令行程序 |
 | [`drawing`](../crates/drawing/README.md) · [`drawing_ui`](../crates/drawing_ui/README.md) | Excalidraw 场景和编辑规则；原生画布和控件 |
 | [`ui`](../crates/ui/README.md) · [`theme`](../crates/theme) | 公共控件与图标；语义界面颜色与语法配色 |

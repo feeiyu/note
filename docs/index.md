@@ -12,7 +12,7 @@
 | 查找与替换 / Find and replace | [文件内查找](search.md) · [全局查找](project-search.md) |
 | Vim 模式 / Vim mode | [命令、配置及兼容范围](vim.md) |
 | 文档大纲与折叠 / Outline and folding | [导航、章节范围与状态](outline.md) |
-| 图片 / Images | [本地预览、剪贴板导入与资源限制](images.md) |
+| 图片 / Images | [图片预览、剪贴板导入、图床与发布](images.md) |
 | Mermaid | [围栏、交互和离线渲染](mermaid.md) |
 | 原生白板 / Whiteboards | [Excalidraw 编辑、附件与文件兼容](excalidraw.md) |
 | 工作区 / Workspace | [引导页、最近目录、标签与面板](workspace.md) |

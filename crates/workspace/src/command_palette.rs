@@ -82,7 +82,7 @@ impl Label {
 
 impl Candidate {
     fn collect(category: Category, workspace: &Workspace, cx: &App, into: &mut Vec<Self>) {
-        for item in category.items(workspace) {
+        for item in category.items(workspace, cx) {
             if !item.action.enabled(workspace, cx) {
                 continue;
             }

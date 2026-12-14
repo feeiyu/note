@@ -26,6 +26,7 @@ pub(super) enum Category {
     Window,
     Help,
     Recent,
+    Images,
 }
 
 impl Category {
@@ -51,6 +52,7 @@ impl Category {
             Self::Window => "app_menu.window",
             Self::Help => "app_menu.help",
             Self::Recent => "app_menu.open_recent",
+            Self::Images => "settings.images",
         }
     }
 
@@ -63,7 +65,7 @@ impl Category {
         Self::TOP_LEVEL[(self as usize + step) % Self::TOP_LEVEL.len()]
     }
 
-    pub fn items(self, workspace: &Workspace) -> Vec<Item> {
+    pub fn items(self, workspace: &Workspace, cx: &App) -> Vec<Item> {
         use Command::*;
         use Item as I;
         match self {
@@ -86,6 +88,10 @@ impl Category {
                 items.push(I::new("app_menu.save", Save).key("mod+S").group());
                 items.push(I::new("app_menu.save_as", SaveAs));
                 items.push(I::new("app_menu.export_pdf", ExportPdf));
+                items.push(I::new(
+                    Self::Images.label(),
+                    MenuAction::Submenu(Self::Images),
+                ));
                 items.extend(
                     crate::tab_menu::CLOSE_ITEMS
                         .into_iter()
@@ -109,6 +115,21 @@ impl Category {
                     I::new("app_menu.quit", CloseWindow).group(),
                 ]);
                 items
+            }
+            Self::Images => {
+                use editor::ImageAction::*;
+                [
+                    UploadAll,
+                    DownloadAll,
+                    CopyPublished,
+                    ExportPublished,
+                    Check,
+                    Unused,
+                ]
+                .into_iter()
+                .filter(|action| action.available(settings::get(cx)))
+                .map(|action| I::text(action.label_key(), TextCommand::Images(action)))
+                .collect()
             }
             Self::Recent => {
                 let mut items = vec![I::new("app_menu.reopen_closed", ReopenClosed)];
@@ -338,6 +359,10 @@ impl MenuAction {
     pub fn enabled(&self, workspace: &Workspace, cx: &App) -> bool {
         match self {
             Self::Run(command) => command.enabled(workspace, cx),
+            Self::Submenu(Category::Images) => workspace
+                .active_menu_document()
+                .and_then(DocumentView::text)
+                .is_some_and(|editor| editor.read(cx).markdown_snapshot().is_some()),
             Self::Submenu(_) => workspace.entry_page() != Some(onboarding::Page::FirstRun),
         }
     }

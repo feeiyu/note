@@ -67,6 +67,7 @@ pub struct Workspace {
     session_exit: Option<SessionExit>,
     session_discard: bool,
     pub(super) session_error: Option<i18n::Message>,
+    pub(super) transient_notice: Option<(i18n::Message, Task<()>)>,
     file_views: Vec<super::session::FileView>,
     onboarding_completed: bool,
     show_onboarding: bool,
@@ -123,6 +124,7 @@ impl Workspace {
             session_exit: None,
             session_discard: false,
             session_error: None,
+            transient_notice: None,
             file_views: Vec::new(),
             onboarding_completed: true,
             show_onboarding: false,
@@ -824,6 +826,17 @@ impl Workspace {
                 &editor,
                 window,
                 move |workspace, editor, event, window, cx| match event {
+                    EditorEvent::Images(action) => {
+                        editor.update(cx, |editor, cx| {
+                            editor.run_image_action(*action, window, cx)
+                        });
+                    }
+                    EditorEvent::ImageTransferNotice(message) => {
+                        workspace.show_transient_notice(message.clone(), cx);
+                    }
+                    EditorEvent::ImageTransferFailed(error) => {
+                        workspace.show_project_error(error.clone(), cx);
+                    }
                     EditorEvent::OpenFiles(paths) => {
                         for path in paths {
                             workspace.open_path(path.clone(), window, cx);

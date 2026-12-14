@@ -912,6 +912,24 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn show_transient_notice(&mut self, message: i18n::Message, cx: &mut Context<Self>) {
+        // Replacing or dismissing the notice cancels its timer. Persistent
+        // errors have their own lifetime and must never be cleared by it.
+        let clear = cx.spawn(async move |workspace, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(3))
+                .await;
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.transient_notice = None;
+                    cx.notify();
+                })
+                .ok();
+        });
+        self.transient_notice = Some((message, clear));
+        cx.notify();
+    }
+
     pub(super) fn project_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let position = self.folders.menu?;
         let path = self.folders.selected.as_ref()?;
@@ -1145,20 +1163,32 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Workspace-level notification: project and session errors never affect layout.
+    /// Shared non-modal notification. Persistent errors take priority.
     pub(super) fn project_notification(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let error = self
-            .folders
-            .error
-            .as_ref()
-            .or(self.session_error.as_ref())?;
+        let error = self.folders.error.as_ref().or(self.session_error.as_ref());
+        let transient = error.is_none();
+        let message =
+            error.or_else(|| self.transient_notice.as_ref().map(|(message, _)| message))?;
         let project_error = self.folders.error.is_some();
         let theme = theme::theme(cx);
+        let (id, dismiss, icon) = if transient {
+            (
+                "workspace-notice",
+                "dismiss-workspace-notice",
+                ui::Icon::Info.element(rgb(theme.accent).into()),
+            )
+        } else {
+            (
+                "project-error-notification",
+                "dismiss-project-error",
+                ui::Icon::Warning.element(rgb(theme.caution).into()),
+            )
+        };
         Some(
             deferred(
                 div()
-                    .id("project-error-notification")
-                    .debug_selector(|| "project-error-notification".into())
+                    .id(id)
+                    .debug_selector(move || id.into())
                     .absolute()
                     .right(ui::u(12.))
                     .bottom(ui::u(40.))
@@ -1176,27 +1206,29 @@ impl Workspace {
                     .flex()
                     .gap_2()
                     .items_start()
-                    .child(ui::Icon::Warning.element(rgb(theme.caution).into()))
+                    .child(icon)
                     .child(
                         div()
-                            .id("project-error-message")
+                            .id("workspace-notification-message")
                             .flex_1()
                             .min_w_0()
                             .max_h(ui::u(160.))
                             .overflow_y_scroll()
-                            .child(error.to_string()),
+                            .child(message.to_string()),
                     )
                     .child(
                         div()
-                            .id("dismiss-project-error")
-                            .debug_selector(|| "dismiss-project-error".into())
+                            .id(dismiss)
+                            .debug_selector(move || dismiss.into())
                             .size(ui::u(20.))
                             .rounded_sm()
                             .cursor_pointer()
                             .hover(move |style| style.bg(rgb(theme.menu_selected)))
                             .child(ui::Icon::Close.element(rgb(theme.muted).into()))
                             .on_click(cx.listener(move |workspace, _, _, cx| {
-                                if project_error {
+                                if transient {
+                                    workspace.transient_notice = None;
+                                } else if project_error {
                                     workspace.folders.error = None;
                                 } else {
                                     workspace.session_error = None;
@@ -1220,6 +1252,30 @@ mod tests {
     };
     use gpui::{MouseButton, TestAppContext, point, px};
     use std::path::{Path, PathBuf};
+
+    #[gpui::test]
+    fn transient_notice_restarts_timeout_and_never_clears_errors(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        for message in ["first", "second"] {
+            workspace.update(visual, |w, cx| w.show_transient_notice(message.into(), cx));
+            visual.run_until_parked();
+            visual
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("workspace-notice").is_some());
+        }
+        workspace.update(visual, |w, cx| w.show_project_error("error".into(), cx));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("workspace-notice").is_none());
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("project-error-notification").is_some());
+        workspace.read_with(visual, |w, _| assert!(w.transient_notice.is_none()));
+    }
 
     #[test]
     fn explorer_selects_files_with_ordinary_windows_paths() {

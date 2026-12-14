@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/file_paths", "crates/i18n", "crates/release_channel", "crates/text", "crates/note_comments", "crates/language", "crates/theme", "crates/settings", "crates/settings_ui", "crates/ui", "crates/mermaid", "crates/media", "crates/pdf_export", "crates/drawing", "crates/drawing_ui", "crates/vim", "crates/editor", "crates/onboarding", "crates/workspace", "crates/note"]
+members = ["crates/file_paths", "crates/i18n", "crates/release_channel", "crates/text", "crates/note_comments", "crates/language", "crates/theme", "crates/settings", "crates/settings_ui", "crates/ui", "crates/mermaid", "crates/media", "crates/image_hosting", "crates/pdf_export", "crates/drawing", "crates/drawing_ui", "crates/vim", "crates/editor", "crates/onboarding", "crates/workspace", "crates/note"]
 default-members = ["crates/note"]
 resolver = "2"
 
@@ -26,6 +26,7 @@ settings_ui = { path = "crates/settings_ui" }
 ui = { path = "crates/ui" }
 mermaid = { path = "crates/mermaid" }
 media = { path = "crates/media" }
+image_hosting = { path = "crates/image_hosting" }
 pdf_export = { path = "crates/pdf_export" }
 drawing = { path = "crates/drawing" }
 drawing_ui = { path = "crates/drawing_ui" }
@@ -70,6 +71,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 sha2 = "0.10"
+shlex = "2"
 sys-locale = "0.3"
 tempfile = "3"
 trash = "5"

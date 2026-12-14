@@ -21,6 +21,7 @@ settings.workspace = true
 ui.workspace = true
 mermaid.workspace = true
 media.workspace = true
+image_hosting.workspace = true
 drawing.workspace = true
 drawing_ui.workspace = true
 vim.workspace = true

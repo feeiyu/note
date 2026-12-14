@@ -4,8 +4,6 @@ use ::drawing::frame_link::{ClipboardFrame, FrameLink};
 use ::media::{
     Attachment, MAX_IMAGE_FILE_BYTES, is_image_path, prepare_attachment, read_image_file,
 };
-use settings::ImageCopyMode;
-use std::path::Path;
 
 enum ImageInput {
     Clipboard(Vec<u8>),
@@ -42,40 +40,6 @@ impl ImageInput {
         }
         Ok(bitmap)
     }
-}
-
-fn image_directory(
-    document: &Path,
-    settings: &settings::Settings,
-    inserted_at: chrono::NaiveDateTime,
-) -> Result<PathBuf, &'static str> {
-    let template = match settings.image_copy_mode {
-        ImageCopyMode::Current => ".",
-        ImageCopyMode::Assets => "./assets",
-        ImageCopyMode::DocumentAssets => "./${filename}.assets",
-        ImageCopyMode::Custom => settings.image_custom_path.trim(),
-    };
-    let invalid = i18n::t!("paste.invalid_path");
-    // Substitute the stem last: a literal `${YYYYMMDD}` in a file name isn't a template.
-    let mut directory = template.replace("${YYYYMMDD}", &inserted_at.format("%Y%m%d").to_string());
-    if directory.contains("${filename}") {
-        let stem = document
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or(invalid)?;
-        if matches!(stem, "." | "..") {
-            return Err(invalid);
-        }
-        directory = directory.replace("${filename}", stem);
-    }
-    if directory.is_empty() || directory.contains(char::is_control) || directory.contains("://") {
-        return Err(invalid);
-    }
-    let path = PathBuf::from(directory);
-    if path.is_relative() && !path.starts_with(".") && !path.starts_with("..") {
-        return Ok(Path::new(".").join(path));
-    }
-    Ok(path)
 }
 
 struct BlockPaste {
@@ -179,7 +143,8 @@ impl PasteRequest {
         }
         let inserted_at = chrono::Local::now().naive_local();
         Ok(Self {
-            directory: image_directory(&path, settings::get(cx), inserted_at)?,
+            directory: image_hosting::image_directory(&path, settings::get(cx), inserted_at)
+                .map_err(|_| i18n::t!("paste.invalid_path"))?,
             inserted_at,
             path,
             revision: editor.buffer.snapshot().revision,
@@ -455,12 +420,16 @@ impl Editor {
         self.status = i18n::t!("paste.saving").into();
         let path = request.path.clone();
         let directory = request.directory.clone();
+        let auto = self.embedded.is_none()
+            && settings::get(cx).image_auto_upload
+            && settings::get(cx).image_uploader != settings::ImageUploader::Disabled;
         let task = cx.background_spawn(async move {
             let bytes = match input {
                 ImageInput::Clipboard(bytes) => bytes,
                 ImageInput::File(source) => read_image_file(&source)?,
             };
-            prepare_attachment(&path, &directory, request.inserted_at, &bytes)
+            let file = prepare_attachment(&path, &directory, request.inserted_at, &bytes)?;
+            Ok((file, auto.then_some(bytes)))
         });
         cx.spawn(async move |editor, cx| {
             let result = task.await;
@@ -478,7 +447,7 @@ impl Editor {
         &mut self,
         request: PasteRequest,
         token: Arc<()>,
-        result: Result<Attachment, i18n::Message>,
+        result: Result<(Attachment, Option<Vec<u8>>), i18n::Message>,
         cx: &mut Context<Self>,
     ) {
         if !self
@@ -494,7 +463,7 @@ impl Editor {
             cx.notify();
             return;
         }
-        let file = match result {
+        let (file, upload) = match result {
             Ok(file) => file,
             Err(error) => {
                 self.status = i18n::t!("paste.failed", error = error);
@@ -525,8 +494,17 @@ impl Editor {
         }
         // Insert raw source in one transaction. Using the inline projection's
         // selection rewrite could retain delimiters around a standalone embed.
+        let start = self
+            .buffer
+            .rope()
+            .char_to_byte(request.placement.range.start);
         self.replace(request.placement.range, &text, cx);
         self.status = i18n::t!("paste.done").into();
+        if let Some(bytes) = upload
+            && settings::get(cx).image_auto_upload
+        {
+            self.auto_upload(start, &text, bytes, cx);
+        }
         cx.notify();
     }
 }
@@ -948,7 +926,7 @@ mod tests {
                     _ => editor.loading = true,
                 }
                 let text = editor.buffer.rope().to_string();
-                editor.finish_image_paste(request, token, Ok(file), cx);
+                editor.finish_image_paste(request, token, Ok((file, None)), cx);
                 assert_eq!(editor.buffer.rope().to_string(), text);
                 assert!(!path.exists(), "stale change {change} must discard file");
             });

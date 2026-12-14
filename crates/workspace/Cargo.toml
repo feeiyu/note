@@ -41,6 +41,7 @@ rusqlite.workspace = true
 fs2.workspace = true
 
 [dev-dependencies]
+image_hosting.workspace = true
 editor.workspace = true
 editor.features = ["test-support"]
 gpui.workspace = true

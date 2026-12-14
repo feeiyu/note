@@ -249,6 +249,7 @@ fn auxiliary_window_kind(cx: &App) -> WindowKind {
 enum Page {
     Appearance,
     Editor,
+    Images,
     Typography,
     ThemeStyle,
     Network,
@@ -256,9 +257,10 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Editor,
+        Self::Images,
         Self::Typography,
         Self::ThemeStyle,
         Self::Network,
@@ -268,6 +270,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::Appearance => t!("settings.appearance"),
+            Self::Images => t!("settings.images"),
             Self::Editor => t!("settings.editor"),
             Self::Typography => t!("settings.typography"),
             Self::ThemeStyle => t!("settings.theme_style"),
@@ -279,6 +282,7 @@ impl Page {
     fn id(self) -> &'static str {
         match self {
             Self::Appearance => "appearance",
+            Self::Images => "images",
             Self::Editor => "editor",
             Self::Typography => "typography",
             Self::ThemeStyle => "theme-style",
@@ -302,6 +306,12 @@ impl Page {
             (*field != Field::MarkdownContentWidth || settings.markdown_content_width.is_some())
                 && (*field != Field::ImageCustomPath
                     || settings.image_copy_mode == settings::ImageCopyMode::Custom)
+                && (*field != Field::PicgoPath
+                    || settings.image_uploader == settings::ImageUploader::Picgo)
+                && (*field != Field::UploadCommand
+                    || settings.image_uploader == settings::ImageUploader::Custom)
+                && (*field != Field::AutoUpload
+                    || settings.image_uploader != settings::ImageUploader::Disabled)
                 && field.matches(query)
         })
     }
@@ -319,10 +329,16 @@ impl Page {
                 Field::AutoUpdate,
             ],
             Self::Network => &[Field::Proxy],
-            Self::Editor => &[
-                Field::SourceMode,
+            Self::Images => &[
                 Field::ImageCopyMode,
                 Field::ImageCustomPath,
+                Field::Uploader,
+                Field::PicgoPath,
+                Field::UploadCommand,
+                Field::AutoUpload,
+            ],
+            Self::Editor => &[
+                Field::SourceMode,
                 Field::PreviewTrigger(PreviewEditTrigger::Caret),
                 Field::PreviewTrigger(PreviewEditTrigger::VimI),
                 Field::PreviewTrigger(PreviewEditTrigger::Enter),
@@ -396,6 +412,10 @@ enum Field {
     MarkdownContentWidth,
     ImageCopyMode,
     ImageCustomPath,
+    Uploader,
+    PicgoPath,
+    UploadCommand,
+    AutoUpload,
     SectionNumberDepth,
     StickyNoteMarkdown,
     StickyNoteVimMode,
@@ -438,6 +458,7 @@ impl Field {
         matches!(
             self,
             Self::VimMode
+                | Self::AutoUpload
                 | Self::AutoUpdate
                 | Self::SourceMode
                 | Self::PreviewTrigger(_)
@@ -469,6 +490,7 @@ impl Field {
                     | Self::Language
                     | Self::CodeIndentStyle
                     | Self::ImageCopyMode
+                    | Self::Uploader
                     | Self::MarkdownContentWidthMode
                     | Self::PreviewMode(_)
             )
@@ -477,7 +499,12 @@ impl Field {
     fn is_text(self) -> bool {
         matches!(
             self,
-            Self::MathColor | Self::VimInsertExit | Self::Proxy | Self::ImageCustomPath
+            Self::MathColor
+                | Self::VimInsertExit
+                | Self::Proxy
+                | Self::ImageCustomPath
+                | Self::PicgoPath
+                | Self::UploadCommand
         )
     }
 
@@ -554,6 +581,10 @@ impl Field {
             Self::MarkdownContentWidthMode => "markdown_content_width_mode",
             Self::ImageCopyMode => "image_copy_mode",
             Self::ImageCustomPath => "image_custom_path",
+            Self::Uploader => "image_uploader",
+            Self::PicgoPath => "picgo_path",
+            Self::UploadCommand => "image_upload_command",
+            Self::AutoUpload => "image_auto_upload",
             Self::MarkdownContentWidth => "markdown_content_width",
             Self::SectionNumberDepth => "section_number_depth",
             Self::StickyNoteMarkdown => "sticky_note_markdown",
@@ -619,6 +650,10 @@ impl Field {
             Self::MarkdownContentWidthMode => "settings.markdown_content_width_mode",
             Self::ImageCopyMode => "settings.image_copy_mode",
             Self::ImageCustomPath => "settings.image_custom_path",
+            Self::Uploader => "settings.image_uploader",
+            Self::PicgoPath => "settings.picgo_path",
+            Self::UploadCommand => "settings.image_upload_command",
+            Self::AutoUpload => "settings.image_auto_upload",
             Self::MarkdownContentWidth => "settings.markdown_content_width",
             Self::SectionNumberDepth => "settings.section_number_depth",
             Self::StickyNoteMarkdown => "settings.sticky_note_markdown",
@@ -674,6 +709,10 @@ impl Field {
             Self::MarkdownContentWidthMode => "settings.markdown_content_width_mode_description",
             Self::ImageCopyMode => "settings.image_copy_mode_description",
             Self::ImageCustomPath => "settings.image_custom_path_description",
+            Self::Uploader => "settings.image_uploader_description",
+            Self::PicgoPath => "settings.picgo_path_description",
+            Self::UploadCommand => "settings.image_upload_command_description",
+            Self::AutoUpload => "settings.image_auto_upload_description",
             Self::MarkdownContentWidth => "settings.markdown_content_width_description",
             Self::SectionNumberDepth => "settings.section_number_depth_description",
             Self::StickyNoteMarkdown => "settings.sticky_note_markdown_description",
@@ -744,6 +783,8 @@ impl Field {
             "外观 appearance 深色 浅色"
         } else if self == Self::Proxy {
             "网络 network"
+        } else if Page::Images.fields().any(|field| field == self) {
+            "图片 图床 images upload"
         } else if matches!(
             self,
             Self::BufferFont
@@ -787,7 +828,10 @@ impl Field {
     fn options(self, fonts: &[String]) -> Vec<(String, String)> {
         match self {
             // The width is a range of integers, not a list of preset choices.
-            Self::MarkdownContentWidth | Self::ImageCustomPath => return Vec::new(),
+            Self::MarkdownContentWidth
+            | Self::ImageCustomPath
+            | Self::PicgoPath
+            | Self::UploadCommand => return Vec::new(),
             Self::PreviewMode(_) => {
                 return [
                     ("source_only", t!("settings.preview_source_only")),
@@ -892,6 +936,15 @@ impl Field {
                 ("markdown-follow-window", t!("settings.follow_window")),
                 ("markdown-fixed-width", t!("settings.fixed_width")),
             ],
+            Self::Uploader => &[
+                ("upload-disabled", t!("common.off")),
+                ("upload-picgo", "PicGo-Core"),
+                ("upload-custom", t!("settings.image_upload_command")),
+            ],
+            Self::AutoUpload => &[
+                ("upload-off", t!("common.off")),
+                ("upload-on", t!("common.on")),
+            ],
             Self::ImageCopyMode => &[
                 ("image-current", t!("settings.image_current")),
                 ("image-assets", "./assets"),
@@ -984,6 +1037,9 @@ impl Field {
             }
             Self::MarkdownContentWidthMode => usize::from(value.markdown_content_width.is_some()),
             Self::ImageCopyMode => value.image_copy_mode as usize,
+            Self::Uploader => value.image_uploader as usize,
+            Self::AutoUpload => value.image_auto_upload as usize,
+            Self::PicgoPath | Self::UploadCommand => 0,
             Self::ImageCustomPath => 0,
             Self::MarkdownContentWidth => usize::from(
                 value
@@ -1105,6 +1161,14 @@ impl Field {
                 kind,
                 [PreviewEditMode::SourceOnly, PreviewEditMode::SourceAbove][index],
             ),
+            Self::Uploader => {
+                use settings::ImageUploader::*;
+                value.image_uploader = [Disabled, Picgo, Custom][index];
+                value.image_auto_upload = false;
+            }
+            Self::AutoUpload => value.image_auto_upload = index == 1,
+            Self::UploadCommand => value.image_upload_command.clear(),
+            Self::PicgoPath => value.picgo_path = settings::Settings::default().picgo_path,
             Self::ImageCopyMode => {
                 use settings::ImageCopyMode::*;
                 value.image_copy_mode = [Current, Assets, DocumentAssets, Custom][index];
@@ -1598,16 +1662,27 @@ impl SettingsWindow {
                         .when(self.page == Page::Shortcuts, |page| {
                             page.child(self.shortcuts_page(cx))
                         })
-                        .children(
-                            self.page.matching_fields(&query, cx).map(|field| {
-                                setting_row(
-                                    field.key(),
-                                    field.title(),
-                                    field.description(),
-                                    self.choice(field, window, cx),
-                                    theme,
+                        .children(self.page.matching_fields(&query, cx).map(|field| {
+                            setting_row(
+                                field.key(),
+                                field.title(),
+                                field.description(),
+                                self.choice(field, window, cx),
+                                theme,
+                            )
+                        }))
+                        .when(
+                            self.page == Page::Images
+                                && settings::get(cx).image_uploader
+                                    != settings::ImageUploader::Disabled,
+                            |page| {
+                                page.child(
+                                    button("test-uploader", t!("hosting.test"), false, theme)
+                                        .on_click(cx.listener(|_, _, window, cx| {
+                                            test_image_uploader(window, cx)
+                                        })),
                                 )
-                            }),
+                            },
                         )
                     }),
             )
@@ -1644,6 +1719,26 @@ impl SettingsWindow {
                 settings::error(cx).is_none()
             } else {
                 false
+            }
+        } else if matches!(field, Field::UploadCommand | Field::PicgoPath) {
+            let command = text.trim();
+            if command.contains(char::is_control)
+                || (field == Field::PicgoPath && command.is_empty())
+            {
+                false
+            } else {
+                settings::update(cx, |value| {
+                    let target = if field == Field::PicgoPath {
+                        &mut value.picgo_path
+                    } else {
+                        &mut value.image_upload_command
+                    };
+                    if target != command {
+                        *target = command.into();
+                        value.image_auto_upload = false;
+                    }
+                });
+                settings::error(cx).is_none()
             }
         } else if field == Field::ImageCustomPath {
             let path = text.trim();
@@ -1714,6 +1809,10 @@ impl SettingsWindow {
             value.vim_insert_exit.clone()
         } else if field == Field::ImageCustomPath {
             value.image_custom_path.clone()
+        } else if field == Field::PicgoPath {
+            value.picgo_path.clone()
+        } else if field == Field::UploadCommand {
+            value.image_upload_command.clone()
         } else if field == Field::Proxy {
             value.proxy.url().unwrap_or_default().to_owned()
         } else if field == Field::MathColor {
@@ -1781,7 +1880,13 @@ impl SettingsWindow {
                 .id(field.key())
                 .debug_selector(move || format!("settings-number-{}", field.key()))
                 .w(ui::u(
-                    if matches!(field, Field::Proxy | Field::ImageCustomPath) {
+                    if matches!(
+                        field,
+                        Field::Proxy
+                            | Field::ImageCustomPath
+                            | Field::PicgoPath
+                            | Field::UploadCommand
+                    ) {
                         210.
                     } else if matches!(
                         field,
@@ -1876,9 +1981,15 @@ impl SettingsWindow {
                             control.child(
                                 stepper_segment("number-value", label, theme)
                                     .w_full()
-                                    .when(field == Field::ImageCustomPath, |control| {
-                                        control.truncate()
-                                    })
+                                    .when(
+                                        matches!(
+                                            field,
+                                            Field::ImageCustomPath
+                                                | Field::PicgoPath
+                                                | Field::UploadCommand
+                                        ),
+                                        |control| control.truncate(),
+                                    )
                                     .debug_selector(move || {
                                         format!("settings-choice-{}", field.key())
                                     })
@@ -2289,6 +2400,50 @@ fn stepper_segment(
         .cursor_pointer()
         .hover(move |style| style.bg(rgb(ControlColors::new(theme).hover)))
         .child(content)
+}
+
+fn test_image_uploader(window: &mut Window, cx: &mut App) {
+    let notice = |window: &mut Window, cx: &mut App, detail: &str| {
+        drop(window.prompt(
+            PromptLevel::Info,
+            t!("hosting.test"),
+            Some(detail),
+            &[t!("common.ok")],
+            cx,
+        ));
+    };
+    let provider = match image_hosting::uploader(settings::get(cx)) {
+        Ok(provider) => provider,
+        Err(error) => return notice(window, cx, &error.to_string()),
+    };
+    let confirm = window.prompt(
+        PromptLevel::Warning,
+        t!("hosting.test"),
+        Some(&t!("hosting.test_confirm", name = provider.name())),
+        &[t!("common.cancel"), t!("hosting.upload")],
+        cx,
+    );
+    window
+        .spawn(cx, async move |cx| {
+            if !matches!(confirm.await, Ok(1)) {
+                return;
+            }
+            let result = cx
+                .background_spawn(async move { provider.upload(&image_hosting::test_image()) })
+                .await;
+            cx.update(|window, cx| {
+                let message = match result {
+                    Ok(url) => t!(
+                        "hosting.verified",
+                        origin = url.origin().ascii_serialization()
+                    ),
+                    Err(error) => error.to_string(),
+                };
+                notice(window, cx, &message);
+            })
+            .ok();
+        })
+        .detach();
 }
 
 fn button(
@@ -3314,6 +3469,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn image_uploader_is_opt_in_and_changing_provider_resets_auto_upload(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        cx.update(|cx| {
+            theme::init(cx);
+            super::init(cx);
+            settings::init_at(path.clone(), cx);
+        });
+        let (_, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        let click = |visual: &mut gpui::VisualTestContext, selector: &'static str| {
+            let target = visual.debug_bounds(selector).unwrap().center();
+            visual.simulate_click(target, Default::default());
+        };
+        visual.simulate_input("图床");
+        let provider = "settings-choice-image_uploader";
+        let auto = "settings-choice-image_auto_upload";
+        assert!(visual.debug_bounds(auto).is_none());
+        click(visual, provider);
+        click(visual, "upload-custom");
+        click(visual, "settings-choice-image_upload_command");
+        visual.simulate_input("uploader --blog");
+        visual.simulate_keystrokes("enter");
+        click(visual, auto);
+        visual.update(|_, cx| {
+            settings::init_at(path.clone(), cx);
+            assert_eq!(settings::get(cx).image_upload_command, "uploader --blog");
+            assert!(settings::get(cx).image_auto_upload);
+        });
+        click(visual, provider);
+        click(visual, "upload-picgo");
+        assert!(visual.debug_bounds("settings-choice-picgo_path").is_some());
+        assert!(
+            visual
+                .debug_bounds("settings-choice-image_upload_command")
+                .is_none()
+        );
+        click(visual, "test-uploader");
+        visual.simulate_prompt_answer(i18n::t!("common.cancel"));
+        visual.update(|window, cx| {
+            settings::init_at(path, cx);
+            assert!(!settings::get(cx).image_auto_upload);
+            assert_eq!(
+                settings::get(cx).image_uploader,
+                settings::ImageUploader::Picgo
+            );
+            window.remove_window();
+        });
+    }
+
+    #[gpui::test]
     fn image_copy_mode_shows_and_retains_custom_path(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -3323,7 +3528,7 @@ mod tests {
             settings::init_at(path.clone(), cx);
         });
         let (view, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
-        visual.simulate_input("image");
+        visual.simulate_input("图床");
         let mode = "settings-choice-image_copy_mode";
         let custom = "settings-choice-image_custom_path";
         let click = |visual: &mut gpui::VisualTestContext, selector: &'static str| {

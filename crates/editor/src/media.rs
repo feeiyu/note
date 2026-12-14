@@ -738,6 +738,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn image_menu_uses_the_clicked_preview_not_the_current_caret(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let source = "正文\n\n  ![local](missing.png)\n\n![remote](http://127.0.0.1:1/test.png)\n";
+        let (editor, visual) = rendered_editor(cx, source);
+        editor.update(visual, |editor, _| {
+            editor.path = Some("note.md".into());
+            for (row, action) in [
+                (
+                    2,
+                    crate::ImageAction::Upload(source.find("![local]").unwrap()),
+                ),
+                (
+                    4,
+                    crate::ImageAction::Download(source.find("![remote]").unwrap()),
+                ),
+            ] {
+                let center = editor
+                    .painted
+                    .iter()
+                    .find(|r| r.row == row)
+                    .unwrap()
+                    .image
+                    .as_ref()
+                    .unwrap()
+                    .controls()
+                    .bounds
+                    .center();
+                assert_eq!(editor.image_action_at(center), Some(action));
+            }
+        });
+    }
+
+    #[gpui::test]
     fn inline_previews_select_without_a_text_cursor_and_require_explicit_edit(
         cx: &mut TestAppContext,
     ) {
@@ -779,6 +812,14 @@ mod tests {
                     })
                     .unwrap();
                 (bounds.center(), r.source_byte + range.start)
+            });
+            editor.read_with(visual, |e, _| {
+                assert_eq!(
+                    e.image_action_at(position),
+                    literal
+                        .starts_with("![")
+                        .then_some(crate::ImageAction::Upload(byte)),
+                );
             });
             let click = |visual: &mut VisualTestContext, click_count| {
                 visual.simulate_event(MouseDownEvent {

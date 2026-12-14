@@ -12,7 +12,7 @@ Press **Esc**, **Ctrl+W** (**Cmd+W** on macOS), or use the window close button
 to close settings without closing or changing your documents.
 
 The sidebar (226 logical pixels at default UI sizing, capped in narrow windows)
-contains search and Appearance, Editor, Typography, Theme Style, Network, and Keyboard Shortcuts
+contains search and Appearance, Editor, Images, Typography, Theme Style, Network, and Keyboard Shortcuts
 category navigation. Search matches
 Chinese labels and English keys (for example `theme`, `vim_mode`, `tab_size`); **Ctrl+F / Cmd+F**
 focuses the search field. The right pane contains the user-settings scope,
@@ -47,7 +47,11 @@ Controls follow the setting's type:
 | `status_bar_panel_order` | `{}` | JSON-only: [order panel icons on each side](#side-panels-and-status-bar) |
 | `source_mode` | `false` | The **是否默认所见即所得** switch is on when this is `false` (rich Markdown), off when `true` (source); applies to documents opened or created afterward |
 | `preview_edit` | See [Preview editing](#preview-editing) | Shared triggers and per-type display while editing images, Mermaid, display math and embedded drawings |
-| `image_copy_mode` | `"assets"` | **Editor → Copy inserted images to**. For both dropped and pasted images, choose `"current"` (document folder), `"assets"` (`./assets`), `"document_assets"` (`./${filename}.assets`) or `"custom"`. |
+| `image_copy_mode` | `"assets"` | **Images → Copy inserted images to**. For both dropped and pasted images, choose `"current"` (document folder), `"assets"` (`./assets`), `"document_assets"` (`./${filename}.assets`) or `"custom"`. |
+| `image_uploader` | `"disabled"` | **Images → Image uploader**. Choose `"picgo"` or `"custom"` to enable [manual uploads and publishing](images.md#图床与发布). |
+| `picgo_path` | `"picgo"` | PicGo-Core executable. Note adds `upload` and a temporary image path. |
+| `image_upload_command` | `""` | Trusted executable with optional quoted arguments. No shell. Configure credentials outside Note. |
+| `image_auto_upload` | `false` | Upload newly pasted or dropped images after local insertion. Local files remain available even after undo. |
 | `image_custom_path` | `"./assets/${YYYYMMDD}"` | In custom mode, enter an absolute directory or one relative to the Markdown document. `${filename}` is the document name without its final extension; `${YYYYMMDD}` is the local date. The path is retained when switching modes. |
 | `markdown_content_width` | `900` | In **Editor → Markdown content width mode**, **Follow window** saves `null` and hides the width row. **Fixed width** shows the width row and saves a maximum of 320–3840 logical pixels; switching from **Follow window** starts at 900. Changes apply immediately in rendered mode; source mode and drawing sticky notes are unchanged |
 | `section_number_depth` | `3` | Maximum heading level to number (1–6). Updates the outline and rendered headings of all documents with numbering enabled |

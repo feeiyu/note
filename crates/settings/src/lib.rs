@@ -95,6 +95,15 @@ pub enum ImageCopyMode {
     Custom,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageUploader {
+    #[default]
+    Disabled,
+    Picgo,
+    Custom,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewEditTrigger {
     Caret,
@@ -217,6 +226,10 @@ pub struct Settings {
     pub preview_edit: PreviewEditing,
     pub image_copy_mode: ImageCopyMode,
     pub image_custom_path: String,
+    pub image_uploader: ImageUploader,
+    pub picgo_path: String,
+    pub image_upload_command: String,
+    pub image_auto_upload: bool,
     /// Maximum width of rendered Markdown in logical pixels. `None` follows the window.
     #[serde(deserialize_with = "deserialize_markdown_content_width")]
     pub markdown_content_width: Option<u16>,
@@ -273,6 +286,10 @@ impl Default for Settings {
             preview_edit: PreviewEditing::default(),
             image_copy_mode: ImageCopyMode::default(),
             image_custom_path: "./assets/${YYYYMMDD}".into(),
+            image_uploader: ImageUploader::Disabled,
+            picgo_path: "picgo".into(),
+            image_upload_command: String::new(),
+            image_auto_upload: false,
             markdown_content_width: Some(DEFAULT_MARKDOWN_CONTENT_WIDTH),
             sticky_note_markdown: true,
             sticky_note_vim_mode: false,

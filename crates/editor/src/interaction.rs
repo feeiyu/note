@@ -10,6 +10,7 @@ pub(crate) const TABLE_HANDLE_HEIGHT: f32 = 16.;
 
 pub(crate) struct ContextMenu {
     position: Point<Pixels>,
+    image: Option<ImageAction>,
     selected: usize,
     scroll: ScrollHandle,
     submenu: Option<usize>,
@@ -245,6 +246,7 @@ pub(crate) struct TableHover {
 
 #[derive(Clone, Copy)]
 pub enum Command {
+    Images(ImageAction),
     New,
     Open,
     Save,
@@ -346,6 +348,13 @@ impl Editor {
             command(t!("editor.paste"), Icon::Clipboard, Command::Paste),
             command(t!("editor.select_all"), Icon::SelectAll, Command::SelectAll),
         ]);
+        if let Some(action) = self.context_menu.as_ref().and_then(|menu| menu.image) {
+            items.push(command(
+                t!(action.label_key()),
+                Icon::Image,
+                Command::Images(action),
+            ));
+        }
         if self.comment_selection_chars().is_some() {
             items.push(command(
                 t!("comments.new"),
@@ -364,6 +373,9 @@ impl Editor {
     }
 
     pub fn supports_command(&self, command: Command) -> bool {
+        if matches!(command, Command::Images(_)) {
+            return self.markdown_snapshot().is_some();
+        }
         if matches!(command, Command::AddComment) {
             return self.is_markdown()
                 && self.embedded.is_none()
@@ -401,6 +413,7 @@ impl Editor {
         self.context_menu = None;
         self.table_hover = None;
         match command {
+            Command::Images(action) => cx.emit(EditorEvent::Images(action)),
             Command::New => cx.emit(EditorEvent::NewFile),
             Command::Open => self.open_dialog(cx),
             Command::Save => self.save(cx),
@@ -486,6 +499,9 @@ impl Editor {
         window.focus(&self.focus, cx);
         self.dragging = false;
         self.table_hover = None;
+        let image = self
+            .image_action_at(position)
+            .filter(|action| action.available(settings::get(cx)));
         if let Some(hit) = self.mouse_hit(position) {
             let selection = self.selection();
             if selection.is_empty()
@@ -497,6 +513,7 @@ impl Editor {
         }
         self.context_menu = Some(ContextMenu {
             position,
+            image,
             selected: 0,
             scroll: ScrollHandle::new(),
             submenu: None,
@@ -1239,6 +1256,75 @@ impl Editor {
 mod tests {
     use super::Editor;
     use gpui::{TestAppContext, point, px, size};
+
+    #[gpui::test]
+    fn image_menu_translates_actions_and_hides_disabled_uploads(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+        });
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            let mut editor = Editor::with_contents(
+                None,
+                "![local](missing.png)\n\n![remote](http://127.0.0.1:1/test.png)",
+                cx,
+            );
+            editor.path = Some(dir.path().join("note.md"));
+            editor
+        });
+        visual.simulate_resize(size(px(800.), px(600.)));
+        visual.update(|window, cx| {
+            for (language, upload, download) in [
+                (
+                    settings::Language::SimplifiedChinese,
+                    "上传到图床",
+                    "下载到本地",
+                ),
+                (
+                    settings::Language::English,
+                    "Upload image",
+                    "Download image",
+                ),
+            ] {
+                for enabled in [false, true] {
+                    settings::update(cx, |s| {
+                        s.language = language;
+                        s.image_uploader = if enabled {
+                            settings::ImageUploader::Picgo
+                        } else {
+                            settings::ImageUploader::Disabled
+                        };
+                    });
+                    window.draw(cx).clear(cx);
+                    editor.update(cx, |editor, cx| {
+                        for row in [0, 2] {
+                            let center = editor
+                                .painted
+                                .iter()
+                                .find(|r| r.row == row)
+                                .unwrap()
+                                .image
+                                .as_ref()
+                                .unwrap()
+                                .controls()
+                                .bounds
+                                .center();
+                            editor.open_menu(center, window, cx);
+                            let labels: Vec<_> = editor
+                                .menu_items()
+                                .into_iter()
+                                .map(|(label, ..)| label)
+                                .collect();
+                            assert!(!labels.iter().any(|label| label.starts_with("hosting.")));
+                            assert_eq!(labels.contains(&upload), enabled && row == 0);
+                            assert_eq!(labels.contains(&download), row == 2);
+                        }
+                    });
+                }
+            }
+        });
+    }
 
     #[gpui::test]
     fn context_menu_has_selection_actions_but_no_theme_picker(cx: &mut TestAppContext) {

@@ -124,6 +124,7 @@ impl Editor {
         self.pending_fence = None;
         self.pending_select_all = None;
         self.image_paste = None;
+        self.transfers = Default::default();
         self.publish_edit(&before, edit, cx);
         self.relocate_comments(cx);
         self.top = top.min(self.buffer.rope().len_lines().saturating_sub(1));

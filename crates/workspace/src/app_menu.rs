@@ -203,7 +203,7 @@ impl Workspace {
             panel.selected.and_then(|i| {
                 panel
                     .category
-                    .items(self)
+                    .items(self, cx)
                     .into_iter()
                     .nth(i)
                     .map(|item| (i, item))
@@ -228,7 +228,7 @@ impl Workspace {
                 self.select_app_menu_category(panel.category.adjacent(true), cx);
             }
             "up" | "down" => {
-                let items = panel.category.items(self);
+                let items = panel.category.items(self, cx);
                 let len = items.len();
                 let up = event.keystroke.key == "up";
                 let step = if up { len - 1 } else { 1 };
@@ -374,34 +374,28 @@ impl Workspace {
             .bg(rgb(theme.menu))
             .border_1()
             .border_color(rgb(theme.border))
-            .children(
-                panel
-                    .category
-                    .items(self)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, item)| {
-                        let expanded =
-                            panel.selected == Some(index) && depth + 1 < menu.panels.len();
-                        self.app_menu_row(panel, depth, index, item, cx)
-                            .when(expanded, |row| {
-                                row.relative().child(
-                                    div().absolute().left(relative(1.)).top_0().child(
-                                        deferred(anchored().snap_to_window().child(
-                                            self.app_menu_dropdown(
-                                                menu,
-                                                depth + 1,
-                                                max_width,
-                                                viewport_height,
-                                                cx,
-                                            ),
-                                        ))
-                                        .with_priority(4),
-                                    ),
-                                )
-                            })
-                    }),
-            )
+            .children(panel.category.items(self, cx).into_iter().enumerate().map(
+                |(index, item)| {
+                    let expanded = panel.selected == Some(index) && depth + 1 < menu.panels.len();
+                    self.app_menu_row(panel, depth, index, item, cx)
+                        .when(expanded, |row| {
+                            row.relative().child(
+                                div().absolute().left(relative(1.)).top_0().child(
+                                    deferred(anchored().snap_to_window().child(
+                                        self.app_menu_dropdown(
+                                            menu,
+                                            depth + 1,
+                                            max_width,
+                                            viewport_height,
+                                            cx,
+                                        ),
+                                    ))
+                                    .with_priority(4),
+                                ),
+                            )
+                        })
+                },
+            ))
     }
 
     fn app_menu_row(
@@ -498,6 +492,202 @@ mod tests {
     }
 
     #[gpui::test]
+    fn disabled_hosting_hides_upload_and_publish_but_keeps_download(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(Workspace::with_empty_document);
+        click(visual, "title-app-icon");
+        click(visual, "app-menu-item-settings.images");
+        assert!(
+            visual
+                .debug_bounds("app-menu-item-hosting.download_all")
+                .is_some()
+        );
+        assert!(
+            visual
+                .debug_bounds("app-menu-item-hosting.upload_all")
+                .is_none()
+        );
+        assert!(visual.debug_bounds("app-menu-item-hosting.copy").is_none());
+        assert!(
+            visual
+                .debug_bounds("app-menu-item-hosting.export")
+                .is_none()
+        );
+        visual.simulate_keystrokes("escape escape");
+        visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-shift-p"
+        } else {
+            "ctrl-shift-p"
+        });
+        visual.simulate_input("Upload all local images");
+        assert!(
+            visual
+                .debug_bounds("command-palette-item-hosting.upload_all")
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn image_download_returns_to_writing_without_confirmation(cx: &mut TestAppContext) {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sample.png", server.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("note.md");
+        std::fs::write(&source, format!("![sample]({url})\n")).unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+            settings::update(cx, |s| s.source_mode = true);
+        });
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![source], window, cx));
+        visual.run_until_parked();
+        let thread = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let mut request = [0; 1024];
+            assert!(client.read(&mut request).unwrap() > 0);
+            let bytes = image_hosting::test_image();
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )
+            .unwrap();
+            client.write_all(&bytes).unwrap();
+        });
+        let editor = workspace.read_with(visual, |w, _| {
+            w.active_menu_document().unwrap().text().unwrap().clone()
+        });
+        editor.update(visual, |e, cx| {
+            e.execute(
+                editor::Command::Images(editor::ImageAction::Download(0)),
+                cx,
+            )
+        });
+        visual.run_until_parked();
+        assert!(!visual.has_pending_prompt());
+        let message = i18n::t!("hosting.downloaded", count = 1);
+        assert!(visual.debug_bounds("workspace-notice").is_some());
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.transient_notice.as_ref().unwrap().0.to_string(), message);
+            assert_ne!(editor.read(cx).status_summary(), message);
+        });
+        thread.join().unwrap();
+        visual.simulate_keystrokes("ctrl-end");
+        visual.simulate_input("more");
+        editor.read_with(visual, |e, _| {
+            let text = e.markdown_snapshot().unwrap().rope.to_string();
+            assert!(text.contains("./assets/") && text.ends_with("more"));
+        });
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(4));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("workspace-notice").is_none());
+    }
+
+    #[gpui::test]
+    #[cfg(unix)]
+    fn image_publishing_and_upload_share_menu_commands_but_not_mutations(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("note.md");
+        let image = dir.path().join("photo.png");
+        let original = "![first](photo.png)\n\n![second](./photo.png)\n";
+        std::fs::write(&source, original).unwrap();
+        std::fs::write(&image, image_hosting::test_image()).unwrap();
+        let tool = dir.path().join("mock.sh");
+        std::fs::write(&tool, "echo https://example.invalid/hosted.png\n").unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+            settings::update(cx, |value| {
+                value.image_uploader = settings::ImageUploader::Custom;
+                value.image_upload_command = format!("sh '{}'", tool.display());
+                value.source_mode = true;
+            });
+        });
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![source.clone()], window, cx));
+        visual.run_until_parked();
+        let content = |visual: &mut VisualTestContext| {
+            workspace.read_with(visual, |w, cx| {
+                w.active_menu_document()
+                    .unwrap()
+                    .text()
+                    .unwrap()
+                    .read(cx)
+                    .markdown_snapshot()
+                    .unwrap()
+                    .rope
+                    .to_string()
+            })
+        };
+        let menu = |visual: &mut VisualTestContext, key| {
+            click(visual, "title-app-icon");
+            click(visual, "app-menu-item-settings.images");
+            click(visual, key);
+            visual.run_until_parked();
+        };
+        menu(visual, "app-menu-item-hosting.upload_all");
+        visual.simulate_prompt_answer(i18n::t!("common.cancel"));
+        visual.run_until_parked();
+        assert_eq!(content(visual), original);
+        visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-shift-p"
+        } else {
+            "ctrl-shift-p"
+        });
+        visual.simulate_input("Copy Markdown for publishing");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        visual.simulate_prompt_answer(i18n::t!("hosting.continue"));
+        visual.run_until_parked();
+        assert!(!visual.has_pending_prompt());
+        let published = visual.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert_eq!(
+            published
+                .matches("https://example.invalid/hosted.png")
+                .count(),
+            2
+        );
+        assert_eq!(content(visual), original);
+        menu(visual, "app-menu-item-hosting.export");
+        visual.simulate_new_path_selection(|_| Some(source.clone()));
+        visual.run_until_parked();
+        assert!(!visual.has_pending_prompt());
+        assert!(visual.debug_bounds("project-error-notification").is_some());
+        click(visual, "dismiss-project-error");
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+        let target = dir.path().join("published.md");
+        menu(visual, "app-menu-item-hosting.export");
+        visual.simulate_new_path_selection(|_| Some(target.clone()));
+        visual.run_until_parked();
+        visual.simulate_prompt_answer(i18n::t!("hosting.continue"));
+        visual.run_until_parked();
+        assert!(!visual.has_pending_prompt());
+        assert_eq!(std::fs::read_to_string(target).unwrap(), published);
+        assert_eq!(content(visual), original);
+        menu(visual, "app-menu-item-hosting.upload_all");
+        visual.simulate_prompt_answer(i18n::t!("hosting.continue"));
+        visual.run_until_parked();
+        assert!(!visual.has_pending_prompt());
+        assert!(visual.debug_bounds("workspace-notice").is_some());
+        workspace.read_with(visual, |w, cx| {
+            let editor = w.active_menu_document().unwrap().text().unwrap().read(cx);
+            let message = i18n::t!("hosting.uploaded", count = 1);
+            assert_eq!(w.transient_notice.as_ref().unwrap().0.to_string(), message);
+            assert_ne!(editor.status_summary(), message);
+        });
+        click(visual, "dismiss-workspace-notice");
+        assert!(visual.debug_bounds("workspace-notice").is_none());
+        assert_eq!(content(visual), published);
+        visual.simulate_keystrokes("ctrl-z");
+        assert_eq!(content(visual), original);
+        assert!(image.is_file());
+    }
+
+    #[gpui::test]
     fn file_menu_exports_the_unsaved_snapshot_without_saving_the_tab(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let dir = tempfile::tempdir().unwrap();
@@ -553,19 +743,19 @@ mod tests {
         std::fs::write(&path, "note").unwrap();
         let (workspace, visual) =
             cx.add_window_view(|window, cx| Workspace::new(vec![], window, cx));
-        let groups = |w: &Workspace| {
+        let groups = |w: &Workspace, cx: &gpui::App| {
             Category::Recent
-                .items(w)
+                .items(w, cx)
                 .into_iter()
                 .map(|item| item.separator)
                 .collect::<Vec<_>>()
         };
         workspace.update_in(visual, |w, window, cx| {
-            assert_eq!(groups(w), [false, true]);
+            assert_eq!(groups(w, cx), [false, true]);
             w.open_path(path.clone(), window, cx);
-            assert_eq!(groups(w), [false, true, true]);
+            assert_eq!(groups(w, cx), [false, true, true]);
             w.open_path(dir.path().into(), window, cx);
-            assert_eq!(groups(w), [false, true, true, true]);
+            assert_eq!(groups(w, cx), [false, true, true, true]);
         });
         visual.run_until_parked();
         workspace.update_in(visual, |w, window, cx| w.close_tab(w.active, window, cx));
@@ -591,8 +781,8 @@ mod tests {
         click(visual, "title-app-icon");
         click(visual, "app-menu-item-app_menu.open_recent");
         click(visual, "app-menu-item-app_menu.clear_recent");
-        workspace.read_with(visual, |w, _| {
-            assert_eq!(groups(w), [false, true]);
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(groups(w, cx), [false, true]);
             assert_eq!(w.tabs.len(), 1);
             assert_eq!(w.folders.roots.len(), 1);
         });
@@ -758,10 +948,10 @@ mod tests {
             visual.debug_bounds("app-menu-dropdown").unwrap().left(),
             visual.debug_bounds("app_menu.file").unwrap().left()
         );
-        workspace.read_with(visual, |workspace, _| {
+        workspace.read_with(visual, |workspace, cx| {
             let menu = &workspace.app_menu.as_ref().unwrap().panels[0];
             assert!(menu.category == Category::File);
-            let items = menu.category.items(workspace);
+            let items = menu.category.items(workspace, cx);
             // After Quit and Settings, skip disabled document commands.
             assert_eq!(items[menu.selected.unwrap()].id, "app_menu.open_recent");
         });

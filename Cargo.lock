@@ -1818,6 +1818,7 @@ dependencies = [
  "gpui_platform",
  "i18n",
  "image",
+ "image_hosting",
  "language",
  "media",
  "mermaid",
@@ -3809,6 +3810,24 @@ checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
 dependencies = [
  "byteorder-lite",
  "quick-error 2.0.1",
+]
+
+[[package]]
+name = "image_hosting"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "drawing",
+ "file_paths",
+ "i18n",
+ "image",
+ "language",
+ "media",
+ "settings",
+ "shlex",
+ "tempfile",
+ "text",
+ "url",
 ]
 
 [[package]]
@@ -7246,6 +7265,7 @@ dependencies = [
  "editor",
  "gpui",
  "i18n",
+ "image_hosting",
  "settings",
  "tempfile",
  "theme",
@@ -10271,6 +10291,7 @@ dependencies = [
  "grep-searcher",
  "i18n",
  "ignore",
+ "image_hosting",
  "media",
  "note_comments",
  "notify",

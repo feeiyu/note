@@ -40,13 +40,13 @@ pub struct LoadedImage {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-enum ImageSource {
+pub enum ImageSource {
     Local(PathBuf),
     Remote(Url),
 }
 
 impl ImageSource {
-    fn resolve(destination: &str, document: Option<&Path>) -> Result<Self, Message> {
+    pub fn resolve(destination: &str, document: Option<&Path>) -> Result<Self, Message> {
         if let Some((scheme, _)) = destination.split_once("://")
             && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         {
@@ -283,7 +283,7 @@ fn render_image(mut pixels: image::RgbaImage, natural: (u32, u32)) -> LoadedImag
     }
 }
 
-fn download_image(url: &Url) -> Result<Vec<u8>, Message> {
+pub fn download_image(url: &Url) -> Result<Vec<u8>, Message> {
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         ureq::Agent::config_builder()
             .max_redirects(5)

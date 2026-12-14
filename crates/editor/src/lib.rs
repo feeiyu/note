@@ -15,6 +15,7 @@ mod folding;
 mod formatting;
 mod front_matter;
 mod highlight;
+mod image_actions;
 mod image_paste;
 mod images;
 mod inline_preview;
@@ -67,6 +68,7 @@ mod vim_yank;
 
 pub use comments::CommentSnapshot;
 pub use formatting::Paragraph;
+pub use image_hosting::ImageAction;
 pub use insertion::Block;
 pub use interaction::Command;
 pub use outline_tree::OutlineFolds;
@@ -95,6 +97,9 @@ pub struct DraggedEntry(pub PathBuf);
 pub struct OpenDroppedFiles(pub ExternalPaths);
 
 pub enum EditorEvent {
+    Images(ImageAction),
+    ImageTransferNotice(i18n::Message),
+    ImageTransferFailed(i18n::Message),
     OpenFiles(Vec<PathBuf>),
     OpenMarkdownLink {
         path: PathBuf,
@@ -191,6 +196,7 @@ pub struct Editor {
     media_prefetch: media_prefetch::ScrollDirection,
     media_tasks: media_tasks::Tasks,
     image_paste: Option<Arc<()>>,
+    transfers: image_actions::Transfers,
     mermaid_inspector: Option<mermaid_inspector::Inspection>,
     mermaid_detail_running: bool,
     requested: Option<(u64, Viewport)>,
@@ -383,6 +389,7 @@ impl Editor {
             media_prefetch: Default::default(),
             media_tasks: Default::default(),
             image_paste: None,
+            transfers: Default::default(),
             mermaid_inspector: None,
             mermaid_detail_running: false,
             requested: None,
@@ -898,6 +905,7 @@ impl Editor {
     }
 
     fn finish_document_edit(&mut self, edits: &[text::InputEdit], cx: &mut Context<Self>) {
+        self.transfers.rebase(edits);
         // All editor-facing invalidations are for the final document. During
         // a batch only source anchors and cached syntax need intermediate edits.
         self.outline_revision = None;
@@ -1068,6 +1076,7 @@ impl Editor {
         self.painted.clear();
         self.vim_yank = None;
         self.image_paste = None;
+        self.transfers = Default::default();
         self.status = i18n::t!("status.opening", path = i18n::display_path(&path));
         let io_path = path.clone();
         let task = cx

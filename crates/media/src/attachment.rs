@@ -65,15 +65,8 @@ fn create_image_file(
     }
 }
 
-/// Sniff actual bytes, not the clipboard MIME label or source extension.
-/// `target` is absolute or relative to the document. Run off the UI thread.
-pub fn prepare_attachment(
-    document: &Path,
-    target: &Path,
-    inserted_at: chrono::NaiveDateTime,
-    bytes: &[u8],
-) -> Result<Attachment, Message> {
-    let extension = if looks_like_svg(bytes) {
+pub fn image_extension(bytes: &[u8]) -> Result<&'static str, Message> {
+    Ok(if looks_like_svg(bytes) {
         decode_svg(bytes)?;
         ".svg"
     } else {
@@ -86,7 +79,18 @@ pub fn prepare_attachment(
             image::ImageFormat::Ico => ".ico",
             _ => return Err(Message::new("media.supported_formats")),
         }
-    };
+    })
+}
+
+/// Sniff actual bytes, not the clipboard MIME label or source extension.
+/// `target` is absolute or relative to the document. Run off the UI thread.
+pub fn prepare_attachment(
+    document: &Path,
+    target: &Path,
+    inserted_at: chrono::NaiveDateTime,
+    bytes: &[u8],
+) -> Result<Attachment, Message> {
+    let extension = image_extension(bytes)?;
     let directory = if target.is_absolute() {
         let directory: PathBuf = target.components().collect();
         ensure_directory(&directory)?;
