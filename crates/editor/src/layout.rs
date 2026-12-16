@@ -313,7 +313,7 @@ impl TextLayout {
         let base = TextRun {
             len: rich.text.len(),
             font: font(if code {
-                typography.code_font_family.clone()
+                typography.code_family().to_owned()
             } else {
                 typography.buffer_font_family.clone()
             }),
@@ -400,7 +400,7 @@ impl TextLayout {
                 })
                 .into();
                 if style == MarkdownStyle::Code {
-                    run.font = font(typography.code_font_family.clone());
+                    run.font = font(typography.code_family().to_owned());
                     if let Some(previous) = inline_code.last_mut()
                         && previous.end == range[0]
                     {
@@ -553,7 +553,7 @@ impl TextLayout {
             ),
             base_font_spec: base.font.clone(),
             shaping_runs: runs,
-            code_font: font(typography.code_font_family.clone()),
+            code_font: font(typography.code_family().to_owned()),
             code_font_size: f32::from(typography.code_font_size),
             lines,
             visuals,
@@ -1742,7 +1742,7 @@ mod tests {
             for family in ["DejaVu Sans", "Liberation Sans"] {
                 let typography = settings::Typography {
                     buffer_font_family: family.into(),
-                    code_font_family: "DejaVu Sans Mono".into(),
+                    code_font_family: Some("DejaVu Sans Mono".into()),
                     ..Default::default()
                 };
                 for monospace in [false, true] {
@@ -1776,7 +1776,7 @@ mod tests {
                         );
                         let hint = &layout.prediction().unwrap().parts[1].layout;
                         let expected = override_font.as_deref().unwrap_or(if monospace {
-                            &typography.code_font_family
+                            typography.code_family()
                         } else {
                             &typography.buffer_font_family
                         });

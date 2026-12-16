@@ -264,6 +264,7 @@ impl Editor {
 
     fn sync_typography(&mut self, cx: &App) {
         let next = self.resolved_typography(cx);
+        self.sync_media_fonts(&next);
         let tab_width = usize::from(settings::get(cx).tab_size);
         if self.typography == next && self.tab_width == tab_width {
             return;
@@ -286,6 +287,13 @@ impl Editor {
         self.context_menu = None;
         self.dragging = false;
         self.pending_scroll = None;
+    }
+
+    fn sync_media_fonts(&mut self, typography: &settings::Typography) {
+        self.mermaid
+            .set_font_family(typography.mermaid_family(), &mut self.retired_images);
+        self.images
+            .set_svg_font(typography.svg_family(), &mut self.retired_images);
     }
 
     pub fn new(path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {

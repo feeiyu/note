@@ -83,7 +83,6 @@ xdotool、截图定位、保存重试、闪烁等待服务的逻辑不迁入产�
 | `image_paste_smoke.py` | 外部 xclip 所有者到应用的原生 PNG 剪贴板传输；GPUI 测试剪贴板不验证该协议 |
 | `test_code_block_flicker.py`、`test_mermaid_smoke.py`、`test_theme_smoke.py`、`test_native_session.py` | 上述诊断工具仍在使用的像素 oracle 自测；不是产品用例，不机械翻译为 GPUI |
 | `compare_mermaid_reference.py`、`mermaid_reference_main.rs` | 隔离的上游 renderer 对照工具，不是 UI 事件测试 |
-| `vendor_mermaid_fonts.py` | 资源生成工具，不是测试 |
 | `package_release.py`、`test_package_release.py` | 发布归档及平台格式校验，与 GPUI 无关，release CI 仍依赖它们 |
 
 剩余 Python 辅助逻辑可运行：

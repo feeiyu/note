@@ -20,7 +20,8 @@
 | 配置 | 生效范围 | 约束 |
 | --- | --- | --- |
 | `buffer_font_family`、`buffer_font_size` | 正文、标题、表格 | 字号 10–48 逻辑像素，标题保持比例；本机字体列表与系统回退 |
-| `code_font_family`、`code_font_size` | 源码、代码块；行内代码使用代码字体 | 字号 10–48；行内代码保持段落字号 |
+| `code_font_family`、`code_font_size` | 源码、代码块、行内代码和 PDF 中的代码 | 字体默认跟随正文；字号 10–48；行内代码保持段落字号 |
+| `mermaid_font_family`、`svg_font_family`、`pdf_font_family` | Mermaid 标签、SVG 默认字体、PDF 正文与标题 | 各自默认跟随正文字体，也可独立指定 |
 | `theme_overrides.<主题名>.markdown` | 正文、代码、标题、列表、引用、表格行高，以及引用边框/间距、代码内边距 | 主题参数，行高 16–96；实际行高还满足字号和字形度量要求，见 [主题说明](themes.md) |
 
 排版参数改变时统一清理测量缓存和滚动高度索引；光标、选区、命中测试、IME、

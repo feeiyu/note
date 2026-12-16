@@ -522,10 +522,17 @@ pub struct Typography {
     pub buffer_font_family: String,
     #[serde(deserialize_with = "deserialize_font_size")]
     pub buffer_font_size: u8,
-    #[serde(deserialize_with = "deserialize_font_family")]
-    pub code_font_family: String,
+    /// `None` follows the prose family, without inheriting its size.
+    #[serde(deserialize_with = "deserialize_font_override")]
+    pub code_font_family: Option<String>,
     #[serde(deserialize_with = "deserialize_font_size")]
     pub code_font_size: u8,
+    #[serde(deserialize_with = "deserialize_font_override")]
+    pub mermaid_font_family: Option<String>,
+    #[serde(deserialize_with = "deserialize_font_override")]
+    pub svg_font_family: Option<String>,
+    #[serde(deserialize_with = "deserialize_font_override")]
+    pub pdf_font_family: Option<String>,
     /// Resolved theme geometry, never serialized as editor preferences.
     #[serde(skip)]
     pub document: theme::DocumentStyle,
@@ -540,14 +547,41 @@ impl Default for Typography {
         Self {
             buffer_font_family: "DejaVu Sans".into(),
             buffer_font_size: 16,
-            code_font_family: "DejaVu Sans Mono".into(),
+            code_font_family: None,
             code_font_size: 14,
+            mermaid_font_family: None,
+            svg_font_family: None,
+            pdf_font_family: None,
             document: Default::default(),
         }
     }
 }
 
 impl Typography {
+    pub fn code_family(&self) -> &str {
+        self.code_font_family
+            .as_deref()
+            .unwrap_or(&self.buffer_font_family)
+    }
+
+    pub fn mermaid_family(&self) -> &str {
+        self.mermaid_font_family
+            .as_deref()
+            .unwrap_or(&self.buffer_font_family)
+    }
+
+    pub fn svg_family(&self) -> &str {
+        self.svg_font_family
+            .as_deref()
+            .unwrap_or(&self.buffer_font_family)
+    }
+
+    pub fn pdf_family(&self) -> &str {
+        self.pdf_font_family
+            .as_deref()
+            .unwrap_or(&self.buffer_font_family)
+    }
+
     pub fn font_size(&self, code: bool, heading: u8) -> f32 {
         if code {
             f32::from(self.code_font_size)
@@ -579,8 +613,11 @@ impl Typography {
 
     fn validate(&self) -> Result<(), String> {
         for (key, value) in [
-            ("buffer_font_family", &self.buffer_font_family),
-            ("code_font_family", &self.code_font_family),
+            ("buffer_font_family", self.buffer_font_family.as_str()),
+            ("code_font_family", self.code_family()),
+            ("mermaid_font_family", self.mermaid_family()),
+            ("svg_font_family", self.svg_family()),
+            ("pdf_font_family", self.pdf_family()),
         ] {
             if !valid_font_family(value) {
                 return Err(i18n::t!("validation.font", key = key));
@@ -622,6 +659,21 @@ impl Settings {
 
 fn valid_font_family(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+}
+
+fn deserialize_font_override<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(deserializer)?;
+    if value
+        .as_deref()
+        .is_some_and(|name| !valid_font_family(name))
+    {
+        return Err(serde::de::Error::custom(i18n::t!(
+            "validation.invalid_font"
+        )));
+    }
+    Ok(value)
 }
 
 fn deserialize_font_family<'de, D: serde::Deserializer<'de>>(
@@ -1344,6 +1396,44 @@ mod tests {
     }
 
     #[test]
+    fn font_overrides_follow_prose_until_explicitly_set() {
+        let mut value: Settings =
+            serde_json::from_str(r#"{"buffer_font_family":"First"}"#).unwrap();
+        let t = &mut value.typography;
+        assert_eq!(
+            [
+                t.code_family(),
+                t.mermaid_family(),
+                t.svg_family(),
+                t.pdf_family()
+            ],
+            ["First"; 4]
+        );
+        t.code_font_family = Some("First".into());
+        t.svg_font_family = Some("Vector".into());
+        t.buffer_font_family = "Second".into();
+        assert_eq!(
+            [
+                t.code_family(),
+                t.mermaid_family(),
+                t.svg_family(),
+                t.pdf_family()
+            ],
+            ["First", "Second", "Vector", "Second"]
+        );
+        let mut json = serde_json::to_value(&value).unwrap();
+        assert!(json["pdf_font_family"].is_null());
+        assert_eq!(
+            serde_json::from_value::<Settings>(json.clone()).unwrap(),
+            value
+        );
+        json["code_font_family"] = serde_json::Value::Null;
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.typography.code_family(), "Second");
+        assert_eq!(restored.typography.code_font_size, 14);
+    }
+
+    #[test]
     fn typography_is_flat_compatible_validated_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"theme":"light","future":42}"#).unwrap();
         assert_eq!(old.typography, Typography::default());
@@ -1369,6 +1459,9 @@ mod tests {
             ("buffer_font_size", "16.5"),
             ("buffer_font_family", "\"  \""),
             ("code_font_family", "\"bad\\nfont\""),
+            ("mermaid_font_family", "\"\""),
+            ("svg_font_family", "\"bad\\nfont\""),
+            ("pdf_font_family", "42"),
         ] {
             assert!(
                 serde_json::from_str::<Settings>(&format!("{{\"{key}\":{invalid}}}")).is_err(),

@@ -39,6 +39,7 @@ fn supports_raster(format: ImageFormat) -> bool {
 pub struct LoadedImage {
     pub image: Arc<RenderImage>,
     pub natural: (u32, u32),
+    pub is_svg: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -104,6 +105,7 @@ impl Downloads {
 /// A bounded, viewport-driven image cache. Dispatch limits belong to the host.
 #[derive(Default)]
 pub struct ImageCache {
+    svg_font: Option<Arc<str>>,
     downloads: Arc<Mutex<Downloads>>,
     entries: Vec<Entry>,
     // Frame order: on-screen requests first, then nearest prefetch requests.
@@ -113,6 +115,7 @@ pub struct ImageCache {
 /// Opaque ticket tied to a particular cache entry, not just a reusable path.
 #[derive(Clone)]
 pub struct ImageJob {
+    svg_font: Option<Arc<str>>,
     downloads: Arc<Mutex<Downloads>>,
     source: ImageSource,
     token: Arc<()>,
@@ -121,7 +124,7 @@ pub struct ImageJob {
 impl ImageJob {
     pub fn run(&self) -> Result<LoadedImage, Message> {
         match &self.source {
-            ImageSource::Local(path) => load_image(path),
+            ImageSource::Local(path) => load_image_with_font(path, self.svg_font.as_deref()),
             ImageSource::Remote(url) => {
                 let cached = self.downloads.lock().unwrap().get(url);
                 let bytes = match cached {
@@ -135,14 +138,50 @@ impl ImageJob {
                         result?
                     }
                 };
-                let (pixels, natural) = decode_pixels(&bytes)?;
-                Ok(render_image(pixels, natural))
+                render_image(&bytes, self.svg_font.as_deref())
             }
         }
     }
 }
 
 impl ImageCache {
+    /// An expanded SVG follows subsequent decodes of the same attachment.
+    pub fn svg_source(&self, image: &LoadedImage) -> Option<ImageSource> {
+        if !image.is_svg {
+            return None;
+        }
+        self.entries.iter().find_map(|entry| {
+            let loaded = entry.result.as_ref()?.as_ref().ok()?;
+            Arc::ptr_eq(&image.image, &loaded.image).then(|| entry.source.clone())
+        })
+    }
+
+    pub fn cached_image(&self, source: &ImageSource) -> Option<LoadedImage> {
+        self.entries
+            .iter()
+            .find(|entry| &entry.source == source)?
+            .result
+            .as_ref()?
+            .as_ref()
+            .ok()
+            .cloned()
+    }
+
+    pub fn set_svg_font(&mut self, family: &str, retired: &mut RetiredImages) {
+        if self.svg_font.as_deref() != Some(family) {
+            // Identify SVG by content, not by the path or URL. Keep ordinary
+            // rasters, downloads and in-flight requests across font changes.
+            for entry in &mut self.entries {
+                if let Some(Ok(image)) =
+                    entry.result.take_if(|r| r.as_ref().is_ok_and(|i| i.is_svg))
+                {
+                    retired.retire(image.image);
+                }
+            }
+            self.svg_font = Some(family.into());
+        }
+    }
+
     pub fn begin_frame(&mut self) {
         self.requested.clear();
     }
@@ -209,6 +248,7 @@ impl ImageCache {
         let entry = &mut self.entries[index];
         entry.dispatched = true;
         Some(ImageJob {
+            svg_font: self.svg_font.clone(),
             downloads: self.downloads.clone(),
             source: entry.source.clone(),
             token: entry.token.clone(),
@@ -229,6 +269,14 @@ impl ImageCache {
             .find(|e| e.dispatched && Arc::ptr_eq(&e.token, &job.token))
         {
             entry.dispatched = false;
+            if job.svg_font != self.svg_font
+                && let Ok(image) = &result
+                && image.is_svg
+            {
+                retired.retire(image.image.clone());
+                // Leave the entry ready for redispatch with the current font.
+                return true;
+            }
             entry.result = Some(result);
             return true;
         }
@@ -270,19 +318,25 @@ pub fn resolve_image(destination: &str, document: Option<&Path>) -> Result<PathB
 
 /// Load and downsample off the UI thread, preserving the natural dimensions.
 pub fn load_image(path: &Path) -> Result<LoadedImage, Message> {
-    let (pixels, natural) = load_image_pixels(path)?;
-    Ok(render_image(pixels, natural))
+    load_image_with_font(path, None)
 }
 
-fn render_image(mut pixels: image::RgbaImage, natural: (u32, u32)) -> LoadedImage {
+pub fn load_image_with_font(path: &Path, svg_font: Option<&str>) -> Result<LoadedImage, Message> {
+    render_image(&read_image_file(path)?, svg_font)
+}
+
+fn render_image(bytes: &[u8], svg_font: Option<&str>) -> Result<LoadedImage, Message> {
+    let is_svg = looks_like_svg(bytes);
+    let (mut pixels, natural) = decode_pixels(bytes, is_svg, svg_font)?;
     // RenderImage expects unpremultiplied BGRA, not image's RGBA.
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    LoadedImage {
+    Ok(LoadedImage {
         image: Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
         natural,
-    }
+        is_svg,
+    })
 }
 
 pub fn download_image(url: &Url) -> Result<Vec<u8>, Message> {
@@ -314,7 +368,15 @@ fn download_error(error: reqwest::Error) -> Message {
 /// Bounded, straight RGBA pixels and natural dimensions. PDF and screen
 /// rendering must apply the same file limits and SVG resource policy.
 pub fn load_image_pixels(path: &Path) -> Result<(image::RgbaImage, (u32, u32)), Message> {
-    decode_pixels(&read_image_file(path)?)
+    load_image_pixels_with_font(path, None)
+}
+
+pub fn load_image_pixels_with_font(
+    path: &Path,
+    svg_font: Option<&str>,
+) -> Result<(image::RgbaImage, (u32, u32)), Message> {
+    let bytes = read_image_file(path)?;
+    decode_pixels(&bytes, looks_like_svg(&bytes), svg_font)
 }
 
 /// Shared bounded file read for preview and import. Callers validate the content.
@@ -366,9 +428,13 @@ pub(super) fn looks_like_svg(bytes: &[u8]) -> bool {
     })
 }
 
-fn decode_pixels(bytes: &[u8]) -> Result<(image::RgbaImage, (u32, u32)), Message> {
-    let (decoded, natural) = if looks_like_svg(bytes) {
-        decode_svg(bytes)?
+fn decode_pixels(
+    bytes: &[u8],
+    is_svg: bool,
+    svg_font: Option<&str>,
+) -> Result<(image::RgbaImage, (u32, u32)), Message> {
+    let (decoded, natural) = if is_svg {
+        decode_svg_with_font(bytes, svg_font)?
     } else {
         let (decoded, _) = decode_image(bytes)?;
         let natural = (decoded.width(), decoded.height());
@@ -386,19 +452,18 @@ fn decode_pixels(bytes: &[u8]) -> Result<(image::RgbaImage, (u32, u32)), Message
 /// SVG previews are rasterized off-thread. Never resolve external files, URLs,
 /// data images or scripts, even when the SVG lives beside the document.
 pub(super) fn decode_svg(bytes: &[u8]) -> Result<(image::DynamicImage, (u32, u32)), Message> {
+    decode_svg_with_font(bytes, None)
+}
+
+fn decode_svg_with_font(
+    bytes: &[u8],
+    family: Option<&str>,
+) -> Result<(image::DynamicImage, (u32, u32)), Message> {
     use resvg::{tiny_skia, usvg};
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(Message::new("media.svg_limit"));
     }
-    let options = usvg::Options {
-        fontdb: mermaid::svg_font_database(),
-        font_family: "IBM Plex Sans".into(),
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..Default::default()
-    };
+    let options = mermaid::svg_options(family);
     let tree =
         usvg::Tree::from_data(bytes, &options).map_err(|_| Message::new("media.decode_failed"))?;
     let width = tree.size().width();
@@ -548,11 +613,53 @@ mod tests {
 
     fn picture() -> LoadedImage {
         LoadedImage {
+            is_svg: false,
             image: Arc::new(RenderImage::new(vec![image::Frame::new(
                 image::RgbaImage::new(1, 1),
             )])),
             natural: (1, 1),
         }
+    }
+
+    #[test]
+    fn changing_svg_font_redecodes_only_vector_images_including_late_results() {
+        let mut cache = ImageCache::default();
+        let mut retired = RetiredImages::default();
+        let document = Some(Path::new("/notes/note.md"));
+        cache.set_svg_font("First", &mut retired);
+        for name in ["photo.png", "vector.img", "late.svg"] {
+            cache.request(name, document, &mut retired).unwrap();
+        }
+        let photo = cache.next_job().unwrap();
+        let vector = cache.next_job().unwrap();
+        let late = cache.next_job().unwrap();
+        let svg = || LoadedImage {
+            is_svg: true,
+            ..picture()
+        };
+        cache.finish(photo, Ok(picture()), &mut retired);
+        cache.finish(vector, Ok(svg()), &mut retired);
+        cache.set_svg_font("Second", &mut retired);
+        cache.finish(late, Ok(svg()), &mut retired);
+        assert!(
+            cache
+                .request("photo.png", document, &mut retired)
+                .unwrap()
+                .is_some()
+        );
+        for name in ["vector.img", "late.svg"] {
+            assert!(
+                cache
+                    .request(name, document, &mut retired)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                cache.next_job().unwrap().svg_font.as_deref(),
+                Some("Second")
+            );
+        }
+        assert!(cache.next_job().is_none());
     }
 
     #[test]

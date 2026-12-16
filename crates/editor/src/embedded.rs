@@ -188,6 +188,7 @@ impl Editor {
     fn embedded_typography(&mut self, zoom: f64, cx: &App) {
         self.embedded.as_mut().unwrap().zoom = zoom;
         let typography = self.resolved_typography(cx);
+        self.sync_media_fonts(&typography);
         if self.typography != typography {
             self.typography = typography;
             self.layout_width = None;

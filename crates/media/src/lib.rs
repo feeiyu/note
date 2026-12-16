@@ -13,7 +13,8 @@ pub use attachment::{Attachment, image_extension, prepare_attachment};
 pub use formula::{FormulaCache, FormulaImage, FormulaJob, FormulaView, formula_svg};
 pub use images::{
     ImageCache, ImageJob, ImageSource, LoadedImage, MAX_IMAGE_FILE_BYTES, decode_image,
-    download_image, is_image_path, load_image, load_image_pixels, read_image_file, resolve_image,
+    download_image, is_image_path, load_image, load_image_pixels, load_image_pixels_with_font,
+    load_image_with_font, read_image_file, resolve_image,
 };
 pub use inspector::{DetailJob, Inspector, InspectorEvent, InspectorPlacement};
 pub use mermaid::{DiagramImage, DiagramJob, DiagramView, MermaidCache, print_diagram_svg};

@@ -46,6 +46,7 @@ struct Location {
 /// Content/theme-keyed cache with bounded last-good previews.
 #[derive(Default)]
 pub struct MermaidCache {
+    font_family: Option<Arc<str>>,
     entries: VecDeque<Entry>,
     requested: Vec<Key>,
     locations: VecDeque<Location>,
@@ -54,6 +55,7 @@ pub struct MermaidCache {
 #[derive(Clone)]
 pub struct DiagramJob {
     key: Key,
+    font_family: Option<Arc<str>>,
     control: OperationControl,
 }
 
@@ -63,8 +65,9 @@ impl DiagramJob {
         // Only the cancellation handle is shared. A failed renderer is never reused.
         let control = std::panic::AssertUnwindSafe(&self.control);
         let key = &self.key;
+        let family = self.font_family.as_deref();
         std::panic::catch_unwind(move || {
-            ::mermaid::render_with_control(&key.source, key.palette, (*control).clone())
+            ::mermaid::render_with_control(&key.source, key.palette, family, (*control).clone())
         })
         .unwrap_or_else(|_| Err(i18n::Message::new("media.renderer_failed")))
         .map(DiagramImage::from_raster)
@@ -93,10 +96,12 @@ fn diagram_palette(theme: &theme::Theme) -> Palette {
 }
 
 /// Use the light document palette on paper regardless of the window theme.
-pub fn print_diagram_svg(source: &str) -> Option<String> {
-    std::panic::catch_unwind(|| ::mermaid::render_svg(source, diagram_palette(&theme::LIGHT)))
-        .ok()?
-        .ok()
+pub fn print_diagram_svg(source: &str, family: &str) -> Option<String> {
+    std::panic::catch_unwind(|| {
+        ::mermaid::render_svg_with_font(source, diagram_palette(&theme::LIGHT), Some(family))
+    })
+    .ok()?
+    .ok()
 }
 
 fn pending_view(fallback: Option<DiagramImage>) -> DiagramView {
@@ -106,6 +111,13 @@ fn pending_view(fallback: Option<DiagramImage>) -> DiagramView {
 }
 
 impl MermaidCache {
+    pub fn set_font_family(&mut self, family: &str, retired: &mut RetiredImages) {
+        if self.font_family.as_deref() != Some(family) {
+            self.clear(retired);
+            self.font_family = Some(family.into());
+        }
+    }
+
     pub fn begin_frame(&mut self) {
         self.requested.clear();
     }
@@ -256,6 +268,7 @@ impl MermaidCache {
         entry.dispatched = true;
         Some(DiagramJob {
             key: entry.key.clone(),
+            font_family: self.font_family.clone(),
             control: entry.control.clone(),
         })
     }
@@ -341,6 +354,26 @@ mod tests {
         let id = result.as_ref().unwrap().image.id;
         assert!(cache.finish(job, result, retired));
         id
+    }
+
+    #[test]
+    fn font_change_cancels_old_diagram_jobs_and_updates_prefetch() {
+        let mut cache = MermaidCache::default();
+        let mut retired = RetiredImages::default();
+        let d = diagram();
+        cache.set_font_family("First", &mut retired);
+        cache.request(&d, &theme::DARK, &mut retired);
+        let old = cache.next_job().unwrap();
+        cache.set_font_family("First", &mut retired);
+        assert!(!old.control.is_cancelled());
+        cache.set_font_family("Second", &mut retired);
+        assert!(old.control.is_cancelled());
+        cache.prefetch(&d, &theme::DARK, &mut retired);
+        assert_eq!(
+            cache.next_job().unwrap().font_family.as_deref(),
+            Some("Second")
+        );
+        assert!(!cache.finish(old, Err("stale".into()), &mut retired));
     }
 
     #[test]

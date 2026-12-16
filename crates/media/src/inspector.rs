@@ -210,6 +210,9 @@ impl Inspector {
 
     pub fn update_image(&mut self, image: LoadedImage, cx: &mut Context<Self>) {
         debug_assert!(self.diagram.is_none());
+        if Arc::ptr_eq(&self.image().image, &image.image) {
+            return;
+        }
         self.replace_image(image.into());
         self.retired.collect(cx);
         cx.notify();
@@ -607,6 +610,7 @@ mod tests {
 
     fn sample_image() -> LoadedImage {
         LoadedImage {
+            is_svg: false,
             image: Arc::new(RenderImage::new(vec![image::Frame::new(
                 image::RgbaImage::new(800, 400),
             )])),
@@ -881,6 +885,7 @@ mod tests {
                 LoadedImage {
                     image,
                     natural: (1, 1),
+                    is_svg: false,
                 },
                 InspectorPlacement::Overlay,
                 cx.focus_handle(),

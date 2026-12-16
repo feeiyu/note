@@ -1,3 +1,4 @@
+use i18n::Message;
 use std::sync::LazyLock;
 use typst::{
     Library, LibraryExt, World,
@@ -13,14 +14,6 @@ static TEMPLATE: LazyLock<Source> = LazyLock::new(|| Source::detached(include_st
 static FONTS: LazyLock<FontStore> = LazyLock::new(|| {
     let mut store = FontStore::new();
     store.extend(fonts::system());
-    for face in mermaid::BUNDLED_FONTS {
-        let font = Font::new(Bytes::new(face), 0).expect("bundled IBM Plex Sans");
-        // The semibold faces also have a legacy family name "IBM Plex Sans
-        // SmBld". Group the four bundled weights/styles under one print family.
-        let mut info = font.info().clone();
-        info.family = "IBM Plex Sans".into();
-        store.push((font, info));
-    }
     store
 });
 
@@ -29,23 +22,46 @@ static FONTS: LazyLock<FontStore> = LazyLock::new(|| {
 pub(super) struct PrintWorld(LazyHash<Library>);
 
 impl PrintWorld {
-    pub(super) fn new(body: Array) -> Self {
-        let available = |names: &[&str]| -> Array {
-            names
-                .iter()
-                .copied()
-                .filter(|n| FONTS.book().contains_family(&n.to_lowercase()))
-                .map(IntoValue::into_value)
-                .collect()
-        };
+    pub(super) fn new(body: Array, typography: &settings::Typography) -> Result<Self, Message> {
+        let book = FONTS.book();
+        let installed = |name: &&str| book.contains_family(&name.to_lowercase());
+        let preferred = typography.pdf_family();
+        let mut sans: Vec<_> = std::iter::once(preferred)
+            .chain(
+                mermaid::SANS_FAMILIES
+                    .iter()
+                    .copied()
+                    .filter(|name| *name != preferred),
+            )
+            .filter(installed)
+            .collect();
+        if sans.is_empty() {
+            let fallback = book
+                .select_fallback(None, Default::default(), "A")
+                .and_then(|index| book.info(index))
+                .or_else(|| book.info(0))
+                .ok_or_else(|| Message::new("media.no_system_fonts"))?;
+            sans.push(&fallback.family);
+        }
+        let code = typography.code_family();
+        let mono: Array = std::iter::once(code)
+            .chain(
+                ["DejaVu Sans Mono", "Menlo", "Consolas", "Liberation Mono"]
+                    .into_iter()
+                    .filter(|name| *name != code),
+            )
+            .filter(installed)
+            .chain(sans.iter().copied().filter(|name| *name != code))
+            .map(IntoValue::into_value)
+            .collect();
         let inputs = dict!(
             "body" => body,
-            "fonts" => available(&["IBM Plex Sans", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei"]),
-            "mono" => available(&["DejaVu Sans Mono", "Menlo", "Consolas", "IBM Plex Sans"]),
+            "fonts" => sans.into_iter().map(IntoValue::into_value).collect::<Array>(),
+            "mono" => mono,
         );
-        Self(LazyHash::new(
+        Ok(Self(LazyHash::new(
             Library::builder().with_inputs(inputs).build(),
-        ))
+        )))
     }
 }
 

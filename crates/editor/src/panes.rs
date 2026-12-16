@@ -120,7 +120,7 @@ impl OutlineTitle {
                 Style::Code => {
                     fonts.push((
                         span.bytes.clone(),
-                        settings::get(cx).typography.code_font_family.clone().into(),
+                        settings::get(cx).typography.code_family().to_owned().into(),
                     ));
                     style.background_color = Some(rgb(theme.syntax.inline_code_background).into());
                 }

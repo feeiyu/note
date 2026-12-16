@@ -17,6 +17,7 @@ pub(super) struct ImageView {
     path: PathBuf,
     focus: FocusHandle,
     preview: Option<Preview>,
+    svg_font: Option<String>,
     activity: DiskActivity,
 }
 
@@ -29,6 +30,7 @@ impl ImageView {
             path,
             focus: cx.focus_handle(),
             preview: None,
+            svg_font: None,
             activity: DiskActivity::Idle,
         };
         view.refresh_from_disk(cx);
@@ -97,16 +99,25 @@ impl ImageView {
             DiskActivity::ReloadRequested | DiskActivity::PathOperation => return,
         }
         let path = self.path.clone();
+        let family = settings::get(cx).typography.svg_family().to_owned();
         let task = cx
             .background_executor()
-            .spawn(async move { media::load_image(&path) });
+            .spawn(async move { (media::load_image_with_font(&path, Some(&family)), family) });
         cx.spawn(async move |view, cx| {
-            let result = task.await;
+            let (result, family) = task.await;
             view.update(cx, |view, cx| {
                 match std::mem::replace(&mut view.activity, DiskActivity::Idle) {
                     // A newer disk event superseded the in-flight result.
                     DiskActivity::ReloadRequested => view.refresh_from_disk(cx),
                     DiskActivity::Loading => {
+                        view.svg_font = result
+                            .as_ref()
+                            .is_ok_and(|image| image.is_svg)
+                            .then_some(family);
+                        if view.svg_font_changed(cx) {
+                            view.refresh_from_disk(cx);
+                            return;
+                        }
                         view.install_preview(result, cx);
                         cx.notify();
                     }
@@ -116,6 +127,12 @@ impl ImageView {
             .ok();
         })
         .detach();
+    }
+
+    fn svg_font_changed(&self, cx: &App) -> bool {
+        self.svg_font
+            .as_deref()
+            .is_some_and(|family| family != settings::get(cx).typography.svg_family())
     }
 
     fn install_preview(&mut self, result: ImageResult, cx: &mut Context<Self>) {
@@ -143,6 +160,9 @@ impl ImageView {
 
 impl Render for ImageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.path_operation_ready() && self.svg_font_changed(cx) {
+            self.refresh_from_disk(cx);
+        }
         let theme = theme::theme(cx);
         let frame = div()
             .debug_selector(|| "image-view".into())

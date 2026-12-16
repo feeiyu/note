@@ -8,6 +8,7 @@ use ::mermaid::Diagram;
 
 pub(crate) struct Inspection {
     view: Entity<Inspector>,
+    svg_source: Option<::media::ImageSource>,
     _subscription: Subscription,
 }
 
@@ -21,7 +22,7 @@ impl Editor {
     ) {
         let retired = self.retired_images.clone();
         let view = cx.new(|cx| Inspector::for_diagram(diagram, image, retired, cx));
-        self.open_inspector(view, window, cx);
+        self.open_inspector(view, None, window, cx);
     }
 
     pub(crate) fn open_image_inspector(
@@ -30,6 +31,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let svg_source = self.images.svg_source(&image);
         let retired = self.retired_images.clone();
         let view = cx.new(|cx| {
             Inspector::for_image(
@@ -40,12 +42,13 @@ impl Editor {
                 cx,
             )
         });
-        self.open_inspector(view, window, cx);
+        self.open_inspector(view, svg_source, window, cx);
     }
 
     fn open_inspector(
         &mut self,
         view: Entity<Inspector>,
+        svg_source: Option<::media::ImageSource>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -76,6 +79,7 @@ impl Editor {
             });
         self.mermaid_inspector = Some(Inspection {
             view,
+            svg_source,
             _subscription: subscription,
         });
         cx.notify();
@@ -121,6 +125,12 @@ impl Editor {
             return;
         };
         let view = &inspector.view;
+        if let Some(source) = &inspector.svg_source {
+            if let Some(image) = self.images.cached_image(source) {
+                view.update(cx, |view, cx| view.update_image(image, cx));
+            }
+            return;
+        }
         let Some(diagram) = view.read(cx).diagram() else {
             return;
         };
@@ -191,6 +201,7 @@ mod tests {
                         image::RgbaImage::new(800, 400),
                     )])),
                     natural: (800, 400),
+                    is_svg: false,
                 },
                 window,
                 cx,
@@ -237,6 +248,7 @@ mod tests {
                             image::RgbaImage::new(100, 100),
                         )])),
                         natural: (100, 100),
+                        is_svg: false,
                     },
                     window,
                     cx,

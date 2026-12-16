@@ -1,5 +1,4 @@
 //! Measure with the same font database and shaping engine as the final SVG.
-use crate::{engine::FONT_FAMILY, svg_options};
 use i18n::Message;
 use merman::{
     OperationControl,
@@ -19,6 +18,7 @@ use std::{
 const MEASUREMENT_BUDGET: usize = 2 * 1024 * 1024;
 
 struct Measurements {
+    options: Arc<usvg::Options<'static>>,
     remaining: usize,
     widths: HashMap<String, f64>,
 }
@@ -29,7 +29,7 @@ impl Measurements {
             .font_family
             .as_deref()
             .filter(|s| !s.is_empty())
-            .unwrap_or(FONT_FAMILY);
+            .unwrap_or(&self.options.font_family);
         let weight = style.font_weight.as_deref().unwrap_or("normal");
         let variant = style.font_style.as_deref().unwrap_or("normal");
         // A single unbroken decoration spans the text advance, including spaces
@@ -51,7 +51,7 @@ impl Measurements {
             .remaining
             .checked_sub(cost)
             .ok_or_else(|| Message::new("media.diagram_text_limit"))?;
-        let tree = usvg::Tree::from_str(&probe, &svg_options()).map_err(|e| e.to_string())?;
+        let tree = usvg::Tree::from_str(&probe, &self.options).map_err(|e| e.to_string())?;
         let width = match tree.root().children().first() {
             Some(usvg::Node::Text(node)) => node
                 .layouted()
@@ -68,8 +68,10 @@ impl Measurements {
 
 pub(super) fn policy(
     control: OperationControl,
+    options: Arc<usvg::Options<'static>>,
 ) -> Result<(TextMeasurementPolicy, Arc<OnceLock<Message>>), String> {
     let cache = Mutex::new(Measurements {
+        options,
         remaining: MEASUREMENT_BUDGET,
         widths: HashMap::new(),
     });
@@ -103,6 +105,7 @@ mod tests {
     #[test]
     fn width_uses_shaping_and_cache_is_bounded_and_style_sensitive() {
         let mut cache = Measurements {
+            options: crate::svg_options(None),
             remaining: MEASUREMENT_BUDGET,
             widths: HashMap::new(),
         };

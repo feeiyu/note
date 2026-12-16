@@ -371,6 +371,9 @@ impl Page {
                 Field::BufferSize,
                 Field::CodeFont,
                 Field::CodeSize,
+                Field::MermaidFont,
+                Field::SvgFont,
+                Field::PdfFont,
             ],
             Self::ThemeStyle => &[
                 Field::LineHeight,
@@ -431,6 +434,9 @@ enum Field {
     BufferSize,
     CodeFont,
     CodeSize,
+    MermaidFont,
+    SvgFont,
+    PdfFont,
     LineHeight,
     CodeLineHeight,
     HeadingLineHeight,
@@ -474,10 +480,17 @@ impl Field {
     }
 
     fn is_font(self) -> bool {
-        matches!(
-            self,
-            Self::BufferFont | Self::CodeFont | Self::UiFont | Self::MathFont
-        )
+        matches!(self, Self::BufferFont | Self::UiFont) || self.inherited_font_label().is_some()
+    }
+
+    fn inherited_font_label(self) -> Option<&'static str> {
+        match self {
+            Self::MathFont => Some(t!("settings.follow_editor_font")),
+            Self::CodeFont | Self::MermaidFont | Self::SvgFont | Self::PdfFont => {
+                Some(t!("settings.follow_buffer_font"))
+            }
+            _ => None,
+        }
     }
 
     fn is_number(self) -> bool {
@@ -600,6 +613,9 @@ impl Field {
             Self::BufferFont => "buffer_font_family",
             Self::BufferSize => "buffer_font_size",
             Self::CodeFont => "code_font_family",
+            Self::MermaidFont => "mermaid_font_family",
+            Self::SvgFont => "svg_font_family",
+            Self::PdfFont => "pdf_font_family",
             Self::CodeSize => "code_font_size",
             Self::LineHeight => "line_height",
             Self::CodeLineHeight => "code_line_height",
@@ -669,6 +685,9 @@ impl Field {
             Self::BufferFont => "settings.buffer_font",
             Self::BufferSize => "settings.buffer_size",
             Self::CodeFont => "settings.code_font",
+            Self::MermaidFont => "settings.mermaid_font",
+            Self::SvgFont => "settings.svg_font",
+            Self::PdfFont => "settings.pdf_font",
             Self::CodeSize => "settings.code_size",
             Self::LineHeight => "settings.line_height",
             Self::CodeLineHeight => "settings.code_line_height",
@@ -728,6 +747,9 @@ impl Field {
             Self::BufferFont => "settings.buffer_font_description",
             Self::BufferSize => "settings.buffer_size_description",
             Self::CodeFont => "settings.code_font_description",
+            Self::MermaidFont => "settings.mermaid_font_description",
+            Self::SvgFont => "settings.svg_font_description",
+            Self::PdfFont => "settings.pdf_font_description",
             Self::CodeSize => "settings.code_size_description",
             Self::LineHeight => "settings.line_height_description",
             Self::CodeLineHeight => "settings.code_height_description",
@@ -791,6 +813,9 @@ impl Field {
                 | Self::BufferSize
                 | Self::CodeFont
                 | Self::CodeSize
+                | Self::MermaidFont
+                | Self::SvgFont
+                | Self::PdfFont
                 | Self::LineHeight
                 | Self::CodeLineHeight
                 | Self::HeadingLineHeight
@@ -861,9 +886,8 @@ impl Field {
                     .map(|size| (format!("{}-{size}", self.key()), size.to_string()))
                     .collect();
             }
-            Self::BufferFont | Self::CodeFont | Self::UiFont | Self::MathFont => {
-                let inherit =
-                    (self == Self::MathFont).then(|| t!("settings.follow_editor_font").to_owned());
+            field if field.is_font() => {
+                let inherit = field.inherited_font_label().map(str::to_owned);
                 return inherit
                     .iter()
                     .chain(fonts)
@@ -1012,6 +1036,12 @@ impl Field {
 
     fn selected(self, value: &settings::Settings, fonts: &[String], theme_name: &str) -> usize {
         let style = value.theme_style(theme_name);
+        let font_override = |family: &Option<String>| {
+            family
+                .as_ref()
+                .and_then(|family| fonts.iter().position(|name| name == family))
+                .map_or(0, |index| index + 1)
+        };
         match self {
             Self::Language => match value.language {
                 settings::Language::System => 0,
@@ -1054,12 +1084,7 @@ impl Field {
             Self::CardLayout => usize::from(value.interface.card_layout),
             Self::TableVerticalBorders => usize::from(value.table_vertical_borders),
             Self::MathPrediction => usize::from(value.math_prediction.enabled),
-            Self::MathFont => value
-                .math_prediction
-                .font_family
-                .as_ref()
-                .and_then(|family| fonts.iter().position(|name| name == family))
-                .map_or(0, |index| index + 1),
+            Self::MathFont => font_override(&value.math_prediction.font_family),
             Self::MathSize => {
                 usize::from(value.math_prediction.font_size - *settings::FONT_SIZES.start())
             }
@@ -1089,10 +1114,10 @@ impl Field {
                 .iter()
                 .position(|name| name == &value.typography.buffer_font_family)
                 .unwrap_or(0),
-            Self::CodeFont => fonts
-                .iter()
-                .position(|name| name == &value.typography.code_font_family)
-                .unwrap_or(0),
+            Self::CodeFont => font_override(&value.typography.code_font_family),
+            Self::MermaidFont => font_override(&value.typography.mermaid_font_family),
+            Self::SvgFont => font_override(&value.typography.svg_font_family),
+            Self::PdfFont => font_override(&value.typography.pdf_font_family),
             Self::BufferSize => {
                 usize::from(value.typography.buffer_font_size - *settings::FONT_SIZES.start())
             }
@@ -1128,6 +1153,7 @@ impl Field {
         fonts: &[String],
         theme_name: &str,
     ) {
+        let font_override = || index.checked_sub(1).map(|index| fonts[index].clone());
         match self {
             Self::Language => {
                 value.language = [
@@ -1194,10 +1220,7 @@ impl Field {
             Self::CardLayout => value.interface.card_layout = index == 1,
             Self::TableVerticalBorders => value.table_vertical_borders = index == 1,
             Self::MathPrediction => value.math_prediction.enabled = index == 1,
-            Self::MathFont => {
-                value.math_prediction.font_family =
-                    index.checked_sub(1).map(|index| fonts[index].clone())
-            }
+            Self::MathFont => value.math_prediction.font_family = font_override(),
             Self::MathSize => {
                 value.math_prediction.font_size = index as u8 + *settings::FONT_SIZES.start()
             }
@@ -1225,7 +1248,10 @@ impl Field {
             }
             Self::UiScale => value.interface.ui_scale = settings::UI_SCALES[index],
             Self::BufferFont => value.typography.buffer_font_family = fonts[index].clone(),
-            Self::CodeFont => value.typography.code_font_family = fonts[index].clone(),
+            Self::CodeFont => value.typography.code_font_family = font_override(),
+            Self::MermaidFont => value.typography.mermaid_font_family = font_override(),
+            Self::SvgFont => value.typography.svg_font_family = font_override(),
+            Self::PdfFont => value.typography.pdf_font_family = font_override(),
             Self::BufferSize => {
                 value.typography.buffer_font_size = index as u8 + *settings::FONT_SIZES.start()
             }
@@ -1258,6 +1284,21 @@ impl Field {
             }
         }
     }
+}
+
+fn configured_fonts(value: &settings::Settings) -> impl Iterator<Item = &String> {
+    let typography = &value.typography;
+    [
+        Some(&typography.buffer_font_family),
+        Some(&value.interface.ui_font_family),
+        typography.code_font_family.as_ref(),
+        typography.mermaid_font_family.as_ref(),
+        typography.svg_font_family.as_ref(),
+        typography.pdf_font_family.as_ref(),
+        value.math_prediction.font_family.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 pub struct SettingsWindow {
@@ -1324,13 +1365,7 @@ impl SettingsWindow {
         });
         let focus = cx.focus_handle();
         let mut font_names = cx.text_system().all_font_names();
-        let typography = &settings::get(cx).typography;
-        font_names.extend([
-            typography.buffer_font_family.clone(),
-            typography.code_font_family.clone(),
-            settings::get(cx).interface.ui_font_family.clone(),
-        ]);
-        font_names.extend(settings::get(cx).math_prediction.font_family.clone());
+        font_names.extend(configured_fonts(settings::get(cx)).cloned());
         font_names.sort_unstable();
         font_names.dedup();
         window.focus(&search.read(cx).focus.clone(), cx);
@@ -2098,10 +2133,7 @@ impl SettingsWindow {
                                     .key_context("SettingsControl")
                                     .on_action(cx.listener(Self::dismiss_control))
                                     .w(ui::u(
-                                        if matches!(
-                                            field,
-                                            Field::BufferFont | Field::CodeFont | Field::UiFont
-                                        ) {
+                                        if field.is_font() {
                                             320.
                                         } else {
                                             180.
@@ -2227,9 +2259,7 @@ impl SettingsWindow {
                                                                 .text_ellipsis()
                                                                 .when(
                                                                     field.is_font()
-                                                                        && !(field
-                                                                            == Field::MathFont
-                                                                            && index == 0),
+                                                                        && (index != 0 || field.inherited_font_label().is_none()),
                                                                     |row| {
                                                                         row.font_family(
                                                                             SharedString::from(
@@ -2288,15 +2318,7 @@ impl Render for SettingsWindow {
         window.set_window_title(t!("settings.window_title"));
         // Preserve configured names from another machine even if unavailable
         // locally; GPUI supplies glyph/font fallback. Do not shift open choices.
-        let typography = &settings::get(cx).typography;
-        for name in [
-            &typography.buffer_font_family,
-            &typography.code_font_family,
-            &settings::get(cx).interface.ui_font_family,
-        ]
-        .into_iter()
-        .chain(settings::get(cx).math_prediction.font_family.iter())
-        {
+        for name in configured_fonts(settings::get(cx)) {
             if !self.font_names.contains(name) {
                 self.font_names.push(name.clone());
             }
@@ -3211,6 +3233,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn document_font_pickers_override_and_restore_inheritance(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        cx.update(|cx| {
+            theme::init(cx);
+            super::init(cx);
+            settings::init_at(path.clone(), cx);
+        });
+        let (view, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        for (field, selector) in [
+            (Field::CodeFont, "settings-choice-code_font_family"),
+            (Field::MermaidFont, "settings-choice-mermaid_font_family"),
+            (Field::SvgFont, "settings-choice-svg_font_family"),
+            (Field::PdfFont, "settings-choice-pdf_font_family"),
+        ] {
+            visual.simulate_keystrokes("ctrl-a");
+            visual.simulate_input(field.key());
+            for (keys, selected) in [("down enter", 1), ("up enter", 0)] {
+                let trigger = visual.debug_bounds(selector).unwrap();
+                visual.simulate_click(trigger.center(), Default::default());
+                visual.simulate_keystrokes(keys);
+                visual.update(|_, cx| {
+                    settings::init_at(path.clone(), cx);
+                    assert_eq!(
+                        field.selected(
+                            settings::get(cx),
+                            &view.read(cx).font_names,
+                            theme::DARK.name
+                        ),
+                        selected
+                    );
+                });
+            }
+        }
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
     fn math_font_picker_can_override_and_restore_editor_inheritance(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -3806,7 +3866,7 @@ mod tests {
             (
                 "code_font_family",
                 "settings-choice-code_font_family",
-                "code_font_family-0",
+                "code_font_family-1",
                 0,
             ),
             (
@@ -3845,7 +3905,7 @@ mod tests {
         visual.update(|window, cx| {
             let typography = &settings::get(cx).typography;
             assert_eq!(typography.buffer_font_family, "DejaVu Sans Mono");
-            assert_eq!(typography.code_font_family, "DejaVu Sans");
+            assert_eq!(typography.code_font_family.as_deref(), Some("DejaVu Sans"));
             assert_eq!(typography.buffer_font_size, 24);
             assert_eq!(typography.code_font_size, 20);
             assert_eq!(theme::theme(cx).markdown.line_height, 48);

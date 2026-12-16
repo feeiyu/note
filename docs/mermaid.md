@@ -27,6 +27,12 @@ Note 使用 `merman 0.12.2`，启用 `all-diagrams`、`svg`、`layout-cytoscape`
 测量超出工作量预算时取消渲染。`SvgPipeline::resvg_safe()` 将 HTML 标签转换为原生 SVG 文字。
 不启用外部 SVG 图像资源加载。
 
+在 **设置 → 排版** 中可分别选择 **Mermaid 字体** 和 **SVG 字体**，默认跟随正文字体。
+图表的标签测量与绘制使用同一套字体，SVG 图片中明确指定的字体优先。设置也用于 PDF 导出。
+所选字体缺少部分字形时，SVG 渲染器可能为整段文字选择另一款系统字体。
+中英文混排时，建议选择同时支持中英文的字体（例如 Noto Sans CJK SC）。新安装字体后请重启 Note。
+不同设备上的字体可能不同，因此文字宽度、换行和节点位置也可能不同。
+
 单块提取仍受 16KiB 字节上限保护，但不限制源码行数：多行类成员和空行不等于
 高图形复杂度。模型上限为 512 项、嵌套深度 32、布局工作量 1,000,000；
 SVG 上限 2 MiB，预览栅格最长边 1600px。清空或淘汰缓存条目时会通知对应任务取消；
@@ -89,14 +95,4 @@ python3 scripts/compare_mermaid_reference.py --channel-tolerance 1
 这是原始渲染模块的离线输出对照，
 不是 Zed 整个窗口的截图对照。除原有 12 个样例外，还会读取上游 Gallery 的 38 个样例。
 为消除 SVG ID 引入的随机差异，对照时给 Cynefin 的两侧输入设置相同的随机种子。
-在 Linux 上，脚本通过临时 Fontconfig 配置让参考渲染器也能找到随附的字重和斜体。
 结果不代表所有 Mermaid 语法、所有主题、所有平台字体回退均完全一致。
-
-## 字体来源和许可
-
-`crates/mermaid/assets/IBMPlexSans-*.ttf` 的 Regular、Italic、SemiBold、
-SemiBoldItalic 来自 Zed `96a1b1b` 中的 IBM Plex 字体资产。
-字体版权属于 IBM，按 SIL Open Font License 1.1 分发，许可证随附于
-`crates/mermaid/assets/OFL.txt`。
-`scripts/vendor_mermaid_fonts.py` 固定下载版本并验证 SHA-256；
-正常构建无需下载字体。中文等缺失字形继续使用系统字体回退。

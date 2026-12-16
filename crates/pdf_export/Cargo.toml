@@ -11,6 +11,7 @@ language.workspace = true
 media.workspace = true
 mermaid.workspace = true
 pulldown-cmark.workspace = true
+settings.workspace = true
 text.workspace = true
 tempfile.workspace = true
 typst.workspace = true

@@ -725,7 +725,7 @@ mod tests {
         visual.run_until_parked();
         assert_eq!(
             std::fs::read(&pdf).unwrap(),
-            pdf_export::render(&snapshot, Some(&source)).unwrap()
+            pdf_export::render(&snapshot, Some(&source), &Default::default()).unwrap()
         );
         assert_eq!(std::fs::read_to_string(&source).unwrap(), "On disk");
         workspace.read_with(visual, |w, cx| {

@@ -5853,6 +5853,7 @@ dependencies = [
  "media",
  "mermaid",
  "pulldown-cmark 0.13.1",
+ "settings",
  "tempfile",
  "text",
  "typst",

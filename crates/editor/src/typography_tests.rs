@@ -2176,7 +2176,7 @@ fn live_typography_reflows_prose_code_tables_and_ime_without_edits(cx: &mut Test
                 editor.caret_reveal = None;
                 settings::update(cx, |value| {
                     value.typography.buffer_font_family = "DejaVu Sans Mono".into();
-                    value.typography.code_font_family = "DejaVu Sans".into();
+                    value.typography.code_font_family = Some("DejaVu Sans".into());
                     value.typography.buffer_font_size = 28;
                     value.typography.code_font_size = 24;
                     value.theme_style_override(theme::DARK.name).line_height = Some(48);
@@ -2325,7 +2325,8 @@ fn unavailable_families_and_extreme_valid_sizes_still_layout(cx: &mut TestAppCon
         settings::update(cx, |value| {
             value.theme = settings::Appearance::Dark;
             value.typography.buffer_font_family = "Note Missing Font For Fallback Test".into();
-            value.typography.code_font_family = "Note Missing Code Font For Fallback Test".into();
+            value.typography.code_font_family =
+                Some("Note Missing Code Font For Fallback Test".into());
             value.typography.buffer_font_size = 48;
             value.typography.code_font_size = 10;
             value.theme_style_override(theme::DARK.name).line_height = Some(16);

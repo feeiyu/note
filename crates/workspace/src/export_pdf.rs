@@ -13,8 +13,8 @@ impl Workspace {
         if self.exporting_pdf {
             return;
         }
-        // Capture both before the dialog. Switching tabs or continuing to type
-        // must not change the export's contents or its attachment base.
+        // Capture the document and font choices before the dialog opens.
+        let typography = settings::get(cx).typography.clone();
         let document = editor.path().map(Path::to_owned);
         let parent = document
             .as_deref()
@@ -29,7 +29,8 @@ impl Workspace {
                 Ok(Ok(Some(path))) => {
                     cx.background_executor()
                         .spawn(async move {
-                            pdf_export::write(&snapshot, document.as_deref(), &path).map(Some)
+                            pdf_export::write(&snapshot, document.as_deref(), &path, &typography)
+                                .map(Some)
                         })
                         .await
                 }

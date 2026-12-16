@@ -9,7 +9,11 @@ use std::{
 use text::Snapshot;
 use typst::foundations::{Array, Bytes, Dict, IntoValue, Value, dict};
 
-pub(super) fn body(snapshot: &Snapshot, document: Option<&Path>) -> Result<Array, Message> {
+pub(super) fn body(
+    snapshot: &Snapshot,
+    document: Option<&Path>,
+    typography: &settings::Typography,
+) -> Result<Array, Message> {
     if snapshot.rope.len_bytes() > 16 * 1024 * 1024 {
         return Err(Message::new("pdf.limit"));
     }
@@ -17,6 +21,7 @@ pub(super) fn body(snapshot: &Snapshot, document: Option<&Path>) -> Result<Array
     let mut reader = Reader {
         snapshot,
         document,
+        typography,
         source: &source,
         images: HashMap::new(),
         asset_bytes: 0,
@@ -36,6 +41,7 @@ pub(super) fn body(snapshot: &Snapshot, document: Option<&Path>) -> Result<Array
 struct Reader<'a> {
     snapshot: &'a Snapshot,
     document: Option<&'a Path>,
+    typography: &'a settings::Typography,
     source: &'a str,
     images: HashMap<PathBuf, (Bytes, Dict, u32)>,
     asset_bytes: usize,
@@ -155,7 +161,8 @@ impl<'a> Reader<'a> {
                 && matches!(&kind, CodeBlockKind::Fenced(lang) if lang.as_ref() == "mermaid")
                 && let Some(diagram) =
                     mermaid::Diagram::from_lines(self.snapshot, self.lines(&range))
-                && let Some(svg) = media::print_diagram_svg(&diagram.source)
+                && let Some(svg) =
+                    media::print_diagram_svg(&diagram.source, self.typography.mermaid_family())
             {
                 return self.vector(svg, "Mermaid");
             }
@@ -265,7 +272,8 @@ impl<'a> Reader<'a> {
         let path = media::resolve_image(dest, self.document).map_err(image_error)?;
         if !self.images.contains_key(&path) {
             let (rgba, (natural_width, _)) =
-                media::load_image_pixels(&path).map_err(image_error)?;
+                media::load_image_pixels_with_font(&path, Some(self.typography.svg_family()))
+                    .map_err(image_error)?;
             self.account(rgba.len())?;
             let format = dict!("encoding" => "rgba8", "width" => i64::from(rgba.width()), "height" => i64::from(rgba.height()));
             self.images.insert(

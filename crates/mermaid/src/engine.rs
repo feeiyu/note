@@ -1,6 +1,6 @@
 //! The host supplies presentation and resource limits. Only Merman interprets
 //! the source, including front matter, directives and diagram selection.
-use crate::{MAX_SOURCE_BYTES, Palette, measurement};
+use crate::{MAX_SOURCE_BYTES, Palette, measurement, svg_options};
 use i18n::Message;
 use merman::{
     MermaidEngine, OperationControl, RenderRequest, Renderer, SourcePresentationConfig,
@@ -9,11 +9,11 @@ use merman::{
     theme::{Appearance, ThemeCompiler, ThemeSelection},
 };
 use serde_json::json;
+use std::sync::Arc;
 
-pub(super) const FONT_FAMILY: &str = "IBM Plex Sans, sans-serif";
 const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
 
-fn theme(p: Palette) -> Result<ThemeSelection, String> {
+fn theme(p: Palette, family: &str) -> Result<ThemeSelection, String> {
     let appearance = if p.dark {
         Appearance::Dark
     } else {
@@ -33,7 +33,7 @@ fn theme(p: Palette) -> Result<ThemeSelection, String> {
             "stroke.border": color(p.border), "text.primary": color(p.text),
         },
         "typography": {
-            "sans": ["IBM Plex Sans", "sans-serif"], "code_family": "sans",
+            "sans": [family, "sans-serif"], "code_family": "sans",
             "base_size_px": 16, "title_weight": 700,
         },
         "form": { "edge_label_bg": "canvas" },
@@ -57,13 +57,13 @@ fn theme(p: Palette) -> Result<ThemeSelection, String> {
         .map_err(|e| e.to_string())
 }
 
-fn config() -> SourcePresentationConfig {
+fn config(family: &str) -> SourcePresentationConfig {
     SourcePresentationConfig::from_value(json!({
         "look": "classic",
         "securityLevel": "strict",
         // Merman adds these locks to the built-in secure keys.
         "secure": ["themeVariables", "fontSize", "fontFamily", "themeCSS"],
-        "fontFamily": FONT_FAMILY,
+        "fontFamily": family,
         "htmlLabels": true,
         "flowchart": { "htmlLabels": true, "padding": 16, "wrappingWidth": 200, "minNodeWidth": 0 },
         "state": { "wrappingWidth": 200, "minNodeWidth": 0 },
@@ -88,18 +88,42 @@ fn limits() -> Result<RenderResourcePolicy, String> {
 }
 
 pub fn render_svg(source: &str, palette: Palette) -> Result<String, Message> {
-    render_controlled(source, palette, OperationControl::new())
+    render_svg_with_font(source, palette, None)
+}
+
+pub fn render_svg_with_font(
+    source: &str,
+    palette: Palette,
+    family: Option<&str>,
+) -> Result<String, Message> {
+    render_controlled(
+        source,
+        palette,
+        svg_options(family),
+        OperationControl::new(),
+    )
 }
 
 pub(super) fn render_controlled(
     source: &str,
     palette: Palette,
+    options: Arc<resvg::usvg::Options<'static>>,
     control: OperationControl,
 ) -> Result<String, Message> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(Message::new("media.diagram_limit"));
     }
-    let (measurement, failure) = measurement::policy(control.clone())?;
+    if options.fontdb.is_empty() {
+        return Err(Message::new("media.no_system_fonts"));
+    }
+    // Theme v2 limits individual family names to 64 characters. The generic
+    // family still resolves to the requested face in the SVG database.
+    let family = if options.font_family.chars().count() <= 64 {
+        options.font_family.as_str()
+    } else {
+        "system-ui"
+    };
+    let (measurement, failure) = measurement::policy(control.clone(), options.clone())?;
     let request = SvgRequest {
         environment: SvgEnvironment::deterministic()
             .with_resource_policy(limits()?)
@@ -111,9 +135,9 @@ pub(super) fn render_controlled(
         pipeline: Some(SvgPipeline::resvg_safe()),
         ..Default::default()
     }
-    .with_native_theme(theme(palette)?);
+    .with_native_theme(theme(palette, family)?);
     let result = Renderer::new()
-        .with_presentation_engine(MermaidEngine::new().with_site_config(config()))
+        .with_presentation_engine(MermaidEngine::new().with_site_config(config(family)))
         .render_svg_data(RenderRequest::svg(source, control, request));
     if let Some(error) = failure.get() {
         return Err(error.clone());

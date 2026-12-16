@@ -1206,7 +1206,7 @@ impl Editor {
             let mut row_typography = self.typography.clone();
             let style = self.typography.document;
             if formula_source || yaml_source {
-                row_typography.buffer_font_family = self.typography.code_font_family.clone();
+                row_typography.buffer_font_family = self.typography.code_family().to_owned();
                 row_typography.buffer_font_size = self.typography.code_font_size;
             }
             let hanging = projection

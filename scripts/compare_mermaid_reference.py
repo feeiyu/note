@@ -7,13 +7,11 @@ Requires network for the first preparation, the workspace Rust toolchain and Pil
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 from urllib.request import urlopen
-from xml.sax.saxutils import escape
 
 REVISION = "b30d01564ebc2dc6bdd6811d83fbe847e53d4289"
 ROOT = Path(__file__).resolve().parent.parent
@@ -104,18 +102,9 @@ mermaid = {{ path = {json.dumps(str(ROOT / "crates/mermaid"))} }}
     if args.prepare_only:
         print(work)
         return
-    # GPUI bundles only the Regular face. Make the same bold/italic faces
-    # available to the reference measurer without installing system fonts.
-    env = os.environ.copy()
-    fonts = ROOT / "crates/mermaid/assets"
-    if Path("/etc/fonts/fonts.conf").exists():
-        config = work / "fonts.conf"
-        config.write_text("<fontconfig><include>/etc/fonts/fonts.conf</include>"
-                          f"<dir>{escape(str(fonts))}</dir></fontconfig>")
-        env["FONTCONFIG_FILE"] = str(config)
     subprocess.run(["cargo", "run", "--offline", "-j", "4", "--manifest-path", str(work / "Cargo.toml"),
                     "--target-dir", str(ROOT / "target"), "--bin", "mermaid-reference", "--",
-                    str(fixtures_path), str(work), str(fonts)], check=True, cwd=ROOT, env=env)
+                    str(fixtures_path), str(work)], check=True, cwd=ROOT)
     from PIL import Image, ImageChops, ImageStat
     report = []
     for name, _ in fixtures:

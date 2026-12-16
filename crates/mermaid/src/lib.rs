@@ -1,13 +1,15 @@
 //! Offline, bounded Mermaid rendering. No GPUI, browser, JavaScript or network.
 mod engine;
 mod measurement;
-pub use engine::render_svg;
+pub use engine::{render_svg, render_svg_with_font};
 use language::FenceMarker;
 pub use merman::OperationControl;
+use resvg::usvg::fontdb::{Database, Family, Query};
 use resvg::{tiny_skia, usvg};
 use std::{
+    collections::VecDeque,
     ops::Range,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex},
 };
 use text::Snapshot;
 
@@ -105,53 +107,104 @@ pub struct Vector {
     tree: usvg::Tree,
 }
 
-/// Licensed IBM Plex faces bundled with Note, also available to the PDF engine.
-pub const BUNDLED_FONTS: [&[u8]; 4] = [
-    include_bytes!("../assets/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../assets/IBMPlexSans-Italic.ttf"),
-    include_bytes!("../assets/IBMPlexSans-SemiBold.ttf"),
-    include_bytes!("../assets/IBMPlexSans-SemiBoldItalic.ttf"),
+/// Keep the diagram and PDF engines' system font preferences in sync.
+pub const SANS_FAMILIES: &[&str] = &[
+    #[cfg(target_os = "windows")]
+    "Segoe UI",
+    #[cfg(target_os = "macos")]
+    "Helvetica Neue",
+    "Noto Sans",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Arial",
+    "Noto Sans CJK SC",
+    "PingFang SC",
+    "Microsoft YaHei",
 ];
 
-/// Shared by diagram and local SVG rasterizers. The bundled face provides a
-/// deterministic fallback when the platform has no default SVG font installed.
-pub fn svg_font_database() -> Arc<usvg::fontdb::Database> {
-    static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
-        let mut fonts = usvg::fontdb::Database::new();
-        fonts.load_system_fonts();
-        for font in BUNDLED_FONTS {
-            fonts.load_font_data(font.to_vec());
+static SVG_FONTS: LazyLock<Arc<Database>> = LazyLock::new(|| {
+    let mut fonts = Database::new();
+    fonts.load_system_fonts();
+    // fontdb's generic families can point to fonts that aren't installed.
+    // usvg also tries the generic serif face for an unknown explicit family.
+    let installed = |family| {
+        fonts.query(&Query {
+            families: &[family],
+            ..Default::default()
+        })
+    };
+    let face = SANS_FAMILIES
+        .iter()
+        .find_map(|name| installed(Family::Name(name)))
+        .or_else(|| installed(Family::SansSerif))
+        .and_then(|id| fonts.face(id))
+        .or_else(|| fonts.faces().next());
+    if let Some((name, _)) = face.and_then(|face| face.families.first()) {
+        let name = name.clone();
+        if installed(Family::Serif).is_none() {
+            fonts.set_serif_family(name.clone());
         }
-        fonts.set_sans_serif_family("IBM Plex Sans");
-        Arc::new(fonts)
-    });
-    FONTS.clone()
-}
+        fonts.set_sans_serif_family(name);
+    }
+    Arc::new(fonts)
+});
 
-fn svg_options() -> usvg::Options<'static> {
-    usvg::Options {
-        fontdb: svg_font_database(),
+/// Shared by label measurement, diagram rendering and local SVG previews.
+pub fn svg_options(preferred: Option<&str>) -> Arc<usvg::Options<'static>> {
+    // Generic family mappings live on the database. Share immutable options
+    // across jobs for both active uses (Mermaid and SVG), not a copy per label.
+    static OPTIONS: Mutex<VecDeque<Arc<usvg::Options<'static>>>> = Mutex::new(VecDeque::new());
+    let mut fontdb = SVG_FONTS.clone();
+    let default = fontdb.family_name(&Family::SansSerif);
+    let family = preferred
+        .filter(|name| {
+            fontdb
+                .query(&Query {
+                    families: &[Family::Name(name)],
+                    ..Default::default()
+                })
+                .is_some()
+        })
+        .unwrap_or(default);
+    let mut cache = OPTIONS.lock().unwrap();
+    if let Some(options) = cache.iter().find(|o| o.font_family == family) {
+        return options.clone();
+    }
+    let font_family = family.to_owned();
+    if family != default {
+        Arc::make_mut(&mut fontdb).set_sans_serif_family(font_family.clone());
+    }
+    let options = Arc::new(usvg::Options {
+        fontdb,
+        font_family,
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
             resolve_string: Box::new(|_, _| None),
         },
         ..Default::default()
+    });
+    if cache.len() == 2 {
+        cache.pop_front();
     }
+    cache.push_back(options.clone());
+    options
 }
 
 /// Must be called off the UI thread. Bounded input/graph/raster sizes limit
 /// resource use, but this in-process renderer does not provide a hard timeout.
 pub fn render(source: &str, palette: Palette) -> Result<Raster, i18n::Message> {
-    render_with_control(source, palette, OperationControl::new())
+    render_with_control(source, palette, None, OperationControl::new())
 }
 
 pub fn render_with_control(
     source: &str,
     palette: Palette,
+    family: Option<&str>,
     control: OperationControl,
 ) -> Result<Raster, i18n::Message> {
-    let svg = engine::render_controlled(source, palette, control.clone())?;
-    let tree = usvg::Tree::from_str(&svg, &svg_options()).map_err(|e| e.to_string())?;
+    let options = svg_options(family);
+    let svg = engine::render_controlled(source, palette, options.clone(), control.clone())?;
+    let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;
     control.checkpoint().map_err(|e| e.to_string())?;
     rasterize(Arc::new(Vector { tree }), 2., MAX_RASTER_SIDE)
 }
@@ -250,6 +303,48 @@ mod tests {
         }
         assert!(render("unsupported\nA-->B", PALETTE).is_err());
         assert!(render("flowchart TD\nA[", PALETTE).is_err());
+    }
+
+    #[test]
+    fn diagram_labels_and_svg_defaults_use_the_same_installed_face() {
+        let options = svg_options(None);
+        let resolve = |family| {
+            options.fontdb.query(&Query {
+                families: &[family],
+                ..Default::default()
+            })
+        };
+        let face = resolve(Family::Name(&options.font_family)).expect("system text font");
+        assert_eq!(resolve(Family::SansSerif), Some(face));
+        assert!(!matches!(
+            options.fontdb.face(face).unwrap().source,
+            usvg::fontdb::Source::Binary(_)
+        ));
+        let svg = render_svg("flowchart LR\nA[Start] --> B[Finish]", PALETTE).unwrap();
+        assert!(svg.contains(&options.font_family));
+    }
+
+    #[test]
+    fn font_override_changes_diagram_and_generic_svg_without_changing_defaults() {
+        let default = svg_options(None);
+        assert_eq!(
+            svg_options(Some("Note nonexistent font")).font_family,
+            default.font_family
+        );
+        let Some(other) = ["DejaVu Sans Mono", "Consolas", "Menlo", "Liberation Mono"]
+            .into_iter()
+            .find(|name| svg_options(Some(name)).font_family != default.font_family)
+        else {
+            // A minimal installation can have only one family.
+            return;
+        };
+        let options = svg_options(Some(other));
+        assert_eq!(options.font_family, other);
+        assert_eq!(options.fontdb.family_name(&Family::SansSerif), other);
+        let svg =
+            render_svg_with_font("flowchart LR\nA[Wide text] --> B", PALETTE, Some(other)).unwrap();
+        assert!(svg.contains(other));
+        assert_eq!(svg_options(None).font_family, default.font_family);
     }
 
     #[test]
@@ -374,7 +469,7 @@ flowchart LR
             <rect x="5" y="5" width="120.01" height="80.01" fill="#f6f8fa"/>
         </svg>"##;
         let vector = Arc::new(Vector {
-            tree: usvg::Tree::from_str(svg, &svg_options()).unwrap(),
+            tree: usvg::Tree::from_str(svg, &svg_options(None)).unwrap(),
         });
         for raster in [
             rasterize(vector.clone(), 2., MAX_RASTER_SIDE).unwrap(),
