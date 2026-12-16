@@ -223,6 +223,7 @@ impl MarkdownContent for Content {
             editor.vim_yank = None;
             editor.clear_multi_cursor();
             editor.buffer.clear_history();
+            editor.fence_history.clear();
             editor.cursor = 0;
             editor.anchor = 0;
             editor.top = 0;
@@ -232,7 +233,7 @@ impl MarkdownContent for Content {
             editor.caret_reveal = None;
             editor.marked = None;
             editor.code_language = None;
-            editor.pending_fence = None;
+            editor.switch_fence_draft(None);
             editor.fence_completion = None;
             editor.dismiss_popups(cx);
             editor.dismiss_format_toolbar(cx);

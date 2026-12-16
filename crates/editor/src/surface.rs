@@ -829,9 +829,10 @@ impl Editor {
             // already has code/table geometry. Scrolling uses worker results,
             // never one synchronous parse per newly exposed row.
             let viewport = self.viewport();
+            let syntax = self.syntax_snapshot(&snapshot);
             let rows = viewport
                 .ranges()
-                .flat_map(|range| language::local_block_contexts(&snapshot, range, 256))
+                .flat_map(|range| language::local_block_contexts(&syntax, range, 256))
                 .map(|block| RichLine {
                     code: block.in_fence && block.closed_fence,
                     block,

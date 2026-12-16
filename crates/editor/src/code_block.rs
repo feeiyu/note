@@ -143,6 +143,41 @@ impl Editor {
         })
     }
 
+    pub(super) fn syntax_snapshot(&self, source: &text::Snapshot) -> text::Snapshot {
+        let mut syntax = source.clone();
+        self.mask_pending_fence(&mut syntax);
+        syntax
+    }
+
+    /// A draft is editable text, not an opener that can consume a later
+    /// block's closing delimiter. Break the run in the syntax snapshot only;
+    /// one ASCII substitution preserves every byte, character and row offset.
+    pub(super) fn mask_pending_fence(
+        &self,
+        snapshot: &mut text::Snapshot,
+    ) -> Option<text::InputEdit> {
+        let start = self.pending_fence?;
+        let row = snapshot.rope.try_char_to_line(start).ok()?;
+        if snapshot.rope.line_to_char(row) != start {
+            return None;
+        }
+        let source = language::line_window(snapshot, row, 0);
+        let marker = language::FenceMarker::parse(&source)?;
+        let start_byte = snapshot.rope.line_to_byte(row) + marker.start;
+        let at = snapshot.rope.byte_to_char(start_byte);
+        snapshot.rope.remove(at..at + 1);
+        snapshot.rope.insert(at, "x");
+        let end = text::point(&snapshot.rope, start_byte + 1);
+        Some(text::InputEdit {
+            start_byte,
+            start_position: text::point(&snapshot.rope, start_byte),
+            old_end_byte: start_byte + 1,
+            old_end_position: end,
+            new_end_byte: start_byte + 1,
+            new_end_position: end,
+        })
+    }
+
     fn pending_fence_input(&self) -> Option<Range<usize>> {
         if self.source_mode || !self.selection().is_empty() {
             return None;
@@ -209,12 +244,6 @@ impl Editor {
             && self.buffer.rope().slice(range.clone()) != language
         {
             self.replace(range, language, cx);
-        }
-        if self
-            .fence_input_context(&self.buffer.snapshot(), row)
-            .closed_fence
-        {
-            self.pending_fence = None;
         }
         self.insert_newline_inner(cx);
         self.buffer.end_group();
@@ -1310,6 +1339,148 @@ mod tests {
                 visual.update(|window, _| window.remove_window());
             }
         }
+    }
+
+    #[gpui::test]
+    fn draft_fence_keeps_later_blocks_independent(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+
+        fn check_blocks(editor: &mut Editor, shift: usize) {
+            let check = |editor: &Editor| {
+                assert!(!editor.project_display_row(2 + shift, 0).1.rich.code);
+                for start in [3 + shift, 7 + shift] {
+                    let body = editor.project_display_row(start + 1, 0).1.rich;
+                    assert!(body.code);
+                    assert_eq!(body.block.fence_lines, Some(start..start + 3));
+                }
+            };
+            // Both the immediate frame and the full parse must keep the same blocks.
+            check(editor);
+            let started = Instant::now();
+            loop {
+                if let Some(result) = editor.worker.as_ref().unwrap().take_result()
+                    && editor.accept_display_analysis(result)
+                {
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            check(editor);
+            assert!(!editor.project_row(4 + shift, 0).1.rich.spans.is_empty());
+        }
+
+        cx.update(theme::init);
+        for (fence, info) in [("```", ""), ("```", "p"), ("~~~", "")] {
+            let tail = format!(
+                "\n\n正文\n{fence}rust\nfn main() {{}}\n{fence}\n\n{fence}\nplain\n{fence}\n"
+            );
+            let (editor, visual) =
+                cx.add_window_view(|_, cx| Editor::with_contents(None, &tail, cx));
+            editor.update(visual, |editor, cx| {
+                editor.request_analysis(true);
+                check_blocks(editor, 0);
+                for _ in 0..3 {
+                    editor.insert_text(&fence[..1], cx);
+                }
+                if !info.is_empty() {
+                    editor.insert_text(info, cx);
+                }
+                let draft = format!("{fence}{info}{tail}");
+                assert_eq!(editor.buffer.rope().to_string(), draft);
+                check_blocks(editor, 0);
+                assert_eq!(
+                    editor.project_row(0, 0).1.rich.text,
+                    format!("{fence}{info}")
+                );
+                editor.insert_newline(cx);
+                let language = if info.is_empty() { "" } else { "python" };
+                let confirmed = format!("{fence}{language}\n\n{fence}{tail}");
+                assert_eq!(editor.buffer.rope().to_string(), confirmed);
+                assert_eq!(editor.buffer.rope().char_to_line(editor.cursor), 1);
+                check_blocks(editor, 2);
+                assert!(editor.project_row(1, 0).1.rich.code);
+                assert!(editor.history_step(false, false, cx));
+                assert_eq!(editor.buffer.rope().to_string(), draft);
+                check_blocks(editor, 0);
+                assert!(editor.history_step(true, false, cx));
+                assert_eq!(editor.buffer.rope().to_string(), confirmed);
+                check_blocks(editor, 2);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn draft_fence_survives_a_source_mode_round_trip(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let source = "标题\r\n\r\n> \r\n> text\r\n> ```\r\n> body\r\n> ```\r\n";
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
+        editor.update(visual, |editor, cx| {
+            editor.cursor = editor.line_end(2);
+            editor.anchor = editor.cursor;
+            editor.insert_text("```", cx);
+            let draft = editor.buffer.rope().to_string();
+            assert_eq!(draft, source.replacen("> ", "> ```", 1));
+            assert_eq!(
+                editor.project_row(5, 0).1.rich.block.fence_lines,
+                Some(4..7)
+            );
+            assert!(editor.history_step(false, false, cx));
+            assert_eq!(editor.buffer.rope().to_string(), source);
+            assert!(editor.history_step(true, false, cx));
+            assert_eq!(
+                editor.project_row(5, 0).1.rich.block.fence_lines,
+                Some(4..7)
+            );
+            editor.toggle_mode(cx);
+            assert!(editor.source_mode);
+            assert!(editor.pending_fence.is_none());
+            assert_eq!(editor.buffer.rope().to_string(), draft);
+            let block = editor.edit_block_context(&editor.buffer.snapshot(), 3);
+            assert_eq!(block.fence_lines, Some(2..5));
+            editor.toggle_mode(cx);
+            assert!(!editor.source_mode);
+            assert_eq!(editor.buffer.rope().to_string(), draft);
+            assert_eq!(editor.project_row(2, 0).1.rich.text, "```");
+            assert!(!editor.project_row(3, 0).1.rich.code);
+            assert_eq!(
+                editor.project_row(5, 0).1.rich.block.fence_lines,
+                Some(4..7)
+            );
+            editor.insert_newline(cx);
+            assert_eq!(
+                editor.buffer.rope().to_string(),
+                draft.replacen("> ```", "> ```\r\n> \r\n> ```", 1)
+            );
+            assert!(editor.project_row(3, 0).1.rich.code);
+            assert_eq!(
+                editor.project_row(7, 0).1.rich.block.fence_lines,
+                Some(6..9)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn fence_completed_in_source_mode_is_not_restored_as_a_draft(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            Editor::with_contents(None, "\n\n```rust\nfn main() {}\n```\n", cx)
+        });
+        editor.update(visual, |editor, cx| {
+            editor.insert_text("```", cx);
+            editor.toggle_mode(cx);
+            editor.insert_text("text\nnew\n```", cx);
+            editor.toggle_mode(cx);
+            assert!(editor.pending_fence.is_none());
+            assert_eq!(
+                editor.project_row(1, 0).1.rich.block.fence_lines,
+                Some(0..3)
+            );
+            assert_eq!(
+                editor.project_row(5, 0).1.rich.block.fence_lines,
+                Some(4..7)
+            );
+        });
     }
 
     #[gpui::test]

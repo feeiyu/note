@@ -199,7 +199,8 @@ impl Editor {
         const WINDOW: usize = 128;
         let start = row / WINDOW * WINDOW;
         let end = (start + WINDOW).min(snapshot.rope.len_lines());
-        let rows = language::local_block_contexts(snapshot, start..end, 256);
+        let syntax = self.syntax_snapshot(snapshot);
+        let rows = language::local_block_contexts(&syntax, start..end, 256);
         let context = rows[row - start].clone();
         *cache = Some(EditContextWindow {
             revision: snapshot.revision,
@@ -351,7 +352,12 @@ impl Editor {
             && self.pending_fence == Some(snapshot.rope.line_to_char(row))
             && let Some(marker) = language::FenceMarker::parse(&source)
         {
+            // Enter must pair this draft, not split it as part of the next
+            // paragraph or use a delimiter from an existing block.
+            context.fence = Some(language::FenceRole::Open);
+            context.in_fence = true;
             context.closed_fence = false;
+            context.fence_lines = None;
             return (
                 start,
                 Projection::container_text(&source, &context, Some(marker.start..marker.end)),
@@ -497,9 +503,14 @@ impl Editor {
         self.clear_multi_cursor();
         self.finish_vim_change();
         self.code_language = None;
-        self.pending_fence = None;
         self.fence_completion = None;
         self.source_mode = !self.source_mode;
+        // Source mode parses literal Markdown. Merely inspecting it should
+        // not commit the draft; a source edit creates a different revision.
+        let draft = self.fence_history.back().and_then(|&(revision, start)| {
+            (!self.source_mode && revision == self.buffer.snapshot().revision).then_some(start)
+        });
+        self.switch_fence_draft(draft);
         if self.source_mode {
             self.waiting_for_first_analysis = false;
         }
@@ -1770,28 +1781,25 @@ impl Editor {
         if self.formula_newline(&snapshot, row, &source, cursor, eol, cx) {
             return;
         }
-        let mut context: BlockContext = self
-            .display_analysis(&snapshot)
-            .filter(|_| self.pending_fence != Some(snapshot.rope.line_to_char(row)))
-            .and_then(|a| a.row(row))
-            .filter(|rich| !rich.block.unverified)
-            .map(|r| r.block.clone())
-            .unwrap_or_else(|| self.fence_input_context(&snapshot, row));
-        if context.unverified {
-            if self.pending_fence == Some(snapshot.rope.line_to_char(row)) {
-                // This draft was recognized when it was typed, before the
-                // latest edit invalidated the worker's syntax tree.
-                context.fence = Some(language::FenceRole::Open);
-                context.in_fence = true;
-            } else {
+        let context = if self.pending_fence == Some(snapshot.rope.line_to_char(row)) {
+            context
+        } else {
+            let mut context = self
+                .display_analysis(&snapshot)
+                .and_then(|a| a.row(row))
+                .filter(|rich| !rich.block.unverified)
+                .map(|r| r.block.clone())
+                .unwrap_or_else(|| self.fence_input_context(&snapshot, row));
+            if context.unverified {
                 self.replace(self.selection(), eol, cx);
                 self.reveal_cursor();
                 return;
             }
-        }
-        if !context.closed_fence && self.pending_fence != Some(snapshot.rope.line_to_char(row)) {
-            context.fence = None;
-        }
+            if !context.closed_fence {
+                context.fence = None;
+            }
+            context
+        };
         let code_edit = if context.in_fence && context.fence.is_none() {
             let info = context
                 .fence_lines

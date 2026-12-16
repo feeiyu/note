@@ -171,6 +171,7 @@ pub struct Editor {
     table_drag: Option<Point<Pixels>>,
     table_drop: Option<(language::TableAction, Bounds<Pixels>)>,
     pending_fence: Option<usize>,
+    fence_history: std::collections::VecDeque<(u64, usize)>,
     fence_completion: Option<usize>,
     autoclose: (u64, Vec<(usize, char)>),
     /// An empty bold insertion (`**|**`) is a draft, not a focused thematic break.
@@ -200,6 +201,7 @@ pub struct Editor {
     mermaid_inspector: Option<mermaid_inspector::Inspection>,
     mermaid_detail_running: bool,
     requested: Option<(u64, Viewport)>,
+    requested_fence_mask: Option<text::InputEdit>,
     path: Option<PathBuf>,
     untitled_name: String,
     saved_revision: u64,
@@ -366,6 +368,7 @@ impl Editor {
             table_drag: None,
             table_drop: None,
             pending_fence: None,
+            fence_history: Default::default(),
             fence_completion: None,
             autoclose: (0, Vec::new()),
             empty_bold: None,
@@ -393,6 +396,7 @@ impl Editor {
             mermaid_inspector: None,
             mermaid_detail_running: false,
             requested: None,
+            requested_fence_mask: None,
             path: None,
             untitled_name: "Untitled.md".into(),
             saved_revision: 0,
@@ -599,9 +603,10 @@ impl Editor {
         if let Some(block) = worker.indexed_fence_input_context(snapshot, row) {
             return block;
         }
+        let syntax = self.syntax_snapshot(snapshot);
         self.display_analysis(snapshot).map_or_else(
-            || language::local_block_context(snapshot, row),
-            |analysis| analysis.fence_input_context(snapshot, row),
+            || language::local_block_context(&syntax, row),
+            |analysis| analysis.fence_input_context(&syntax, row),
         )
     }
 
@@ -647,6 +652,8 @@ impl Editor {
 
     fn reset_language_worker(&mut self) {
         self.pending_select_all = None;
+        self.requested = None;
+        self.requested_fence_mask = None;
         self.preview_edit = None;
         self.formulae.clear(&mut self.retired_images);
         if self.is_markdown() {
@@ -654,13 +661,42 @@ impl Editor {
         }
     }
 
+    fn switch_fence_draft(&mut self, draft: Option<usize>) {
+        if self.pending_fence != draft {
+            // Mode switches do not advance the buffer revision. Results from
+            // the other mode were parsed with a different opening marker.
+            self.pending_fence = draft;
+            self.analysis = None;
+            self.edit_contexts.get_mut().take();
+            self.reset_language_worker();
+            self.request_analysis(true);
+        }
+    }
+
     fn request_analysis(&mut self, reset: bool) {
+        self.request_analysis_edits(&[], reset);
+    }
+
+    fn request_analysis_edits(&mut self, edits: &[text::InputEdit], reset: bool) {
         let Some(worker) = &self.worker else { return };
-        let snapshot = self.buffer.snapshot();
+        let mut snapshot = self.buffer.snapshot();
         let viewport = self.analysis_viewport();
-        if reset || self.requested.as_ref() != Some(&(snapshot.revision, viewport.clone())) {
+        if reset
+            || !edits.is_empty()
+            || self.requested.as_ref() != Some(&(snapshot.revision, viewport.clone()))
+        {
             self.requested = Some((snapshot.revision, viewport.clone()));
-            worker.request(snapshot, viewport, None, reset);
+            let mask = self.mask_pending_fence(&mut snapshot);
+            // Incremental parsing must see the marker change too, even when
+            // the actual edit (e.g. Enter) starts after the opening marker.
+            let previous = std::mem::replace(&mut self.requested_fence_mask, mask);
+            let changed = previous != mask;
+            let changes = previous
+                .filter(|_| changed)
+                .into_iter()
+                .chain(edits.iter().copied())
+                .chain(mask.filter(|_| changed));
+            worker.request_edits(snapshot, viewport, changes, reset);
         }
     }
 
@@ -841,7 +877,7 @@ impl Editor {
 
     /// Rebase viewport and local display state from a matching snapshot pair.
     fn rebase_anchors(&mut self, before: &text::Snapshot, edit: &text::InputEdit) {
-        let snapshot = self.buffer.snapshot();
+        let mut snapshot = self.buffer.snapshot();
         self.rebase_code_language(before, edit);
         self.mermaid.rebase(edit);
         self.rebase_preview_edit(before, &snapshot, edit);
@@ -850,6 +886,7 @@ impl Editor {
         // Caret reveal can expose rows above the pre-edit viewport. Preserve
         // the same overscan as scrolling instead of dropping those contexts
         // on every keystroke (especially in long fences and large tables).
+        self.mask_pending_fence(&mut snapshot);
         if self.analysis.is_some() {
             let viewport = self.analysis_viewport();
             let analysis = self.analysis.as_mut().unwrap();
@@ -937,6 +974,14 @@ impl Editor {
                 self.fence_completion = None;
             }
         }
+        // The same Markdown can be a draft or a real block. Preserve that
+        // distinction across undo/redo instead of guessing from later fences.
+        if let Some(start) = self.pending_fence {
+            self.fence_history.push_back((snapshot.revision, start));
+            if self.fence_history.len() > text::HISTORY_LIMIT {
+                self.fence_history.pop_front();
+            }
+        }
         if !self.has_multi_cursor()
             && !self.source_mode
             && self.selection().is_empty()
@@ -952,11 +997,7 @@ impl Editor {
             self.cursor = self.rendered_caret(self.cursor);
             self.anchor = self.cursor;
         }
-        if let Some(worker) = &self.worker {
-            let viewport = self.analysis_viewport();
-            self.requested = Some((snapshot.revision, viewport.clone()));
-            worker.request_edits(snapshot, viewport, edits.iter().copied(), false);
-        }
+        self.request_analysis_edits(edits, false);
         self.reveal_cursor();
         cx.notify();
     }
@@ -1121,6 +1162,7 @@ impl Editor {
                             editor.table_horizontal = 0.;
                             editor.marked = None;
                             editor.pending_fence = None;
+                            editor.fence_history.clear();
                             editor.analysis = None;
                             editor.outline = Arc::new(Vec::new());
                             editor.outline_revision = None;
