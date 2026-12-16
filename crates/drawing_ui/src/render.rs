@@ -830,14 +830,17 @@ impl DrawingEditor {
                 self.fit_selection();
                 cx.notify();
             }
-            "reset-zoom" | "zoom-in" | "zoom-out" => {
-                let factor = match action {
-                    "reset-zoom" => 1. / self.viewport.zoom,
-                    "zoom-in" => 1.25,
-                    _ => 0.8,
-                };
+            "reset-zoom" => {
                 self.viewport
-                    .zoom_at(self.bounds.center(), self.bounds, factor);
+                    .zoom_at(self.bounds.center(), self.bounds, 1. / self.viewport.zoom);
+                cx.notify();
+            }
+            "zoom-in" | "zoom-out" => {
+                self.zoom_canvas(if action == "zoom-in" {
+                    ui::content_zoom::Zoom::In
+                } else {
+                    ui::content_zoom::Zoom::Out
+                });
                 cx.notify();
             }
             _ => {}

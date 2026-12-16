@@ -60,21 +60,18 @@ pub(crate) fn block_selection_border(
 }
 
 impl Editor {
-    pub(crate) fn task_at(&self, pointer: Point<Pixels>) -> Option<(Range<usize>, bool)> {
+    /// Source byte range and replacement for the painted checkbox under the pointer.
+    pub(crate) fn task_at(&self, pointer: Point<Pixels>) -> Option<(Range<usize>, &'static str)> {
         if self.source_mode || !self.bounds.is_some_and(|bounds| bounds.contains(&pointer)) {
             return None;
         }
         self.painted.iter().find_map(|item| {
             let (range, _) = item.projection.task.as_ref()?;
             let (_, checkbox) = item.task_checkbox(self.typography.buffer_font_size)?;
-            checkbox.bounds.contains(&pointer).then(|| {
-                let rope = self.buffer.rope();
-                (
-                    rope.byte_to_char(item.source_byte + range.start)
-                        ..rope.byte_to_char(item.source_byte + range.end),
-                    checkbox.checked,
-                )
-            })
+            checkbox.bounds.contains(&pointer).then_some((
+                item.source_byte + range.start..item.source_byte + range.end,
+                if checkbox.checked { "[ ]" } else { "[x]" },
+            ))
         })
     }
 
@@ -2667,8 +2664,10 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
-        if let Some((range, checked)) = self.task_at(event.position) {
-            self.replace(range, if checked { "[ ]" } else { "[x]" }, cx);
+        if let Some((bytes, marker)) = self.task_at(event.position) {
+            let rope = self.buffer.rope();
+            let range = rope.byte_to_char(bytes.start)..rope.byte_to_char(bytes.end);
+            self.replace(range, marker, cx);
             cx.stop_propagation();
             return;
         }

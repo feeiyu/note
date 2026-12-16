@@ -39,6 +39,8 @@ pub trait MarkdownContent {
 
 pub enum PreviewClick {
     Handled,
+    /// Updated source for a single drawing transaction, not an editor draft.
+    TaskToggled(String),
     /// The clicked block was resolved in the preview. Run after entering the
     /// note, which clears the preview's hit-test layout.
     EditSource(Box<dyn FnOnce(&mut App)>),
@@ -424,6 +426,22 @@ impl DrawingEditor {
                     self.markdown_preview_inspector = Some(content);
                     cx.notify();
                 }
+            }
+            Some(PreviewClick::TaskToggled(source)) => {
+                let mut scene = self.document.scene().clone();
+                let Some(ElementKind::Text(text)) = scene
+                    .elements
+                    .iter_mut()
+                    .find(|e| e.container_id() == Some(note.id.as_str()))
+                    .map(|e| &mut e.kind)
+                else {
+                    return false;
+                };
+                text.text = source;
+                // Both states occupy the same checkbox cell. Only the plain
+                // text projection needs rewrapping, not the paper geometry.
+                render::wrap(text, drawing::relations::text_area(note).width, window);
+                self.commit_prepared(scene, cx);
             }
             Some(PreviewClick::EditSource(open)) => {
                 let point = self.viewport.to_scene(event.position, self.bounds);

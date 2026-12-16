@@ -355,7 +355,9 @@ impl MarkdownContent for Content {
 
     fn has_preview_control(&self, position: Point<Pixels>, cx: &App) -> bool {
         let editor = self.editor.read(cx);
-        editor.code_copy_at(position).is_some() || editor.media_button_at(position).is_some()
+        editor.task_at(position).is_some()
+            || editor.code_copy_at(position).is_some()
+            || editor.media_button_at(position).is_some()
     }
 
     fn click_preview_control(
@@ -365,6 +367,11 @@ impl MarkdownContent for Content {
         cx: &mut App,
     ) -> Option<PreviewClick> {
         self.editor.update(cx, |editor, cx| {
+            if let Some((bytes, marker)) = editor.task_at(position) {
+                let mut source = self.source();
+                source.replace_range(bytes, marker);
+                return Some(PreviewClick::TaskToggled(source));
+            }
             if let Some(lines) = editor.code_copy_at(position) {
                 editor.copy_code(lines, cx);
                 return Some(PreviewClick::Handled);
@@ -444,16 +451,88 @@ mod tests {
         px, size,
     };
 
+    struct CapturedPreview {
+        factory: MarkdownProvider,
+        editor: Option<WeakEntity<Editor>>,
+    }
+    impl Global for CapturedPreview {}
+
+    fn capture_preview(cx: &mut gpui::App) {
+        install(cx);
+        let factory = cx.global::<MarkdownProvider>().0;
+        cx.set_global(CapturedPreview {
+            factory: MarkdownProvider(factory),
+            editor: None,
+        });
+        cx.set_global(MarkdownProvider(|source, path, editable, cx| {
+            let factory = cx.global::<CapturedPreview>().factory.0;
+            let content = factory(source, path, editable, cx);
+            let editor = content.view().downcast::<Editor>().unwrap();
+            cx.global_mut::<CapturedPreview>().editor = Some(editor.downgrade());
+            content
+        }));
+    }
+
+    #[gpui::test]
+    fn idle_sticky_note_tasks_toggle_in_drawing_history(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        cx.update(capture_preview);
+        let (drawing, visual) = cx.add_window_view(|window, cx| {
+            let drawing = DrawingEditor::new(None, window, cx);
+            window.focus(&drawing.focus_handle(), cx);
+            drawing
+        });
+        visual.simulate_resize(size(px(1100.), px(900.)));
+        let origin = visual.debug_bounds("drawing-surface").unwrap().origin;
+        visual.simulate_keystrokes("n");
+        visual.simulate_click(origin + point(px(350.), px(200.)), Default::default());
+        let source = "- [ ] 第一项\n- [ ] 第二项";
+        visual.simulate_input(source);
+        visual.simulate_keystrokes("escape");
+        visual.simulate_click(origin + point(px(950.), px(700.)), Default::default());
+        let target = visual.update(|_, cx| {
+            let preview = cx
+                .global::<CapturedPreview>()
+                .editor
+                .as_ref()
+                .unwrap()
+                .upgrade()
+                .unwrap();
+            let editor = preview.read(cx);
+            assert!(editor.embedded_read_only());
+            let row = &editor.painted[1];
+            row.origin
+                + point(
+                    px(5.) - row.marker_width(),
+                    px(row.layout.line_height() / 2.),
+                )
+        });
+        let assert_source = |visual: &mut gpui::VisualTestContext, expected: &str| {
+            assert!(visual.debug_bounds("sticky-markdown-editor").is_none());
+            drawing.update_in(visual, |drawing, window, _| {
+                let scene = drawing.recovery_snapshot(window).unwrap().contents.unwrap();
+                let drawing::ElementKind::Text(label) = &scene.elements[1].kind else {
+                    unreachable!()
+                };
+                assert_eq!(label.text, expected);
+                assert_eq!(label.displayed(), expected);
+            });
+        };
+        let checked = "- [ ] 第一项\n- [x] 第二项";
+        visual.simulate_click(target, Default::default());
+        assert_source(visual, checked);
+        visual.simulate_keystrokes("ctrl-z");
+        assert_source(visual, source);
+        visual.simulate_keystrokes("ctrl-shift-z");
+        assert_source(visual, checked);
+        visual.simulate_click(target, Default::default());
+        assert_source(visual, source);
+    }
+
     #[gpui::test]
     fn idle_sticky_note_controls_copy_expand_and_open_source(cx: &mut TestAppContext) {
         use ::media::{PreviewButton, PreviewOpen};
         use std::time::{Duration, Instant};
-
-        struct CapturedPreview {
-            factory: MarkdownProvider,
-            editor: Option<WeakEntity<Editor>>,
-        }
-        impl Global for CapturedPreview {}
 
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -472,19 +551,7 @@ mod tests {
                     double_click: false,
                 };
             });
-            install(cx);
-            let factory = cx.global::<MarkdownProvider>().0;
-            cx.set_global(CapturedPreview {
-                factory: MarkdownProvider(factory),
-                editor: None,
-            });
-            cx.set_global(MarkdownProvider(|source, path, editable, cx| {
-                let factory = cx.global::<CapturedPreview>().factory.0;
-                let content = factory(source, path, editable, cx);
-                let editor = content.view().downcast::<Editor>().unwrap();
-                cx.global_mut::<CapturedPreview>().editor = Some(editor.downgrade());
-                content
-            }));
+            capture_preview(cx);
         });
 
         let code = "  let 中文 = 1;\n\n";
@@ -1569,6 +1636,63 @@ mod tests {
                 drawing::ElementKind::Text(label) if label.text.lines().next() == Some("|  | H | V |")
             ));
         });
+    }
+
+    #[gpui::test]
+    fn sticky_zoom_shortcuts_scale_the_board_without_finishing_text(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+            install(cx);
+        });
+        for markdown in [true, false] {
+            cx.update(|cx| settings::update(cx, |s| s.sticky_note_markdown = markdown));
+            let (drawing, visual) = cx.add_window_view(|window, cx| {
+                let drawing = DrawingEditor::new(None, window, cx);
+                window.focus(&drawing.focus_handle(), cx);
+                drawing
+            });
+            visual.simulate_resize(size(px(1100.), px(900.)));
+            let origin = visual.debug_bounds("drawing-surface").unwrap().origin;
+            visual.simulate_keystrokes("n");
+            visual.simulate_click(origin + point(px(350.), px(200.)), Default::default());
+            visual.simulate_input("甲乙");
+            visual.simulate_keystrokes("left");
+            let snapshot = |visual: &mut gpui::VisualTestContext| {
+                drawing.update_in(visual, |drawing, window, _| {
+                    drawing.recovery_snapshot(window).unwrap()
+                })
+            };
+            let before = snapshot(visual);
+            for (key, zoom) in [
+                ("ctrl-+", 1.25),
+                ("ctrl--", 1.),
+                ("ctrl-shift-=", 1.25),
+                ("cmd--", 1.),
+                ("ctrl-=", 1.25),
+            ] {
+                visual.simulate_keystrokes(key);
+                let after = snapshot(visual);
+                assert_eq!(after.viewport.zoom, zoom, "{key}, markdown={markdown}");
+                assert_eq!(after.contents, before.contents);
+                assert_eq!(
+                    visual.debug_bounds("sticky-markdown-editor").is_some(),
+                    markdown
+                );
+            }
+            visual.simulate_keystrokes("+ - = ctrl-enter");
+            let after = snapshot(visual);
+            assert_eq!(after.viewport.zoom, 1.25);
+            let scene = after.contents.unwrap();
+            let drawing::ElementKind::Text(label) = &scene.elements[1].kind else {
+                unreachable!()
+            };
+            assert_eq!(label.text, "甲+-=乙");
+            visual.simulate_keystrokes("ctrl--");
+            assert_eq!(snapshot(visual).viewport.zoom, 1.);
+            visual.update(|window, _| window.remove_window());
+        }
     }
 
     #[gpui::test]

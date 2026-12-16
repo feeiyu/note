@@ -45,6 +45,7 @@ use viewport::Viewport;
 actions!(drawing, [EditElementLink]);
 
 pub fn init_shortcuts(cx: &mut App) {
+    ui::content_zoom::init_shortcuts(cx);
     // A complete binding in the focused drawing outranks the workspace's
     // Ctrl+K chord prefixes.
     settings::shortcuts::register(
@@ -621,7 +622,11 @@ impl Render for DrawingEditor {
             .size_full()
             .flex()
             .track_focus(&self.focus)
-            .key_context("Drawing")
+            .key_context(self.canvas_key_context(window, cx))
+            .on_action(cx.listener(|this, zoom: &ui::content_zoom::Zoom, _, cx| {
+                this.zoom_canvas(*zoom);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &EditElementLink, window, cx| {
                 if this.popup.is_none() && this.text.is_none() {
                     this.edit_link(window, cx);

@@ -149,7 +149,7 @@ variants for that command, including Ctrl and Cmd variants.
 Only commands listed on the page are configurable here: settings commands,
 Open Folder, sidebar and panel shortcuts, tab-group close commands, the drawing
 link command, Markdown find/replace and match navigation, selected formatting and view
-commands, and Ctrl/Cmd zoom shortcuts for text documents and media viewers.
+commands, and Ctrl/Cmd zoom shortcuts for text documents, whiteboards and media viewers.
 The media viewer's single-key controls, text input, Vim modal commands, panel
 navigation, and commands not listed remain unchanged. The Vim Insert escape
 sequence still has its own setting under **Editor**.

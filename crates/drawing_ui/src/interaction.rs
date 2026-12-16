@@ -2,6 +2,7 @@ use super::selection::{Control, ResizeHandle, SelectionFrame};
 use super::*;
 use drawing::{frames, geometry, relations};
 use text::selection_endpoints;
+use ui::content_zoom::{self, Zoom};
 
 #[derive(Clone, Copy)]
 pub enum CanvasCommand {
@@ -1507,6 +1508,40 @@ impl DrawingEditor {
         cx.notify();
     }
 
+    pub(crate) fn canvas_key_context(&self, window: &Window, cx: &App) -> KeyContext {
+        let mut context = KeyContext::default();
+        context.add("Drawing");
+        // The embedded editor leaves document zoom to the host. Its search
+        // fields and media viewer keep their own keyboard handling.
+        let focused = match self.text.as_ref().and_then(|edit| edit.markdown.as_ref()) {
+            Some(markdown) => markdown.focus(cx).is_focused(window),
+            None => {
+                self.focus.is_focused(window)
+                    && self.text.as_ref().is_none_or(|edit| {
+                        sticky_note::owner(&edit.element, self.document.scene()).is_some()
+                    })
+            }
+        };
+        if focused
+            && self.editable()
+            && self.gesture.is_none()
+            && self.opacity.is_none()
+            && matches!(self.popup, None | Some(Popup::Text))
+        {
+            context.add(content_zoom::CONTEXT);
+        }
+        context
+    }
+
+    pub(crate) fn zoom_canvas(&mut self, zoom: Zoom) {
+        let factor = match zoom {
+            Zoom::In => 1.25,
+            Zoom::Out => 0.8,
+        };
+        self.viewport
+            .zoom_at(self.bounds.center(), self.bounds, factor);
+    }
+
     pub(crate) fn key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -1750,11 +1785,8 @@ impl DrawingEditor {
                     .zoom_at(self.bounds.center(), self.bounds, 1. / self.viewport.zoom)
             }
             "0" => self.fit(),
-            "+" | "=" | "-" => self.viewport.zoom_at(
-                self.bounds.center(),
-                self.bounds,
-                if key.key == "-" { 0.8 } else { 1.25 },
-            ),
+            "+" | "=" if !command => self.zoom_canvas(Zoom::In),
+            "-" if !command => self.zoom_canvas(Zoom::Out),
             _ => return,
         }
         cx.stop_propagation();
