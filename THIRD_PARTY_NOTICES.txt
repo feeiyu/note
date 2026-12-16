@@ -26,9 +26,12 @@ SOFTWARE.
 Typst
 =====
 
-The embedded typesetting engine, font discovery and PDF exporter are from
-Typst (https://github.com/typst/typst), licensed under the Apache License,
-Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Note uses a modified build of Typst 0.15.1 by the Typst Project Developers
+(https://github.com/typst/typst) for typesetting, font discovery and PDF
+export. The Note fork (https://github.com/feeiyu/typst/tree/note-pdf-0.15.1)
+adds an optional reduced build for paged PDF output.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
 
 Oniguruma
 =========

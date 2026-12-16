@@ -67,6 +67,21 @@ xdotool、截图定位、保存重试、闪烁等待服务的逻辑不迁入产�
 `wrap_table_smoke.py` 中仍被原生诊断工具使用的会话/截图辅助代码收敛为
 `scripts/native_session.py`，移除了行为测试入口和不再使用的表格操作辅助函数。
 
+## PDF 导出依赖与排版回归
+
+Note 固定使用 [Typst 0.15.1 的 Note 分支](https://github.com/feeiyu/typst/tree/note-pdf-0.15.1)。
+`Cargo.toml` 中 `typst`、`typst-kit`、`typst-pdf` 必须指向同一提交并关闭默认特性，
+只给 `typst-kit` 启用 `scan-fonts`。升级时同时更新三处 `rev` 和 `Cargo.lock`。
+不要单独启用 `full`，否则 Cargo 合并特性后会重新引入完整引擎。
+
+精简配置去掉文献引用、WebAssembly 插件、HTML 和整篇文档的 SVG 输出、外部 PDF 页面
+嵌入。断词词典只保留 `print.typ` 使用的默认语言英语，不影响中文字体回退。
+保留原生数学排版、SVG 输入和 PDF 输出。`hayro-syntax` 仍是解析测试产物的开发依赖，
+检查正式依赖时使用 `cargo tree --locked -p note -e normal`，不要只搜索锁文件。
+
+运行 `cargo test --locked -p pdf_export`，检查 Markdown、Mermaid 和公式样例导出、
+长表格分页、代码换行以及正文和代码的独立字体设置。
+
 ## 有意保留的诊断工具
 
 **没有把 GPUI 测试平台的绘制/状态断言声称为真实 GPU、操作系统或窗口管理器验证。**
