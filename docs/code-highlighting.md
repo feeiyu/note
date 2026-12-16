@@ -1,6 +1,12 @@
 # 代码块高亮与缩进
 
-围栏语言取信息串的第一个单词，不区分 ASCII 大小写。语言选择器、高亮、缩进共用语言注册表。
+围栏语言取信息串的第一个单词，不区分 ASCII 大小写。语言选择器优先保留 Note 的常用名称和别名，
+还支持 Syntect 语法包提供的其他语言，例如 `scala`、`nginx`、`ini`、`graphql` 和 `scss`。
+补全通过名称或扩展名匹配，写入单个语言标识符。语法定义还包括内部语法和变体，不等于独立语言数量。
+
+## 有专用换行规则的语言
+
+以下语言和别名同时用于高亮与换行。其他语法可以高亮，Enter 保留现有行首缩进。
 
 | 语言或格式 | 围栏标记 |
 | --- | --- |
@@ -21,17 +27,26 @@
 
 ## 实现与限制
 
-[`language` 的代码块实现](../crates/language/src/code.rs)使用 Tree-sitter 的语法和查询。
-大部分查询随语法 crate 提供，部分语言使用项目内查询；查询按需编译并在工作线程间共享，
-解析器和后台缓存仍由各工作线程持有。高亮映射到当前主题；缓存可跨视口复用，
-但不按单个代码块维护独立的增量语法树。
+[`language` 的代码块实现](../crates/language/src/code.rs)使用 Syntect 和 Oniguruma。
+编辑器与 PDF 导出依赖的 Typst 沿用 Two-face 的 `syntect-fancy` 语法资源和无换行符模式。
+Cargo 合并特性后，Syntect 5.3 优先使用 `regex-onig` 执行正则匹配。这个资源包不包含
+PowerShell，因此编辑器另附[轻量语法定义](../crates/language/src/powershell.sublime-syntax)。
+Markdown 正文结构和 YAML 文档属性仍由 Tree-sitter 解析。
+
+后台工作线程共享语法库，按需编译的正则保留到进程退出，不随文档关闭而淘汰。
+每个代码块独立维护逐行解析状态，跨行注释和字符串保留上下文。
+编辑器将语法类别映射为 Note 的主题样式，按源码 UTF-8 字节范围缓存、裁剪到显示行。
+切换主题不需要改写文档；PDF 仍由 Typst 独立着色，颜色和别名不保证完全相同。
 
 HTML 的 script/style、Vue 的 script/style/插值（包括 `ts`、`tsx`）及 Markdown 围栏内
 支持的嵌套语言可以高亮。Markdown 代码块显示的是**源码**而不是再次渲染的富文本。
-内嵌解析最多四层，未知语言和超过 256 KiB 的块显示为普通代码。
+Note 最多递归处理四层[嵌入区域](../crates/language/src/embedded.rs)。未知语言、超过 256 KiB
+的围栏、包含超过 16 KiB 的单行或解析失败的代码块显示为普通代码。
 
-每种已注册语言有内置 `indents.scm`：Enter 延续或增加结构缩进，忽略注释和字符串中的结构符号；
+按 Enter 时不等待后台高亮。[缩进规则](../crates/language/src/indent.rs)对最多 64 KiB 的代码块
+扫描光标之前的文本，屏蔽常见注释和字符串，再判断是否处于括号、语句头、标签或环境的开头。
+例如 Python 字典内的冒号不增加缩进，`if` 条件末尾的冒号会增加缩进。
 HTML/XML/JSX/Vue 标签和 LaTeX 环境可以在光标处展开，Makefile recipe 使用真实 Tab。
 YAML 列表内的键使用自己的基准列；TOML 表头、普通 Markdown 源码和 Diff 保留原缩进。
-内嵌代码使用对应语言的规则。这些是换行行为，不是格式化器或自动反缩进引擎。
-新增语言的约定见 [Tree-sitter 查询说明](../crates/language/queries/README.md)。
+内嵌代码使用对应语言的规则。超过上限或不能确认围栏范围时只延续缩进。
+这是词法和结构规则，不构建完整的编程语言语法树，也不自动格式化或反缩进。

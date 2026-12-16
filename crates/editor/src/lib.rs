@@ -155,7 +155,7 @@ pub struct Editor {
     pub(crate) visible_rows: usize,
     pub(crate) dragging: bool,
     selection_drag: Option<selection::SelectionDrag>,
-    pending_select_all: Option<(u64, usize, usize)>,
+    pending_select_all: Option<selection::PendingSelectAll>,
     scrollbar_drag: Option<surface::ScrollbarDrag>,
     scrollbar_visibility: scrollbar::Visibility,
     context_menu: Option<interaction::ContextMenu>,
@@ -646,6 +646,7 @@ impl Editor {
     }
 
     fn reset_language_worker(&mut self) {
+        self.pending_select_all = None;
         self.preview_edit = None;
         self.formulae.clear(&mut self.retired_images);
         if self.is_markdown() {
@@ -905,6 +906,7 @@ impl Editor {
     }
 
     fn finish_document_edit(&mut self, edits: &[text::InputEdit], cx: &mut Context<Self>) {
+        self.pending_select_all = None;
         self.transfers.rebase(edits);
         // All editor-facing invalidations are for the final document. During
         // a batch only source anchors and cached syntax need intermediate edits.
@@ -979,6 +981,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.clear_multi_cursor();
+        self.pending_select_all = None;
         let old = self.cursor;
         self.cursor = self.cursor_destination(old, position, select);
         if !select {
@@ -1072,6 +1075,7 @@ impl Editor {
         }
         self.clear_multi_cursor();
         self.loading = true;
+        self.pending_select_all = None;
         self.waiting_for_first_analysis = false;
         self.painted.clear();
         self.vim_yank = None;

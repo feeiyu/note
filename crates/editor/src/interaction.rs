@@ -403,15 +403,16 @@ impl Editor {
         if !self.supports_command(command) {
             return;
         }
+        self.context_menu = None;
+        self.table_hover = None;
         if matches!(
             command,
             Command::Copy | Command::Cut | Command::Paste | Command::PastePlainText
-        ) && !self.finish_clipboard_selection()
+        ) && self.defer_clipboard(command, cx)
         {
+            cx.notify();
             return;
         }
-        self.context_menu = None;
-        self.table_hover = None;
         match command {
             Command::Images(action) => cx.emit(EditorEvent::Images(action)),
             Command::New => cx.emit(EditorEvent::NewFile),

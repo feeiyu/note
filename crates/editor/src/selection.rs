@@ -10,6 +10,50 @@ pub(super) struct SelectionDrag {
     seed: Range<usize>,
 }
 
+pub(super) struct PendingSelectAll {
+    target: (u64, usize, usize),
+    clipboard: Vec<DeferredClipboard>,
+}
+
+enum DeferredClipboard {
+    Paste(ClipboardItem),
+    PastePlainText(String),
+    // A copy/cut changes the clipboard. Commands following it must observe
+    // that write in order, rather than capturing the previous clipboard.
+    Command(Command),
+}
+
+impl PendingSelectAll {
+    fn new(revision: u64, anchor: usize, cursor: usize) -> Self {
+        Self {
+            target: (revision, anchor, cursor),
+            clipboard: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, command: Command, cx: &App) {
+        let action = match (self.clipboard.last(), command) {
+            (Some(DeferredClipboard::Command(_)), _) | (_, Command::Copy | Command::Cut) => {
+                DeferredClipboard::Command(command)
+            }
+            (_, Command::Paste) => {
+                let Some(item) = cx.read_from_clipboard() else {
+                    return;
+                };
+                DeferredClipboard::Paste(item)
+            }
+            (_, Command::PastePlainText) => {
+                let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                    return;
+                };
+                DeferredClipboard::PastePlainText(text)
+            }
+            _ => unreachable!("only clipboard commands can be deferred"),
+        };
+        self.clipboard.push(action);
+    }
+}
+
 /// The selection boundary and the resting caret differ at a Vim line end.
 pub(super) struct MouseHit {
     pub insertion: usize,
@@ -157,8 +201,9 @@ impl Editor {
         let selection = self.selection();
         // A second press must reach the document even while indexing.
         let range = if let Some(worker) = &self.worker
-            && self.pending_select_all != Some((snapshot.revision, self.anchor, self.cursor))
-        {
+            && self.pending_select_all.as_ref().is_none_or(|pending| {
+                pending.target != (snapshot.revision, self.anchor, self.cursor)
+            }) {
             worker.expand_selection(&snapshot, selection)
         } else {
             Some(0..snapshot.rope.len_chars())
@@ -166,7 +211,11 @@ impl Editor {
         let Some(range) = range else {
             // Wait for authoritative syntax, never parse a large file on the UI
             // thread or select using stale heading coordinates after an edit.
-            self.pending_select_all = Some((snapshot.revision, self.anchor, self.cursor));
+            self.pending_select_all = Some(PendingSelectAll::new(
+                snapshot.revision,
+                self.anchor,
+                self.cursor,
+            ));
             self.request_analysis(false);
             return;
         };
@@ -187,38 +236,42 @@ impl Editor {
         self.request_analysis(false);
     }
 
-    /// Most commands see a settled selection. If Ctrl+A is still pending,
-    /// clipboard commands must not read the old selection and overtake it.
-    pub(super) fn finish_clipboard_selection(&mut self) -> bool {
-        let Some(expected) = self.pending_select_all.take() else {
-            return true;
-        };
-        let snapshot = self.buffer.snapshot();
-        if expected != (snapshot.revision, self.anchor, self.cursor) {
-            return true; // A subsequent move or edit cancelled the request.
-        }
-        let Some(range) = self.worker.as_ref().and_then(|worker| {
-            worker.finish_selection(snapshot, self.analysis_viewport(), self.selection())
-        }) else {
+    pub(super) fn defer_clipboard(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
+        // Use an index that arrived since the last frame immediately.
+        self.poll_select_all(cx);
+        let Some(pending) = &mut self.pending_select_all else {
             return false;
         };
-        self.apply_select_all(range);
+        pending.push(command, cx);
         true
     }
 
     pub(super) fn poll_select_all(&mut self, cx: &mut Context<Self>) {
-        let Some(expected) = self.pending_select_all else {
+        let Some(pending) = &self.pending_select_all else {
             return;
         };
-        if expected != (self.buffer.snapshot().revision, self.anchor, self.cursor) {
+        let snapshot = self.buffer.snapshot();
+        if pending.target != (snapshot.revision, self.anchor, self.cursor) {
             self.pending_select_all = None;
             return;
         }
-        self.pending_select_all = None;
-        self.select_all();
-        if self.pending_select_all.is_none() {
-            cx.notify();
+        let Some(range) = self
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.expand_selection(&snapshot, self.selection()))
+        else {
+            return;
+        };
+        let pending = self.pending_select_all.take().unwrap();
+        self.apply_select_all(range);
+        for action in pending.clipboard {
+            match action {
+                DeferredClipboard::Command(command) => self.execute(command, cx),
+                DeferredClipboard::Paste(item) => self.paste_clipboard(item, cx),
+                DeferredClipboard::PastePlainText(text) => self.paste_text(&text, cx),
+            }
         }
+        cx.notify();
     }
 
     fn multi_range(&self, point: Point<Pixels>, clicks: usize) -> Option<Range<usize>> {
@@ -652,7 +705,11 @@ mod tests {
             editor.anchor = 0;
             editor.cursor = 0;
             super::wait_for_selection_index(editor);
-            editor.pending_select_all = Some((editor.buffer.snapshot().revision, 0, 0));
+            editor.pending_select_all = Some(super::PendingSelectAll::new(
+                editor.buffer.snapshot().revision,
+                0,
+                0,
+            ));
             editor.poll_select_all(cx);
             assert_eq!(editor.vim.mode(), Some(Mode::Visual));
             assert_eq!(editor.selection(), 0..source.chars().count());
@@ -770,6 +827,17 @@ mod tests {
         }
     }
 
+    // Leave the index unavailable until the test explicitly sends the request.
+    fn hold_selection_index(editor: &mut super::Editor) {
+        editor.worker = Some(language::LanguageWorker::new());
+        editor.requested = Some((
+            editor.buffer.snapshot().revision,
+            editor.analysis_viewport(),
+        ));
+        editor.select_all();
+        assert!(editor.pending_select_all.is_some());
+    }
+
     #[gpui::test]
     fn clipboard_commands_finish_a_pending_select_all(cx: &mut gpui::TestAppContext) {
         use crate::interaction::Command;
@@ -779,33 +847,79 @@ mod tests {
             ("First\n\nSecond", "First\n\nSecond"),
             ("# Heading\n```rust\nbody\n```\nafter", "body\n"),
         ] {
-            for command in [Command::Copy, Command::Cut, Command::Paste] {
+            for command in [
+                Command::Copy,
+                Command::Cut,
+                Command::Paste,
+                Command::PastePlainText,
+            ] {
                 let editor = cx.new(|cx| super::Editor::with_contents(None, source, cx));
                 editor.update(cx, |editor, cx| {
-                    // No index exists until this Ctrl+A requests it. Run the
-                    // clipboard command in the same turn, before the UI poll.
-                    editor.worker = Some(language::LanguageWorker::new());
-                    editor.requested = None;
                     editor.cursor = source.find("body").unwrap_or(source.len());
                     editor.anchor = editor.cursor;
-                    editor.execute(Command::SelectAll, cx);
-                    assert!(editor.pending_select_all.is_some());
+                    hold_selection_index(editor);
                     cx.write_to_clipboard(ClipboardItem::new_string("new".into()));
                     editor.execute(command, cx);
+                    editor.poll_select_all(cx);
+                    assert!(editor.pending_select_all.is_some());
+                    assert_eq!(editor.buffer.rope().to_string(), source);
+                    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "new");
+                    cx.write_to_clipboard(ClipboardItem::new_string("changed".into()));
+                    editor.request_analysis(true);
+                    super::wait_for_selection_index(editor);
+                    editor.poll_select_all(cx);
                     assert!(editor.pending_select_all.is_none());
-                    if !matches!(command, Command::Paste) {
+                    if matches!(command, Command::Copy | Command::Cut) {
                         assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), selected);
                     }
                     let expected = match command {
                         Command::Copy => source.to_owned(),
                         Command::Cut => source.replace(selected, ""),
-                        Command::Paste => source.replace(selected, "new"),
+                        Command::Paste | Command::PastePlainText => source.replace(selected, "new"),
                         _ => unreachable!(),
                     };
+                    editor.poll_select_all(cx);
                     assert_eq!(editor.buffer.rope().to_string(), expected);
                 });
             }
         }
+    }
+
+    #[gpui::test]
+    fn queued_clipboard_commands_keep_order_and_cancel_on_new_input(cx: &mut gpui::TestAppContext) {
+        use crate::Command;
+        use gpui::{AppContext, ClipboardItem};
+        let source = "first\n\nsecond";
+        let editor = cx.new(|cx| super::Editor::with_contents(None, source, cx));
+        editor.update(cx, |editor, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("stale".into()));
+            hold_selection_index(editor);
+            editor.execute(Command::Cut, cx);
+            editor.execute(Command::PastePlainText, cx);
+            editor.request_analysis(true);
+            super::wait_for_selection_index(editor);
+            editor.poll_select_all(cx);
+            assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), source);
+            assert_eq!(editor.buffer.rope().to_string(), source);
+
+            hold_selection_index(editor);
+            editor.execute(Command::Cut, cx);
+            editor.move_cursor(0, false, cx);
+            editor.move_cursor(source.len(), false, cx);
+            editor.request_analysis(true);
+            super::wait_for_selection_index(editor);
+            editor.poll_select_all(cx);
+            assert_eq!(editor.buffer.rope().to_string(), source);
+            assert!(editor.pending_select_all.is_none());
+
+            hold_selection_index(editor);
+            editor.execute(Command::Paste, cx);
+            editor.insert_text("!", cx);
+            super::wait_for_selection_index(editor);
+            editor.poll_select_all(cx);
+            assert_eq!(editor.buffer.rope().to_string(), "first\n\nsecond!");
+            assert!(editor.pending_select_all.is_none());
+        });
     }
 
     #[gpui::test]
@@ -825,14 +939,18 @@ mod tests {
             editor.select_all();
             assert_eq!(editor.selection(), 0..text.chars().count());
             // Moving the caret invalidates a deferred selection.
-            editor.pending_select_all = Some((editor.buffer.snapshot().revision, 0, 0));
+            editor.pending_select_all = Some(super::PendingSelectAll::new(
+                editor.buffer.snapshot().revision,
+                0,
+                0,
+            ));
             editor.poll_select_all(cx);
             assert!(editor.pending_select_all.is_none());
             assert_eq!(editor.selection(), 0..text.chars().count());
             // A queued selection is applied once the index is available.
             editor.cursor = text.find("中文").unwrap();
             editor.anchor = editor.cursor;
-            editor.pending_select_all = Some((
+            editor.pending_select_all = Some(super::PendingSelectAll::new(
                 editor.buffer.snapshot().revision,
                 editor.anchor,
                 editor.cursor,
@@ -845,7 +963,11 @@ mod tests {
             // A second key while the first is queued bypasses indexing.
             editor.anchor = 10;
             editor.cursor = 10;
-            editor.pending_select_all = Some((editor.buffer.snapshot().revision, 10, 10));
+            editor.pending_select_all = Some(super::PendingSelectAll::new(
+                editor.buffer.snapshot().revision,
+                10,
+                10,
+            ));
             editor.select_all();
             assert_eq!(editor.selection(), 0..text.chars().count());
             assert!(editor.pending_select_all.is_none());

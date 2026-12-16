@@ -452,9 +452,13 @@ fn multiline_strings_comments_and_embedded_languages_keep_context() {
 }
 
 #[test]
-fn large_and_unknown_blocks_stay_plain_and_do_not_load_grammars() {
+fn large_and_unknown_blocks_stay_plain() {
     for (language, body) in [
         ("json", format!("\"{}\"", "x".repeat(MAX_INJECTION_BYTES))),
+        (
+            "rust",
+            format!("fn example() {{}}\n// {}", "x".repeat(16 * 1024)),
+        ),
         ("unknown", "const count = 42;".to_owned()),
     ] {
         let source = format!("```{language}\n{body}\n```\n");
@@ -462,8 +466,53 @@ fn large_and_unknown_blocks_stay_plain_and_do_not_load_grammars() {
         let rendered = rows(&source, Viewport::new(1..2, 0), &mut highlighter);
         assert!(rendered[0].code);
         assert!(rendered[0].spans.is_empty());
-        assert!(highlighter.grammars.is_empty());
     }
+}
+
+#[test]
+fn extra_syntaxes_use_note_styles_and_preserve_crlf_byte_offsets() {
+    let mut highlighter = code::SyntaxHighlighter::default();
+    for (info, source, expected) in [
+        ("Scala", "val message = \"中文\"\r\nval n = 42", "42"),
+        ("ini", "[server]\r\n# 中文", "中文"),
+        ("json", "[\"中文\", {\"key\":\"text\"}]", "中文"),
+        ("json", "\"中文\"", "中文"),
+        ("powershell", "<# comment #>\r\nWrite-Host \"中文\"", "中文"),
+    ] {
+        let spans = highlighter.highlight(info, source, 17);
+        let expected_byte = source.find(expected).unwrap() + 17;
+        let span = spans
+            .iter()
+            .find(|s| s.bytes.contains(&expected_byte))
+            .unwrap_or_else(|| panic!("{info}: {spans:?}"));
+        assert_eq!(
+            span.style,
+            match info {
+                "Scala" => Style::Number,
+                "ini" => Style::Comment,
+                _ => Style::String,
+            },
+            "{info}"
+        );
+        assert!(
+            spans
+                .windows(2)
+                .all(|pair| pair[0].bytes.end <= pair[1].bytes.start)
+        );
+    }
+}
+
+#[test]
+fn every_completion_round_trips_to_one_syntax() {
+    let mut names = std::collections::HashSet::new();
+    for config in code::configs().iter().chain(code::extra_languages()) {
+        let name = config.name.as_str();
+        assert!(names.insert(name), "{name}");
+        assert_eq!(code_language(name), Some(name));
+        assert!(code_language_choices(name).contains(&name), "{name}");
+        assert!(!name.contains(char::is_whitespace));
+    }
+    assert!(names.len() > 100);
 }
 
 #[test]
@@ -477,18 +526,26 @@ fn vue_explicit_languages_override_defaults_including_unsupported_ones() {
         ),
         ("script", "tsx", "const view = <div />;", Some("tsx")),
         ("style", "css", "div { color: red; }", Some("css")),
-        ("script", "coffee", "square = (x) -> x * x", None),
-        ("style", "scss", "$color: red;", None),
+        ("script", "coffee", "square = (x) -> x * x", Some("coffee")),
+        ("style", "scss", "$color: red;", Some("scss")),
+        ("script", "not-a-script", "const count = 42;", None),
+        ("style", "not-a-style", "div { color: red; }", None),
     ] {
         for attribute in [format!("\"{lang}\""), lang.to_owned()] {
             let source = format!("```vue\n<{tag} lang={attribute}>\n{body}\n</{tag}>\n```\n");
             let mut highlighter = Highlighter::new();
             let rendered = rows(&source, Viewport::new(2..3, 0), &mut highlighter);
             if let Some(language) = expected_language {
-                assert!(highlighter.grammars.contains_key(language));
+                let expected = highlighter.syntax.highlight(language, body, 0);
+                let styles = |spans: &[Span]| {
+                    spans
+                        .iter()
+                        .map(|s| (s.bytes.clone(), s.style))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(styles(&rendered[0].spans), styles(&expected), "{source}");
                 assert!(rendered[0].spans.iter().any(|s| s.style != Style::Text));
             } else {
-                assert_eq!(highlighter.grammars.len(), 1, "{tag} lang={attribute}");
                 assert!(rendered[0].spans.is_empty());
             }
         }

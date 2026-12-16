@@ -7,13 +7,13 @@ pub use block_flow::{
     BlockFlow, BlockKind, RowBoundary, blank_row_depth, is_blank_row, is_container_blank,
 };
 mod code;
-use code::Grammar;
 pub use code::{code_language, code_language_choices};
 #[cfg(test)]
 mod code_tests;
 mod compact;
 mod definitions;
 mod display_math;
+mod embedded;
 pub mod front_matter;
 mod highlight;
 mod image;
@@ -54,7 +54,7 @@ use std::{
     time::{Duration, Instant},
 };
 use text::{Snapshot, chunk_at};
-use tree_sitter::{InputEdit, ParseOptions, Parser, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{InputEdit, ParseOptions, Parser, Tree};
 
 pub const ROW_CHARS: usize = 2048;
 pub const LARGE_DOCUMENT_BYTES: usize = 256 * 1024;
@@ -224,7 +224,6 @@ struct Request {
     viewport: Viewport,
     edits: Vec<InputEdit>,
     reset: bool,
-    selection: Option<(Range<usize>, std::sync::mpsc::Sender<Range<usize>>)>,
 }
 
 #[derive(Clone)]
@@ -334,7 +333,6 @@ impl LanguageWorker {
             viewport,
             edits: queued,
             reset,
-            selection: None,
         });
         self.shared.ready.notify_one();
     }
@@ -351,7 +349,7 @@ impl LanguageWorker {
         range: Range<usize>,
     ) -> Option<Range<usize>> {
         let (tree, outline) = {
-            let cached = self.shared.syntax.lock().unwrap();
+            let cached = self.shared.syntax.try_lock().ok()?;
             let syntax = cached.as_ref()?;
             if syntax.revision != snapshot.revision {
                 return None;
@@ -359,38 +357,6 @@ impl LanguageWorker {
             (syntax.tree.clone(), syntax.structure.outline.clone())
         };
         Some(expanded_selection(&tree, &outline, snapshot, range))
-    }
-
-    /// A clipboard command following an outstanding Select All must use that
-    /// selection before later input can run. Reuse the parser's queued edits
-    /// or its in-flight tree; don't guess the range from a partial viewport.
-    pub fn finish_selection(
-        &self,
-        snapshot: Snapshot,
-        viewport: Viewport,
-        range: Range<usize>,
-    ) -> Option<Range<usize>> {
-        if let Some(ready) = self.expand_selection(&snapshot, range.clone()) {
-            return Some(ready);
-        }
-        let (send, receive) = std::sync::mpsc::channel();
-        {
-            let mut pending = self.shared.pending.lock().unwrap();
-            // The editor has already requested analysis for this revision.
-            if self.shared.revision.load(Ordering::Acquire) != snapshot.revision {
-                return None;
-            }
-            let request = pending.get_or_insert_with(|| Request {
-                snapshot,
-                viewport,
-                edits: Vec::new(),
-                reset: false,
-                selection: None,
-            });
-            request.selection = Some((range, send));
-            self.shared.ready.notify_one();
-        }
-        receive.recv().ok()
     }
 
     /// Bounded geometry lookup in an already-built, same-revision syntax tree.
@@ -925,10 +891,19 @@ fn run(shared: Arc<Shared>) {
             continue;
         };
         let outline = structure.outline.clone();
-        if let Some((range, reply)) = request.selection {
-            let selection =
-                expanded_selection(tree.as_ref().unwrap(), &outline, &request.snapshot, range);
-            let _ = reply.send(selection);
+        // Selection needs the Markdown structure, not the code colors. Publish
+        // it before spending time on the viewport's fenced languages.
+        {
+            let mut syntax = shared.syntax.lock().unwrap();
+            if cancelled() {
+                continue;
+            }
+            *syntax = Some(SyntaxSnapshot {
+                revision,
+                geometry_revision: revision,
+                tree: tree.as_ref().unwrap().clone(),
+                structure: structure.clone(),
+            });
         }
         let formulae = structure.formulae().in_viewport(&request.viewport);
         let rows = render_indexed_rows(
@@ -939,17 +914,6 @@ fn run(shared: Arc<Shared>) {
             &structure,
         );
         if shared.revision.load(Ordering::Acquire) == revision {
-            {
-                let mut syntax = shared.syntax.lock().unwrap();
-                if shared.revision.load(Ordering::Acquire) == revision {
-                    *syntax = Some(SyntaxSnapshot {
-                        revision,
-                        geometry_revision: revision,
-                        tree: tree.as_ref().unwrap().clone(),
-                        structure,
-                    });
-                }
-            }
             *shared.result.lock().unwrap() = Some(Analysis {
                 revision,
                 display_revision: revision,
@@ -969,30 +933,23 @@ mod selection_tests {
     use super::*;
 
     #[test]
-    fn concurrent_highlighters_share_queries_but_not_parsers_or_caches() {
+    fn concurrent_highlighters_share_syntaxes_but_not_parse_state() {
         let highlighters: Vec<_> = (0..16)
             .map(|_| {
                 std::thread::spawn(|| {
                     let mut highlighter = Highlighter::new();
-                    assert!(highlighter.grammars.is_empty());
-                    highlighter.grammar("rust");
-                    highlighter.grammar("typescript");
-                    highlighter
+                    let _ = highlighter.syntax.highlight("rust", "/* open", 0);
+                    let spans = highlighter.syntax.highlight("rust", "fn f() {}", 0);
+                    assert_eq!(spans[0].style, Style::Keyword);
+                    code::syntaxes()
                 })
             })
             .collect::<Vec<_>>()
             .into_iter()
             .map(|thread| thread.join().unwrap())
             .collect();
-        let first = &highlighters[0];
-        assert_eq!(first.grammars.len(), 2);
         for other in &highlighters[1..] {
-            assert!(other.cache.is_empty());
-            for (name, grammar) in &first.grammars {
-                let other = &other.grammars[name];
-                assert!(std::ptr::eq(grammar.query, other.query));
-                assert!(!std::ptr::eq(&grammar.parser, &other.parser));
-            }
+            assert!(std::ptr::eq(highlighters[0], *other));
         }
     }
 
@@ -1830,7 +1787,7 @@ fn preview_events<'a>(events: impl Iterator<Item = highlight::Inline<'a>>) -> Ri
 }
 
 struct Highlighter {
-    grammars: HashMap<&'static str, Grammar>,
+    syntax: code::SyntaxHighlighter,
     structure: Option<Arc<EffectiveStructure>>,
     // Tree-sitter preserves IDs for unchanged subtrees. This cache is bounded.
     cache: HashMap<usize, (usize, Vec<Span>)>,
@@ -1839,108 +1796,9 @@ struct Highlighter {
 impl Highlighter {
     fn new() -> Self {
         Self {
-            grammars: HashMap::new(),
+            syntax: code::SyntaxHighlighter::default(),
             structure: None,
             cache: HashMap::new(),
-        }
-    }
-
-    fn grammar(&mut self, language: &'static str) -> &mut Grammar {
-        self.grammars
-            .entry(language)
-            .or_insert_with(|| code::grammar(language).expect("registered code language"))
-    }
-
-    fn highlight_source(
-        &mut self,
-        language: &'static str,
-        source: &str,
-        offset: usize,
-        depth: usize,
-        spans: &mut Vec<Span>,
-    ) {
-        // Nested Markdown fences and embedded HTML/Vue must not recurse forever.
-        if depth >= 4 || source.len() > MAX_INJECTION_BYTES {
-            return;
-        }
-        let grammar = self.grammar(language);
-        let Some(tree) = grammar.parser.parse(source, None) else {
-            return;
-        };
-        let mut cursor = QueryCursor::new();
-        let mut captures = cursor.captures(grammar.query, tree.root_node(), source.as_bytes());
-        let mut styled_nodes = std::collections::HashSet::new();
-        while let Some((matched, index)) = captures.next() {
-            let capture = matched.captures[*index];
-            let name = grammar.query.capture_names()[capture.index as usize];
-            if let Some(style) = code::capture_style(name) {
-                let range = (capture.node.start_byte(), capture.node.end_byte());
-                // A generic identifier capture must not erase a function/type
-                // capture on that same node. Still emit Text for identifiers
-                // inside strings, so interpolation does not inherit string color.
-                if style == Style::Text
-                    && name.starts_with("variable")
-                    && styled_nodes.contains(&range)
-                {
-                    continue;
-                }
-                if style != Style::Text {
-                    styled_nodes.insert(range);
-                }
-                spans.push(Span {
-                    bytes: offset + range.0..offset + range.1,
-                    style,
-                });
-            }
-        }
-        let Some(query) = grammar.injections else {
-            return;
-        };
-        let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
-        let mut injections = std::collections::BTreeMap::new();
-        while let Some(matched) = matches.next() {
-            let mut language = query
-                .property_settings(matched.pattern_index)
-                .iter()
-                .find(|p| p.key.as_ref() == "injection.language")
-                .and_then(|p| p.value.as_deref());
-            let mut content = None;
-            for capture in matched.captures {
-                match query.capture_names()[capture.index as usize] {
-                    "injection.language" => language = source.get(capture.node.byte_range()),
-                    "injection.content" => content = Some(capture.node.byte_range()),
-                    _ => {}
-                }
-            }
-            let language = language.and_then(|name| {
-                if name == "markdown_inline" {
-                    Some("markdown_inline")
-                } else {
-                    code_language(name)
-                }
-            });
-            // An explicit unsupported lang still overrides the default. Do not
-            // silently parse e.g. CoffeeScript as JavaScript or SCSS as CSS.
-            if let Some(range) = content {
-                let entry = injections
-                    .entry((range.start, range.end))
-                    .or_insert((matched.pattern_index, language));
-                if matched.pattern_index >= entry.0 {
-                    *entry = (matched.pattern_index, language);
-                }
-            }
-        }
-        // Embedded spans follow outer spans, so the embedded language wins.
-        for ((start, end), (_, language)) in injections {
-            let Some(language) = language else { continue };
-            self.highlight_source(
-                language,
-                &source[start..end],
-                offset + start,
-                depth + 1,
-                spans,
-            );
         }
     }
 
@@ -1969,20 +1827,22 @@ impl Highlighter {
                 return vec![];
             };
             let language = snapshot.rope.byte_slice(info.byte_range()).to_string();
-            let Some(language) = code_language(&language) else {
+            let Some(language) = language.split_whitespace().next() else {
                 return vec![];
             };
             let source = snapshot.rope.byte_slice(content.byte_range()).to_string();
-            let mut spans = Vec::new();
-            self.highlight_source(language, &source, content.start_byte(), 0, &mut spans);
+            let spans = self
+                .syntax
+                .highlight(language, &source, content.start_byte());
             if self.cache.len() >= 16 {
                 self.cache.clear();
             }
             self.cache.insert(fence.id(), (fence.start_byte(), spans));
         }
-        self.cache[&fence.id()]
-            .1
+        let spans = &self.cache[&fence.id()].1;
+        spans[spans.partition_point(|span| span.bytes.end <= visible.start)..]
             .iter()
+            .take_while(|span| span.bytes.start < visible.end)
             .filter_map(|span| {
                 let start = span.bytes.start.max(visible.start);
                 let end = span.bytes.end.min(visible.end);
@@ -2048,6 +1908,7 @@ mod tests {
                 .is_none()
         );
         let _lock = worker.shared.syntax.lock().unwrap();
+        assert!(worker.expand_selection(&snapshot, 0..0).is_none());
         assert!(
             worker
                 .display_contexts(&snapshot, &Viewport::new(500..540, 0))

@@ -89,41 +89,11 @@ zip = { version = "0.6", default-features = false, features = ["deflate"] }
 
 tree-sitter = "0.25"
 tree-sitter-md = "0.5.3"
-tree-sitter-rust = "0.24"
-tree-sitter-python = "0.25"
-tree-sitter-javascript = "0.25"
-tree-sitter-c = "0.24"
-tree-sitter-cpp = "0.23"
-tree-sitter-proto = "0.6"
-tree-sitter-bash = "0.25"
-tree-sitter-json = "0.24"
 tree-sitter-yaml = "0.7"
-tree-sitter-toml-ng = "0.7"
-tree-sitter-xml = "0.7"
-tree-sitter-typescript = "0.23"
-tree-sitter-html = "0.23"
-tree-sitter-css = "0.25"
-tree-sitter-vue-next = "0.1"
-tree-sitter-go = "0.25"
-tree-sitter-java = "0.23"
-tree-sitter-c-sharp = "0.23"
-tree-sitter-sequel = "0.3"
-tree-sitter-containerfile = "0.9"
-tree-sitter-cmake = "0.7"
-tree-sitter-make = "1.1"
-tree-sitter-php = "0.25"
-tree-sitter-kotlin-ng = "1.1"
-tree-sitter-swift = "0.7"
-tree-sitter-dart = "0.3"
-tree-sitter-ruby = "0.23"
-tree-sitter-lua = "0.5"
-tree-sitter-powershell = "0.26"
-tree-sitter-batch = "0.11"
-tree-sitter-fish = "3.6"
-tree-sitter-matlab = "1.3"
-# The original tree-sitter-latex crate omits its required external scanner.
-tree-sitter-latex = { package = "codebook-tree-sitter-latex", version = "0.6" }
-tree-sitter-diff = "0.1"
+# Keep Typst's Two-face syntax bundle. Syntect 5.3 selects Oniguruma even
+# when Typst and the bundle also enable regex-fancy through feature unification.
+syntect = { version = "5.3", default-features = false, features = ["regex-onig", "yaml-load"] }
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 # The CJK-friendly emphasis extension is upstream but not in the 0.13 releases.
 pulldown-cmark = { git = "https://github.com/pulldown-cmark/pulldown-cmark", rev = "a9dc6d93641238c5256e6e7a6a6ed072483c6e5e", default-features = false, features = ["std"] }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }

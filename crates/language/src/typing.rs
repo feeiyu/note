@@ -75,9 +75,6 @@ pub fn code_newline_edit(
     let mut code = source.to_string();
     code.replace_range(line_start..line_start + container_end, "");
     let trigger = crate::indent::indent_trigger(&code, cursor - container_end, info);
-    let opener = trigger
-        .as_ref()
-        .and_then(|t| code[t.range.clone()].chars().next_back());
     if let Some(anchor) = trigger
         .as_ref()
         .and_then(|t| t.anchor)
@@ -109,14 +106,7 @@ pub fn code_newline_edit(
     let caret = text.len();
     let suffix = &source[cursor..];
     let whitespace = suffix.len() - suffix.trim_start_matches([' ', '\t']).len();
-    let split_pair = increase
-        && (trigger
-            .as_ref()
-            .and_then(|t| t.closing.as_ref())
-            .is_some_and(|close| close.start == cursor - container_end + whitespace)
-            || opener
-                .and_then(closing_pair)
-                .is_some_and(|close| suffix[whitespace..].starts_with(close)));
+    let split_pair = trigger.is_some_and(|t| t.split_pair);
     if split_pair {
         text.push_str(&format!("{eol}{container}{indent}"));
     }
@@ -150,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn queries_use_multiline_context_and_language_syntax() {
+    fn indentation_uses_multiline_context_and_language_syntax() {
         for (source, lang, expected) in [
             ("/* comment\n {|\n */", "c", "\n "),
             ("let s = r#\"\n {| \n\"#;", "rust", "\n "),

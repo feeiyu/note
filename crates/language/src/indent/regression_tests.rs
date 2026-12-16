@@ -52,14 +52,9 @@ fn every_added_language_has_a_deliberate_newline_policy() {
     for (language, source, expected) in cases {
         let edit = enter(source, language, 4, "\n");
         if edit.text != expected {
-            let (before, after) = source.split_once('¦').unwrap();
-            let plain = format!("{before}{after}");
-            let mut grammar = code::grammar(language).unwrap();
-            let tree = grammar.parser.parse(&plain, None).unwrap();
             failures.push(format!(
-                "{language}: {source:?}: {:?} != {expected:?}\n{}",
-                edit.text,
-                tree.root_node().to_sexp()
+                "{language}: {source:?}: {:?} != {expected:?}",
+                edit.text
             ));
         }
         let config = code::configs().iter().find(|c| c.name == language).unwrap();
@@ -78,6 +73,17 @@ fn every_added_language_has_a_deliberate_newline_policy() {
 fn syntax_not_punctuation_alone_controls_indentation() {
     let mut failures = Vec::new();
     for (language, source, expected) in [
+        ("python", "async def f(\n    a: int,\n):¦", "\n  "),
+        ("python", "if data == {'key':¦}", "\n"),
+        ("python", "if test('中:文'): # :¦", "\n  "),
+        ("python", "if ready: run()¦", "\n"),
+        ("rust", "fn get<'a>(arg: &'a str) {¦}", "\n  \n"),
+        ("rust", "let s = r##\"含有 \" 与 {¦\n\"##;", "\n"),
+        ("rust", "fn f() { /* 中文 */¦}", "\n  \n"),
+        ("javascript", "const s = `prefix ${value} {¦`;", "\n"),
+        ("sql", "case when x then y end¦", "\n"),
+        ("html", "<p data-x='>'>¦</p>", "\n  \n"),
+        ("html", "<!-- <script> -->\n<div>¦</div>", "\n  \n"),
         ("yaml", "root: value¦", "\n"),
         ("yaml", "url: https://example.com¦", "\n"),
         ("yaml", "- key:¦", "\n    "),
@@ -123,26 +129,30 @@ fn syntax_not_punctuation_alone_controls_indentation() {
         ("matlab", "for k = 1:10¦", "\n  "),
         ("matlab", "if x, disp(x); end¦", "\n"),
         ("matlab", "if x, disp(x)¦\nend", "\n"),
+        ("matlab", "if any(x, 1)¦", "\n  "),
+        ("matlab", "if strcmp(x, 'a,b')¦", "\n  "),
         ("markdown", "  - item¦", "\n  "),
         ("diff", "  + {¦", "\n  "),
         ("latex", "\\section{Title}¦", "\n"),
     ] {
         let edit = enter(source, language, 2, "\n");
         if edit.text != expected {
-            let (before, after) = source.split_once('¦').unwrap();
-            let mut grammar = code::grammar(language).unwrap();
-            let tree = grammar
-                .parser
-                .parse(format!("{before}{after}"), None)
-                .unwrap();
             failures.push(format!(
-                "{language}: {source:?}: {:?} != {expected:?}\n{}",
-                edit.text,
-                tree.root_node().to_sexp()
+                "{language}: {source:?}: {:?} != {expected:?}",
+                edit.text
             ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn indent_budget_preserves_context_or_falls_back_without_scanning_a_suffix() {
+    let source = "const X: u32 = 1;\n".repeat(1000) + "fn main() {¦}";
+    assert_eq!(enter(&source, "rust", 2, "\n").text, "\n  \n");
+    let source = "/*\n".to_string() + &"x".repeat(crate::MAX_INDENT_BYTES) + "\n  {¦}";
+    assert_eq!(enter(&source, "rust", 2, "\n").text, "\n  ");
+    assert!(super::indent_trigger("中文", 1, "rust").is_none());
 }
 
 #[test]

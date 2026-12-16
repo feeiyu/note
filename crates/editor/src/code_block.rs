@@ -817,6 +817,9 @@ mod tests {
             ("md", "markdown"),
             ("tex", "latex"),
             ("docker", "dockerfile"),
+            ("scala", "scala"),
+            ("nginx", "nginx"),
+            ("gql", "graphql"),
             ("merm", "mermaid"),
         ] {
             assert!(
@@ -1234,20 +1237,11 @@ mod tests {
             visual.simulate_input("p");
             editor.read_with(visual, |editor, _| {
                 let (_, choices, selected) = editor.language_completion().unwrap();
-                assert_eq!(
-                    choices,
-                    [
-                        "python",
-                        "protobuf",
-                        "php",
-                        "powershell",
-                        "javascript",
-                        "cpp",
-                        "typescript",
-                        "csharp",
-                        "diff",
-                    ]
-                );
+                assert!(choices.starts_with(&["python", "protobuf", "php", "powershell"]));
+                for language in ["perl", "javascript", "cpp", "typescript", "csharp", "diff"] {
+                    assert!(choices.contains(&language));
+                }
+                assert!(!choices.contains(&"plain text"));
                 assert_eq!(selected, Some(0));
             });
             visual.simulate_keystrokes("down");

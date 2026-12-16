@@ -1,7 +1,10 @@
-//! Fence identifiers and lazily compiled Tree-sitter highlighting queries.
-use crate::Style;
-use std::sync::OnceLock;
-use tree_sitter::{Language, Parser, Query};
+//! Fenced code: share the syntax definitions, not the per-block parser state.
+use crate::{Span, Style};
+use std::{collections::HashMap, sync::LazyLock};
+use syntect::{
+    easy::ScopeRangeIterator,
+    parsing::{ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet},
+};
 
 #[derive(serde::Deserialize)]
 pub(crate) struct LanguageConfig {
@@ -10,15 +13,15 @@ pub(crate) struct LanguageConfig {
 }
 
 pub(crate) fn configs() -> &'static [LanguageConfig] {
-    static CONFIGS: OnceLock<Vec<LanguageConfig>> = OnceLock::new();
-    CONFIGS.get_or_init(|| {
+    static CONFIGS: LazyLock<Vec<LanguageConfig>> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../languages.json"))
             .expect("valid bundled language configuration")
-    })
+    });
+    &CONFIGS
 }
 
-/// Canonical name for the first word in a fence's info string.
-pub fn code_language(info: &str) -> Option<&'static str> {
+/// The input thread must not initialize Syntect when indenting a new line.
+pub(super) fn indent_language(info: &str) -> Option<&'static str> {
     let alias = info.split_whitespace().next()?;
     configs()
         .iter()
@@ -26,255 +29,263 @@ pub fn code_language(info: &str) -> Option<&'static str> {
         .map(|c| c.name.as_str())
 }
 
-/// Completion and highlighting share the same registry, including aliases.
+/// Prefer Note's stable aliases (including `sh`, `cs`, `ps1`, etc.). For the
+/// remaining syntaxes offer a single insertable name, never a multi-word label.
+pub(super) fn extra_languages() -> &'static [LanguageConfig] {
+    static EXTRA: LazyLock<Vec<LanguageConfig>> = LazyLock::new(|| {
+        let set = syntaxes();
+        let mut result = Vec::new();
+        for syntax in set.syntaxes() {
+            if syntax.hidden || syntax.name == "Plain Text" {
+                continue;
+            }
+            let mut aliases = Vec::new();
+            for token in std::iter::once(&syntax.name).chain(&syntax.file_extensions) {
+                if token.is_empty()
+                    || token.contains(char::is_whitespace)
+                    || !set
+                        .find_syntax_by_token(token)
+                        .is_some_and(|s| std::ptr::eq(s, syntax))
+                {
+                    continue;
+                }
+                let token = token.to_ascii_lowercase();
+                if !aliases.contains(&token) {
+                    aliases.push(token);
+                }
+            }
+            if let Some(name) = aliases.first()
+                && !aliases.iter().any(|alias| indent_language(alias).is_some())
+            {
+                result.push(LanguageConfig {
+                    name: name.clone(),
+                    aliases,
+                });
+            }
+        }
+        result
+    });
+    &EXTRA
+}
+
+pub fn code_language(info: &str) -> Option<&'static str> {
+    let token = info.split_whitespace().next()?;
+    indent_language(token).or_else(|| {
+        extra_languages()
+            .iter()
+            .find(|c| c.aliases.iter().any(|a| a.eq_ignore_ascii_case(token)))
+            .map(|c| c.name.as_str())
+    })
+}
+
 pub fn code_language_choices(query: &str) -> Vec<&'static str> {
+    if query.is_empty() {
+        return Vec::new();
+    }
     let query = query.to_ascii_lowercase();
     configs()
         .iter()
-        .filter(|c| !query.is_empty() && c.aliases.iter().any(|a| a.contains(&query)))
+        .chain(extra_languages())
+        .filter(|c| c.aliases.iter().any(|a| a.contains(&query)))
         .map(|c| c.name.as_str())
         .collect()
 }
 
-pub(crate) struct Grammar {
-    pub parser: Parser,
-    pub query: &'static Query,
-    pub injections: Option<&'static Query>,
+pub(super) fn syntaxes() -> &'static SyntaxSet {
+    static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_no_newlines);
+    &SYNTAXES
 }
 
-struct Rules {
-    language: Language,
-    highlights: Query,
-    injections: Option<Query>,
-}
-
-/// Share immutable queries across documents, but allocate parsers only for
-/// languages actually encountered by this worker.
-pub(crate) fn grammar(name: &str) -> Option<Grammar> {
-    macro_rules! rules {
-        ($language:expr, $highlights:expr) => {
-            rules!($language, $highlights, None::<&str>)
-        };
-        ($language:expr, $highlights:expr, $injections:expr) => {{
-            static RULES: OnceLock<Rules> = OnceLock::new();
-            RULES.get_or_init(|| {
-                let language: Language = $language.into();
-                let highlights = Query::new(&language, &$highlights)
-                    .unwrap_or_else(|error| panic!("invalid {name} highlights: {error}"));
-                let injections = $injections.map(|source| {
-                    Query::new(&language, source)
-                        .unwrap_or_else(|error| panic!("invalid {name} injections: {error}"))
-                });
-                Rules {
-                    language,
-                    highlights,
-                    injections,
-                }
-            })
-        }};
-    }
-    let rules = match name {
-        "rust" => rules!(
-            tree_sitter_rust::LANGUAGE,
-            tree_sitter_rust::HIGHLIGHTS_QUERY
-        ),
-        "python" => rules!(
-            tree_sitter_python::LANGUAGE,
-            tree_sitter_python::HIGHLIGHTS_QUERY
-        ),
-        "javascript" => rules!(
-            tree_sitter_javascript::LANGUAGE,
-            tree_sitter_javascript::HIGHLIGHT_QUERY
-        ),
-        "c" => rules!(tree_sitter_c::LANGUAGE, tree_sitter_c::HIGHLIGHT_QUERY),
-        "cpp" => rules!(
-            tree_sitter_cpp::LANGUAGE,
-            format!(
-                "{}\n{}",
-                tree_sitter_c::HIGHLIGHT_QUERY,
-                tree_sitter_cpp::HIGHLIGHT_QUERY
-            )
-        ),
-        "protobuf" => rules!(
-            tree_sitter_proto::LANGUAGE,
-            include_str!("../queries/protobuf/highlights.scm")
-        ),
-        "bash" => rules!(
-            tree_sitter_bash::LANGUAGE,
-            tree_sitter_bash::HIGHLIGHT_QUERY
-        ),
-        "json" => rules!(
-            tree_sitter_json::LANGUAGE,
-            format!(
-                "{}\n(pair key: (string (string_content) @property))",
-                tree_sitter_json::HIGHLIGHTS_QUERY
-            )
-        ),
-        "yaml" => rules!(
-            tree_sitter_yaml::LANGUAGE,
-            tree_sitter_yaml::HIGHLIGHTS_QUERY
-        ),
-        "toml" => rules!(
-            tree_sitter_toml_ng::LANGUAGE,
-            tree_sitter_toml_ng::HIGHLIGHTS_QUERY
-        ),
-        "xml" => rules!(
-            tree_sitter_xml::LANGUAGE_XML,
-            tree_sitter_xml::XML_HIGHLIGHT_QUERY
-        ),
-        "typescript" => rules!(
-            tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
-            format!(
-                "{}\n{}",
-                tree_sitter_javascript::HIGHLIGHT_QUERY,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY
-            )
-        ),
-        "tsx" => rules!(
-            tree_sitter_typescript::LANGUAGE_TSX,
-            format!(
-                "{}\n{}\n{}",
-                tree_sitter_javascript::HIGHLIGHT_QUERY,
-                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY
-            )
-        ),
-        "html" => rules!(
-            tree_sitter_html::LANGUAGE,
-            tree_sitter_html::HIGHLIGHTS_QUERY,
-            Some(tree_sitter_html::INJECTIONS_QUERY)
-        ),
-        "css" => rules!(tree_sitter_css::LANGUAGE, tree_sitter_css::HIGHLIGHTS_QUERY),
-        "vue" => rules!(
-            tree_sitter_vue_next::LANGUAGE,
-            include_str!("../queries/vue/highlights.scm"),
-            Some(include_str!("../queries/vue/injections.scm"))
-        ),
-        "go" => rules!(tree_sitter_go::LANGUAGE, tree_sitter_go::HIGHLIGHTS_QUERY),
-        "java" => rules!(
-            tree_sitter_java::LANGUAGE,
-            tree_sitter_java::HIGHLIGHTS_QUERY
-        ),
-        "csharp" => rules!(
-            tree_sitter_c_sharp::LANGUAGE,
-            tree_sitter_c_sharp::HIGHLIGHTS_QUERY
-        ),
-        "sql" => rules!(
-            tree_sitter_sequel::LANGUAGE,
-            tree_sitter_sequel::HIGHLIGHTS_QUERY
-        ),
-        "dockerfile" => rules!(
-            tree_sitter_containerfile::LANGUAGE,
-            tree_sitter_containerfile::HIGHLIGHTS_QUERY
-        ),
-        "cmake" => rules!(
-            tree_sitter_cmake::LANGUAGE,
-            // Upstream targets Neovim's Lua predicates. Express both patterns
-            // with the regex predicates supported by Tree-sitter's Rust API.
-            tree_sitter_cmake::HIGHLIGHTS_QUERY
-                .replace("#lua-match?", "#match?")
-                .replace("^[%u@][%u%d_]+$", "^[A-Z@][A-Z0-9_]+$")
-        ),
-        "makefile" => rules!(
-            tree_sitter_make::LANGUAGE,
-            tree_sitter_make::HIGHLIGHTS_QUERY
-        ),
-        "php" => rules!(
-            tree_sitter_php::LANGUAGE_PHP_ONLY,
-            tree_sitter_php::HIGHLIGHTS_QUERY
-        ),
-        "kotlin" => rules!(
-            tree_sitter_kotlin_ng::LANGUAGE,
-            include_str!("../queries/kotlin/highlights.scm")
-        ),
-        "swift" => rules!(
-            tree_sitter_swift::LANGUAGE,
-            tree_sitter_swift::HIGHLIGHTS_QUERY
-        ),
-        "dart" => rules!(
-            tree_sitter_dart::LANGUAGE,
-            tree_sitter_dart::HIGHLIGHTS_QUERY
-        ),
-        "ruby" => rules!(
-            tree_sitter_ruby::LANGUAGE,
-            tree_sitter_ruby::HIGHLIGHTS_QUERY
-        ),
-        "lua" => rules!(tree_sitter_lua::LANGUAGE, tree_sitter_lua::HIGHLIGHTS_QUERY),
-        "powershell" => rules!(
-            tree_sitter_powershell::LANGUAGE,
-            tree_sitter_powershell::HIGHLIGHTS_QUERY
-        ),
-        "batch" => rules!(
-            tree_sitter_batch::LANGUAGE,
-            tree_sitter_batch::HIGHLIGHTS_QUERY
-        ),
-        "fish" => rules!(
-            tree_sitter_fish::language(),
-            tree_sitter_fish::HIGHLIGHTS_QUERY
-        ),
-        "matlab" => rules!(
-            tree_sitter_matlab::LANGUAGE,
-            include_str!("../queries/matlab/highlights.scm")
-        ),
-        "markdown" => rules!(
-            tree_sitter_md::LANGUAGE,
-            tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
-            Some(include_str!("../queries/markdown/injections.scm"))
-        ),
-        "markdown_inline" => rules!(
-            tree_sitter_md::INLINE_LANGUAGE,
-            tree_sitter_md::HIGHLIGHT_QUERY_INLINE
-        ),
-        "latex" => rules!(
-            tree_sitter_latex::LANGUAGE,
-            include_str!("../queries/latex/highlights.scm")
-        ),
-        "diff" => rules!(
-            tree_sitter_diff::LANGUAGE,
-            tree_sitter_diff::HIGHLIGHTS_QUERY
-        ),
-        _ => return None,
+fn syntax(info: &str, source: &str) -> Option<(&'static SyntaxSet, &'static SyntaxReference)> {
+    // Two-face excludes PowerShell from its pure-Rust regex bundle. Keep its
+    // small standalone definition separate to avoid relinking the whole set.
+    static POWERSHELL: LazyLock<SyntaxSet> = LazyLock::new(|| {
+        let mut builder = syntect::parsing::SyntaxSetBuilder::new();
+        builder.add(
+            SyntaxDefinition::load_from_str(include_str!("powershell.sublime-syntax"), false, None)
+                .expect("valid bundled PowerShell syntax"),
+        );
+        builder.build()
+    });
+    let token = match indent_language(info).unwrap_or(info) {
+        "powershell" => return Some((&POWERSHELL, &POWERSHELL.syntaxes()[0])),
+        "batch" => "bat",
+        "csharp" => "cs",
+        "php" if !source.contains("<?") => "PHP Source",
+        other => other,
     };
-    let mut parser = Parser::new();
-    parser
-        .set_language(&rules.language)
-        .expect("compatible bundled grammar");
-    Some(Grammar {
-        parser,
-        query: &rules.highlights,
-        injections: rules.injections.as_ref(),
-    })
+    let set = syntaxes();
+    Some((set, set.find_syntax_by_token(token)?))
 }
 
-/// Map capture vocabularies to note's existing, theme-independent styles.
-/// Ignore metadata captures (e.g. @spell) rather than erasing a real highlight.
-pub(crate) fn capture_style(name: &str) -> Option<Style> {
-    Some(match name {
-        "none" => Style::Text,
-        "constant.builtin" => Style::Number,
-        "comment.doc" | "comment.documentation" | "comment.block.documentation" => {
-            Style::CommentDoc
+#[derive(Default)]
+pub(super) struct SyntaxHighlighter {
+    // Scope::build_string locks Syntect's global atom repository. Do this
+    // once per distinct scope, not once per token.
+    names: HashMap<Scope, String>,
+}
+
+impl SyntaxHighlighter {
+    pub fn highlight(&mut self, info: &str, source: &str, offset: usize) -> Vec<Span> {
+        let mut spans = Vec::new();
+        if self.paint(info, source, offset, 0, &mut spans).is_none() {
+            spans.clear();
         }
-        "text.title" | "markup.heading" => Style::Heading,
-        "text.strong" | "markup.bold" => Style::Bold,
-        "text.emphasis" | "markup.italic" => Style::Italic,
-        "text.literal" | "markup.raw" => Style::Code,
-        "text.uri" | "text.reference" | "markup.link" => Style::Link,
-        "variable.member" => Style::Property,
-        "variable" | "variable.parameter" | "variable.builtin" => Style::Text,
-        _ => match name.split('.').next().unwrap_or("") {
-            "keyword" | "conditional" | "repeat" | "exception" | "include" => Style::Keyword,
-            "type" | "tag" => Style::Type,
-            "function" | "constructor" | "method" => Style::Function,
-            "operator" => Style::Operator,
-            "property" | "attribute" => Style::Property,
-            "constant" | "label" => Style::Constant,
-            "string" | "character" => Style::String,
-            "number" | "float" | "boolean" => Style::Number,
-            "comment" => Style::Comment,
-            "delimiter" | "punctuation" => Style::Punctuation,
-            _ => return None,
+        spans
+    }
+
+    fn paint(
+        &mut self,
+        info: &str,
+        source: &str,
+        offset: usize,
+        depth: usize,
+        spans: &mut Vec<Span>,
+    ) -> Option<()> {
+        if depth >= 4 {
+            return Some(());
+        }
+        let Some((set, syntax)) = syntax(info, source) else {
+            return Some(());
+        };
+        let mut parser = ParseState::new(syntax);
+        let mut scopes = ScopeStack::new();
+        let mut start = 0;
+        // Explicit lang attributes (notably unquoted Vue TSX) and aliases
+        // in nested fences take precedence over the bundle's defaults.
+        for region in crate::embedded::regions(source, info) {
+            self.lines(
+                &mut parser,
+                &mut scopes,
+                set,
+                &source[start..region.body.start],
+                offset + start,
+                spans,
+            )?;
+            start = region.body.end;
+            self.paint(
+                region.info,
+                &source[region.body.clone()],
+                offset + region.body.start,
+                depth + 1,
+                spans,
+            )?;
+        }
+        self.lines(
+            &mut parser,
+            &mut scopes,
+            set,
+            &source[start..],
+            offset + start,
+            spans,
+        )
+    }
+
+    fn lines(
+        &mut self,
+        parser: &mut ParseState,
+        scopes: &mut ScopeStack,
+        set: &SyntaxSet,
+        source: &str,
+        mut offset: usize,
+        spans: &mut Vec<Span>,
+    ) -> Option<()> {
+        for raw in source.split_inclusive('\n') {
+            let line = raw.trim_end_matches(['\n', '\r']);
+            // Never feed an arbitrarily long minified line to the regex engine.
+            if line.len() > 16 * 1024 {
+                return None;
+            }
+            let ops = parser.parse_line(line, set).ok()?;
+            for (range, op) in ScopeRangeIterator::new(&ops, line) {
+                scopes.apply(op).ok()?;
+                if range.is_empty() {
+                    continue;
+                }
+                let token = &line[range.clone()];
+                let Some(mut style) = scopes.as_slice().iter().rev().find_map(|&scope| {
+                    let name = self
+                        .names
+                        .entry(scope)
+                        .or_insert_with(|| scope.build_string());
+                    scope_style(name, token)
+                }) else {
+                    continue;
+                };
+                static JSON_KEY: LazyLock<Scope> =
+                    LazyLock::new(|| Scope::new("meta.mapping.key.json").unwrap());
+                if style == Style::String && scopes.as_slice().contains(&JSON_KEY) {
+                    style = Style::Property;
+                }
+                let bytes = offset + range.start..offset + range.end;
+                if let Some(last) = spans.last_mut()
+                    && last.style == style
+                    && last.bytes.end == bytes.start
+                {
+                    last.bytes.end = bytes.end;
+                } else {
+                    spans.push(Span { bytes, style });
+                }
+            }
+            offset += raw.len();
+        }
+        Some(())
+    }
+}
+
+// Walk inside-out. Delimiters inherit the enclosing comment/string/diff color.
+fn scope_style(name: &str, token: &str) -> Option<Style> {
+    use Style::*;
+    Some(match name {
+        "variable.parameter.makefile" => Constant,
+        "support.function.section.latex" => Keyword,
+        "source.dockerfile" if token.trim().parse::<u16>().is_ok() => Number,
+        _ if name.starts_with("punctuation.definition.")
+            || name.starts_with("storage.type.string.") =>
+        {
+            return None;
+        }
+        _ if name.starts_with("comment.") && name.contains("documentation") => CommentDoc,
+        _ if name.starts_with("keyword.operator.") => Operator,
+        _ if name.starts_with("meta.diff.range.") => Property,
+        _ if name.starts_with("support.type.property-name.") => Property,
+        _ if name.starts_with("storage.type.") => match token {
+            "fn" | "func" | "fun" | "function" | "def" | "class" | "struct" | "enum" | "trait"
+            | "interface" | "template" | "let" | "const" | "var" | "type" | "message"
+            | "service" | "rpc" | "impl" | "mod" | "namespace" => Keyword,
+            _ => Type,
         },
+        _ => {
+            let mut parts = name.split('.');
+            match (
+                parts.next()?,
+                parts.next().unwrap_or(""),
+                parts.next().unwrap_or(""),
+            ) {
+                ("comment", ..) => Comment,
+                ("keyword" | "storage", ..) => Keyword,
+                ("string", ..) => String,
+                ("constant", "numeric" | "language", _) => Number,
+                ("constant", ..)
+                | ("support", "constant", _)
+                | ("variable", "other", "constant") => Constant,
+                ("entity", "name" | "type", "function")
+                | ("support" | "variable", "function", _) => Function,
+                ("entity", "name", "type" | "tag" | "class" | "struct" | "enum" | "interface")
+                | ("support", "type" | "class", _)
+                | ("variable", "type", _) => Type,
+                ("entity", "other", "attribute-name") | ("variable", "other", _) => Property,
+                ("punctuation", ..) => Punctuation,
+                ("markup", "heading", _) => Heading,
+                ("markup", "bold", _) => Bold,
+                ("markup", "italic", _) => Italic,
+                ("markup", "raw", _) => Code,
+                ("markup", "underline", "link") => Link,
+                ("markup", "deleted", _) => Keyword,
+                ("markup", "inserted", _) => String,
+                _ => return None,
+            }
+        }
     })
 }
 
@@ -283,18 +294,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_has_unique_aliases_and_valid_grammars() {
+    fn registry_has_unique_aliases_and_valid_syntaxes() {
         let mut aliases = std::collections::HashSet::new();
         for config in configs() {
-            let grammar = grammar(&config.name).expect(&config.name);
-            for pattern in 0..grammar.query.pattern_count() {
-                assert!(
-                    grammar.query.general_predicates(pattern).is_empty(),
-                    "{} has unsupported predicates: {:?}",
-                    config.name,
-                    grammar.query.general_predicates(pattern)
-                );
-            }
+            assert!(syntax(&config.name, "").is_some(), "{}", config.name);
             assert!(config.aliases.contains(&config.name));
             for alias in &config.aliases {
                 assert!(aliases.insert(alias.to_ascii_lowercase()), "{alias}");
@@ -305,7 +308,6 @@ mod tests {
                 assert!(code_language_choices(alias).contains(&config.name.as_str()));
             }
         }
-        assert!(grammar("markdown_inline").is_some());
         assert_eq!(code_language("unknown"), None);
         assert!(code_language_choices("").is_empty());
     }
