@@ -94,6 +94,10 @@ directories), as does `NOTE_RELEASE_CHANNEL=dev`. The source installer also
 defaults to Dev. Invalid channel values fail compilation. Both published channels use Cargo's
 `--release` profile in release CI.
 
+Release builds strip symbols and use `opt-level = "s"` for Merman and its
+layout engines. For local profiling with symbol names, build with
+`CARGO_PROFILE_RELEASE_STRIP=none cargo build --locked --release -p note`.
+
 Stable and Preview are built separately, even when their crate version matches.
 Do not promote a Preview package by changing only its GitHub prerelease flag:
 its application identity is different. Both channels retain the existing automatic

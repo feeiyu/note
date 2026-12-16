@@ -104,3 +104,29 @@ gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc7
 [profile.release]
 lto = "thin"
 codegen-units = 1
+strip = "symbols"
+
+# Optimize the full Mermaid renderer and its layout engines for size without
+# changing the optimization level of the editor or shared graphics libraries.
+[profile.release.package]
+dugong = { opt-level = "s" }
+dugong-graphlib = { opt-level = "s" }
+manatee = { opt-level = "s" }
+merman = { opt-level = "s" }
+merman-core = { opt-level = "s" }
+merman-core-flow = { opt-level = "s" }
+merman-core-graph = { opt-level = "s" }
+merman-core-preprocess = { opt-level = "s" }
+merman-core-sequence = { opt-level = "s" }
+merman-core-structured = { opt-level = "s" }
+merman-markup = { opt-level = "s" }
+merman-model = { opt-level = "s" }
+merman-render = { opt-level = "s" }
+merman-render-charts = { opt-level = "s" }
+merman-render-core = { opt-level = "s" }
+merman-render-flow = { opt-level = "s" }
+merman-render-graph = { opt-level = "s" }
+merman-render-sequence = { opt-level = "s" }
+merman-render-structured = { opt-level = "s" }
+merman-theme-contract = { opt-level = "s" }
+merman-unicode-linebreak = { opt-level = "s" }
