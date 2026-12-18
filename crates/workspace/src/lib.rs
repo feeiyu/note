@@ -11,6 +11,7 @@ mod file_icons;
 mod fs_watch;
 mod image_view;
 mod markdown_link;
+mod navigation;
 mod project_actions;
 mod project_panel;
 mod project_search;

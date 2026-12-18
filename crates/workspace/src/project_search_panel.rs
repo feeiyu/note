@@ -410,10 +410,11 @@ impl Workspace {
             ready.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
         if path.is_file() {
+            let previous = self.active;
             self.open_path(path, window, cx);
             if let Some(editor) = self.active_menu_document().and_then(DocumentView::text) {
                 editor.update(cx, |editor, cx| {
-                    editor.reveal_search_result(line, columns, cx)
+                    editor.reveal_search_result(line, columns, self.active == previous, cx)
                 });
             }
         } else {

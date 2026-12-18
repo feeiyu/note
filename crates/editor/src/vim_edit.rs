@@ -114,6 +114,7 @@ impl Editor {
             (!self.source_mode).then_some(start)
         });
         self.rebase_anchors(&before, &edit);
+        self.rebase_navigation(change.spans());
         self.rebase_comments(before.revision, change.spans(), target);
         self.rebase_section_folds(&before, change.spans());
         self.rebase_history_outline(&before, change.spans());

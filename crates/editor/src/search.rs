@@ -14,6 +14,7 @@ struct Query {
 
 #[derive(Clone, Copy)]
 struct VimPrompt {
+    scroll: ScrollPosition,
     cursor: usize,
     anchor: usize,
     preview: (usize, usize),
@@ -147,6 +148,7 @@ impl Editor {
         match kind {
             SearchKind::Prompt => {
                 self.search.vim_prompt = Some(VimPrompt {
+                    scroll: self.recovery_scroll(),
                     cursor: self.cursor,
                     anchor: self.anchor,
                     preview: (self.anchor, self.cursor),
@@ -201,7 +203,7 @@ impl Editor {
         } else {
             backward
         };
-        self.apply_vim_search(backward, count, operator, cx);
+        self.apply_vim_search(backward, count, operator, self.recovery_scroll(), cx);
     }
 
     fn apply_vim_search(
@@ -209,6 +211,7 @@ impl Editor {
         backward: bool,
         count: usize,
         operator: Option<::vim::Operator>,
+        scroll: ScrollPosition,
         cx: &mut Context<Self>,
     ) {
         if let Some(operator) = operator {
@@ -220,7 +223,9 @@ impl Editor {
                 cx,
             );
         } else if let Some(positions) = self.vim_cursor_search_targets(backward, count, cx) {
+            let old = self.cursor;
             self.move_vim_cursors_to_matches(positions, cx);
+            self.record_navigation(old, scroll, true, cx);
         }
     }
 
@@ -261,7 +266,13 @@ impl Editor {
             query,
             backward: prompt.backward,
         });
-        self.apply_vim_search(prompt.backward, prompt.count, prompt.operator, cx);
+        self.apply_vim_search(
+            prompt.backward,
+            prompt.count,
+            prompt.operator,
+            prompt.scroll,
+            cx,
+        );
         cx.notify();
     }
 
@@ -450,7 +461,12 @@ impl Editor {
                                 prompt.count,
                             )
                         {
-                            editor.move_cursor(position, editor.vim.is_visual(), cx);
+                            editor.place_cursor(
+                                position,
+                                editor.vim.is_visual(),
+                                Some(CaretReveal::Navigate),
+                                cx,
+                            );
                         }
                         editor.reveal_cursor();
                         editor.request_analysis(false);
@@ -496,10 +512,21 @@ impl Editor {
                         .cursor_endpoints()
                         .map(|e| self.vim_match_position(e.head, previous, 1))
                         .collect();
+                    let old = self.cursor;
                     self.move_vim_cursors_to_matches(positions, cx);
+                    self.record_navigation(old, self.recovery_scroll(), true, cx);
                 }
             } else if let Some(position) = self.vim_match_position(self.cursor, previous, 1) {
-                self.move_cursor(position, self.vim.is_visual(), cx);
+                let old = self.cursor;
+                self.place_cursor(
+                    position,
+                    self.vim.is_visual(),
+                    Some(CaretReveal::Navigate),
+                    cx,
+                );
+                if self.search.vim_prompt.is_none() {
+                    self.record_navigation(old, self.recovery_scroll(), true, cx);
+                }
                 if let Some(prompt) = &mut self.search.vim_prompt {
                     prompt.preview = (self.anchor, self.cursor);
                 }
@@ -522,9 +549,11 @@ impl Editor {
                 .unwrap_or(0)
         };
         let range = matches[index].bytes.clone();
+        let old = self.cursor;
         self.anchor = self.buffer.rope().byte_to_char(range.start);
         self.cursor = self.buffer.rope().byte_to_char(range.end);
         self.adopt_host_selection();
+        self.record_navigation(old, self.recovery_scroll(), !inclusive, cx);
         self.search.selected_match =
             Some((self.buffer.snapshot().revision, self.anchor, self.cursor));
         self.marked = None;

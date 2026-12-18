@@ -70,11 +70,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous = self.active;
         self.open_file_tab(path, regular_file, window, cx);
         if let Some(heading) = heading
             && let Some(editor) = self.active_menu_document().and_then(DocumentView::text)
         {
-            editor.update(cx, |editor, cx| editor.reveal_link_heading(heading, cx));
+            editor.update(cx, |editor, cx| {
+                editor.reveal_link_heading(heading, self.active == previous, cx)
+            });
         }
     }
 }

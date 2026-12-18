@@ -169,7 +169,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if anchor == hit.insertion {
+            let old = self.cursor;
             self.place_cursor(hit.caret, false, reveal, cx);
+            self.record_navigation(old, self.recovery_scroll(), false, cx);
         } else {
             self.anchor = anchor;
             self.place_cursor(hit.insertion, true, None, cx);

@@ -94,7 +94,10 @@ impl Editor {
         if self.focus.is_focused(window) {
             context.add("DocumentFocus");
         }
-        if self.can_zoom_document(window) {
+        if self.standalone_document_focused(window) {
+            if !self.vim.accepts_text() && self.context_menu.is_none() && self.marked.is_none() {
+                context.add("VimControl");
+            }
             context.add(ui::content_zoom::CONTEXT);
         }
         if self.search.open {
@@ -282,7 +285,20 @@ impl Editor {
                 self.finish_vim_change();
                 self.transition_vim_mode(Some(Mode::Normal), true, cx);
             }
-            Command::Move { motion, count } => self.move_vim_cursors(motion, count, cx),
+            Command::Move { motion, count } => {
+                let old = self.cursor;
+                let scroll = self.recovery_scroll();
+                self.move_vim_cursors(motion, count, cx);
+                let jump = matches!(
+                    motion,
+                    Motion::Line(_)
+                        | Motion::Matching
+                        | Motion::Percentage(_)
+                        | Motion::Paragraph { .. }
+                        | Motion::Sentence { .. }
+                );
+                self.record_navigation(old, scroll, jump, cx);
+            }
             Command::SwapEnds => self.swap_vim_selection_ends(cx),
             Command::Operate(operator) => {
                 let linewise = self.vim.mode() == Some(Mode::VisualLine);

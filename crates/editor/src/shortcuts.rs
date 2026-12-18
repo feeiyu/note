@@ -94,7 +94,7 @@ pub fn init_shortcuts(cx: &mut App) {
 }
 
 impl Editor {
-    pub(super) fn can_zoom_document(&self, window: &Window) -> bool {
+    pub(super) fn standalone_document_focused(&self, window: &Window) -> bool {
         self.embedded.is_none() && self.mermaid_inspector.is_none() && self.focus.is_focused(window)
     }
 
@@ -104,7 +104,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_zoom_document(window) {
+        if !self.standalone_document_focused(window) {
             cx.propagate();
             return;
         }

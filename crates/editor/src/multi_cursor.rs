@@ -1286,6 +1286,7 @@ impl Editor {
         self.table_hover = None;
         self.update_pending_fence(&initial, if stable { &[] } else { &edits });
         self.autoclose.0 = self.buffer.snapshot().revision;
+        self.rebase_navigation(edits.iter().map(text::EditSpan::from));
         self.rebase_comments(
             initial.revision,
             edits.iter().map(text::EditSpan::from),

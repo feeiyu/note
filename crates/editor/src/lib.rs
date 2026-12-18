@@ -15,6 +15,7 @@ mod folding;
 mod formatting;
 mod front_matter;
 mod highlight;
+mod history;
 mod image_actions;
 mod image_paste;
 mod images;
@@ -69,6 +70,7 @@ mod writing;
 
 pub use comments::CommentSnapshot;
 pub use formatting::Paragraph;
+pub use history::NavigationPoint;
 pub use image_hosting::ImageAction;
 pub use insertion::Block;
 pub use interaction::Command;
@@ -111,6 +113,7 @@ pub enum EditorEvent {
     NewFile,
     CloseFile,
     CycleTab(isize),
+    Navigation(NavigationPoint),
     ExternalChange,
     ShowComments {
         focus_draft: bool,
@@ -133,6 +136,7 @@ pub struct Editor {
     pub(crate) focus: FocusHandle,
     pub(crate) anchor: usize,
     pub(crate) cursor: usize,
+    navigation: history::Navigation,
     multi_cursor: multi_cursor::MultiCursor,
     vim: vim::Vim,
     vim_session: vim_edit::Session,
@@ -214,8 +218,6 @@ pub struct Editor {
     saving: bool,
     recovery_selection: Option<(usize, usize)>,
     recovery_scroll: Option<ScrollPosition>,
-    pending_search_result: Option<(usize, Range<usize>)>,
-    pending_link_heading: Option<String>,
     external: external::ExternalState,
     comments: comments::Comments,
     status: String,
@@ -341,6 +343,7 @@ impl Editor {
             focus: cx.focus_handle(),
             anchor: 0,
             cursor: 0,
+            navigation: Default::default(),
             multi_cursor: multi_cursor::MultiCursor::default(),
             vim,
             vim_session: vim_edit::Session::default(),
@@ -418,8 +421,6 @@ impl Editor {
             saving: false,
             recovery_selection: None,
             recovery_scroll: None,
-            pending_search_result: None,
-            pending_link_heading: None,
             external: Default::default(),
             comments: Default::default(),
             status: i18n::t!("status.ready").into(),
@@ -727,7 +728,7 @@ impl Editor {
             if self.accept_display_analysis(result) && self.waiting_for_first_analysis {
                 self.waiting_for_first_analysis = false;
             }
-            self.apply_pending_link_heading(cx);
+            self.apply_pending_navigation(cx);
             cx.notify();
         }
         if let Some(preview) = self.worker.as_ref().and_then(LanguageWorker::take_preview)
@@ -878,6 +879,7 @@ impl Editor {
     ) {
         self.clear_multi_cursor();
         self.rebase_anchors(before, &merged);
+        self.rebase_navigation(edits.iter().map(text::EditSpan::from));
         self.rebase_comments(
             before.revision,
             edits.iter().map(text::EditSpan::from),
@@ -1024,7 +1026,9 @@ impl Editor {
     }
 
     fn move_cursor(&mut self, position: usize, select: bool, cx: &mut Context<Self>) {
+        let old = self.cursor;
         self.place_cursor(position, select, Some(CaretReveal::Navigate), cx);
+        self.record_navigation(old, self.recovery_scroll(), false, cx);
     }
 
     fn place_cursor(
@@ -1145,7 +1149,6 @@ impl Editor {
             entity
                 .update(cx, |editor, cx| {
                     editor.loading = false;
-                    let search_result = editor.pending_search_result.take();
                     match result {
                         Ok(buffer) => {
                             editor.external.baseline = Some(buffer.rope().clone());
@@ -1199,12 +1202,10 @@ impl Editor {
                                 && editor.buffer.rope().len_bytes()
                                     >= language::LARGE_DOCUMENT_BYTES;
                             editor.status = i18n::t!("status.opened").into();
-                            if let Some((line, columns)) = search_result {
-                                editor.reveal_search_result(line, columns, cx);
-                            }
+                            editor.apply_pending_navigation(cx);
                         }
                         Err(error) => {
-                            editor.pending_link_heading = None;
+                            editor.navigation.pending = None;
                             editor.status = i18n::t!("status.open_failed", error = error);
                         }
                     }

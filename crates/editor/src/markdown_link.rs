@@ -107,7 +107,7 @@ impl Editor {
     pub(super) fn follow_link(&mut self, target: Target, cx: &mut Context<Self>) {
         match target {
             Target::External(url) => cx.open_url(&url),
-            Target::Heading(heading) => self.reveal_link_heading(heading, cx),
+            Target::Heading(heading) => self.reveal_link_heading(heading, true, cx),
             Target::Document(path, heading) => {
                 let path = if path.is_absolute() {
                     path
@@ -124,23 +124,16 @@ impl Editor {
     }
 
     /// A newly opened tab may still be loading; never resolve against an old outline or disk copy.
-    pub fn reveal_link_heading(&mut self, heading: String, cx: &mut Context<Self>) {
-        self.pending_link_heading = Some(heading);
-        self.apply_pending_link_heading(cx);
-    }
-
-    pub(super) fn apply_pending_link_heading(&mut self, cx: &mut Context<Self>) {
-        if self.pending_link_heading.is_none()
-            || self.loading
-            || self.outline_revision != Some(self.buffer.snapshot().revision)
-        {
+    pub fn reveal_link_heading(&mut self, heading: String, record: bool, cx: &mut Context<Self>) {
+        self.navigation.pending = None;
+        if self.loading || self.outline_revision != Some(self.buffer.snapshot().revision) {
+            self.navigation.pending = Some(history::Pending::Heading { heading, record });
             return;
         }
-        let heading = self.pending_link_heading.take().unwrap();
         if let Some(row) = heading_line(&self.outline, &heading) {
             self.code_language = None;
             self.pending_scroll = None;
-            self.reveal_heading_row(row, cx);
+            self.reveal_heading_row(row, record, cx);
         } else {
             self.status = i18n::t!("status.link_heading_missing", heading = heading);
             cx.notify();

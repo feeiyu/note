@@ -234,7 +234,9 @@ impl Editor {
         let start = rope.byte_to_char(r.start);
         let end = rope.byte_to_char(r.end);
         self.code_language = None;
+        let old = self.cursor;
         self.reveal_document_selection(start..end, cx);
+        self.record_navigation(old, self.recovery_scroll(), true, cx);
         window.focus(&self.focus, cx);
     }
 

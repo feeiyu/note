@@ -339,16 +339,26 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reveal_heading_row(row, cx);
+        self.reveal_heading_row(row, true, cx);
         window.focus(&self.focus, cx);
     }
 
-    pub(super) fn reveal_heading_row(&mut self, row: usize, cx: &mut Context<Self>) {
+    pub(super) fn reveal_heading_row(&mut self, row: usize, record: bool, cx: &mut Context<Self>) {
+        let old = self.cursor;
+        let scroll = self.recovery_scroll();
         let row = row.min(self.buffer.rope().len_lines() - 1);
         self.top = row;
         self.column = 0;
         self.top_offset = 0.;
-        self.move_cursor(self.visual_edge(row, false), false, cx);
+        self.place_cursor(
+            self.visual_edge(row, false),
+            false,
+            Some(CaretReveal::Navigate),
+            cx,
+        );
+        if record {
+            self.record_navigation(old, scroll, true, cx);
+        }
     }
 
     pub(super) fn toggle_outline_panel(&mut self, cx: &mut Context<Self>) {

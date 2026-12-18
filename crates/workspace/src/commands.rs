@@ -1,5 +1,6 @@
 use super::*;
 use crate::docks::Panel;
+use crate::navigation::Navigate;
 use crate::tab_menu::{CloseScope, CloseTabs};
 use drawing_ui::CanvasCommand;
 use editor::{Block, Command as TextCommand, Paragraph, WritingMode};
@@ -280,7 +281,11 @@ impl Category {
                 I::text("onboarding.vim", TextCommand::ToggleVim).key("F6"),
             ],
             Self::Go => vec![
-                I::new("app_menu.previous_tab", Cycle(-1)).key("Ctrl+Shift+Tab"),
+                I::new("app_menu.go_back", Jump(Navigate::Back)).binding(),
+                I::new("app_menu.go_forward", Jump(Navigate::Forward)).binding(),
+                I::new("app_menu.previous_tab", Cycle(-1))
+                    .key("Ctrl+Shift+Tab")
+                    .group(),
                 I::new("app_menu.next_tab", Cycle(1)).key("Ctrl+Tab"),
                 I::text("app_menu.document_start", TextCommand::DocumentEdge(false))
                     .key(if cfg!(target_os = "macos") {
@@ -452,6 +457,7 @@ pub(super) enum Command {
     ShowPalette,
     ToggleCards,
     Fullscreen,
+    Jump(Navigate),
     Cycle(isize),
     Minimize,
     Zoom,
@@ -502,6 +508,7 @@ impl Command {
                         .tab_targets(workspace.active, *scope, cx)
                         .is_empty()
             }
+            Jump(direction) => workspace.can_navigate(*direction, cx),
             Cycle(_) => document.is_some() && workspace.tabs.len() > 1,
             TogglePinTab => document.is_some(),
             Edit(command, canvas) => {
@@ -681,6 +688,7 @@ impl Workspace {
             ToggleCards => settings::update(cx, |settings| {
                 settings.interface.card_layout = !settings.interface.card_layout;
             }),
+            Jump(direction) => self.navigate(&direction, window, cx),
             Cycle(direction) => self.cycle_tab(direction, window, cx),
             Minimize => window.minimize_window(),
             Zoom => {

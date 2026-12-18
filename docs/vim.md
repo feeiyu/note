@@ -41,6 +41,7 @@ line or table-cell edge. In source mode the markers are ordinary characters.
 | `h j k l`, arrows | Logical lines in source mode; visible-line/code-block/table navigation in rendered mode |
 | `w b e`, `W B E` | Word start/back/end; uppercase ignores punctuation |
 | `0`, `^`, `$` | Start, first nonblank, last character of line |
+| `Ctrl+O`, `Ctrl+I` | Go back / forward in the window’s [navigation history](workspace.md). Works in Normal and Visual modes across document tabs. |
 | `gg`, `G`, `5gg`, `5G` | First/last/specified document line |
 | `f{char}`, `F{char}`, `t{char}`, `T{char}` | Find forward/backward on the current source line, or stop before/after the character |
 | `;`, `,` | Repeat the last character find in its original/opposite direction; till repeats skip stationary matches |
@@ -64,8 +65,10 @@ line or table-cell edge. In source mode the markers are ordinary characters.
 | `p` / `P` | Paste after/before, retaining characterwise versus linewise clipboard metadata |
 | `u`, `Ctrl+R`, `.` | Undo, redo, repeat the last edit |
 
-Native file/search/undo/clipboard shortcuts remain available. Insert and Replace
-use the existing input and IME handling; Normal and Visual reject text/IME commits.
+In Normal and Visual modes, `Ctrl+O` and `Ctrl+I` take precedence over Open File
+and Italic while the document has focus. Insert, Replace and Vim-off keep the
+usual shortcuts. On macOS, `Cmd+O` and `Cmd+I` remain available in every mode.
+Insert and Replace use the existing input and IME handling. Normal and Visual reject text/IME commits.
 Word and document motions use source-buffer boundaries, with destinations mapped
 through the editor's rendered-caret handling. Normal and Visual can navigate
 between table cells; a cross-cell Visual selection includes intervening Markdown source.

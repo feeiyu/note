@@ -45,6 +45,7 @@ pub struct Workspace {
     /// Fixed tabs occupy the prefix of `tabs`; all document navigation uses this same order.
     pub(super) pinned_count: usize,
     pub(super) active: usize,
+    pub(super) history: super::navigation::History,
     empty_focus: FocusHandle,
     empty_open_pending: bool,
     pub(super) exporting_pdf: bool,
@@ -88,6 +89,7 @@ impl Workspace {
         super::commands::init(cx);
         super::docks::init(cx);
         super::project_panel::init(cx);
+        super::navigation::init(cx);
         super::tab_menu::init(cx);
         super::command_palette::init(cx);
         super::project_search_panel::init(cx);
@@ -102,6 +104,7 @@ impl Workspace {
             tabs: Vec::new(),
             pinned_count: 0,
             active: 0,
+            history: Default::default(),
             empty_focus: cx.focus_handle(),
             empty_open_pending: false,
             exporting_pdf: false,
@@ -259,6 +262,7 @@ impl Workspace {
             if let Some(tab) = workspace.tabs.get(state.active) {
                 workspace.activate(tab.id, window, cx);
             }
+            workspace.history = Default::default();
             if let Some(docks) = state.auxiliary.docks {
                 workspace.docks.restore(docks);
             }
@@ -846,6 +850,7 @@ impl Workspace {
                     EditorEvent::OpenMarkdownLink { path, heading } => {
                         workspace.follow_markdown_link(path.clone(), heading.clone(), window, cx)
                     }
+                    EditorEvent::Navigation(point) => workspace.record_jump(id, point.clone()),
                     EditorEvent::FileLoaded => workspace.file_loaded(id),
                     EditorEvent::ExternalChange => {
                         let name = editor.read(cx).display_name();
@@ -992,6 +997,7 @@ impl Workspace {
             requested_path,
             _subscription: subscription,
         });
+        self.history.reopen(self.tabs.last().unwrap(), cx);
         self.activate(id, window, cx);
     }
 
@@ -1068,6 +1074,7 @@ impl Workspace {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        self.record_tab_switch(id, cx);
         self.docks.dismiss();
         self.active = id;
         self.folders.selected = self.tabs[index].path(cx).map(ToOwned::to_owned);
@@ -1284,6 +1291,7 @@ impl Workspace {
             super::session::FileView::remember(&mut self.file_views, view);
         }
         let tab = self.tabs.remove(index);
+        self.history.close(id, tab.editor.read(cx).path());
         if index < self.pinned_count {
             self.pinned_count -= 1;
         }
@@ -1411,6 +1419,19 @@ impl Render for Workspace {
             .when(!palette_open, |content| {
                 content
                     .on_key_down(cx.listener(Self::workspace_key_down))
+                    .on_action(cx.listener(Self::navigate))
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Back),
+                        cx.listener(|workspace, _, window, cx| {
+                            workspace.navigate(&super::navigation::Navigate::Back, window, cx)
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Forward),
+                        cx.listener(|workspace, _, window, cx| {
+                            workspace.navigate(&super::navigation::Navigate::Forward, window, cx)
+                        }),
+                    )
                     .on_action(cx.listener(Self::open_settings))
                     .on_action(cx.listener(Self::dock_shortcut))
                     .on_action(cx.listener(Self::view_shortcut))

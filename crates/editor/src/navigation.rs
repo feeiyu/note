@@ -87,10 +87,12 @@ impl Editor {
         &mut self,
         line: usize,
         columns: Range<usize>,
+        record: bool,
         cx: &mut Context<Self>,
     ) {
+        self.navigation.pending = None;
         if self.loading {
-            self.pending_search_result = Some((line, columns));
+            self.navigation.pending = Some(history::Pending::Search { line, columns });
             return;
         }
         self.code_language = None;
@@ -106,7 +108,11 @@ impl Editor {
             rope.byte_to_char(start + columns.start.min(end - start))
                 ..rope.byte_to_char(start + columns.end.min(end - start))
         };
+        let old = self.cursor;
         self.reveal_document_selection(selection, cx);
+        if record {
+            self.record_navigation(old, self.recovery_scroll(), true, cx);
+        }
     }
 
     /// Select exact source characters for a search hit or comment. The active
@@ -222,6 +228,7 @@ impl Editor {
             bounds.top(),
             (bounds.bottom() - px(line_height)).max(bounds.top()),
         );
+        let origin = self.recovery_scroll();
         let distance = (f32::from(bounds.size.height) - line_height).max(line_height);
         self.scroll_vertical(if down { distance } else { -distance });
         let scroll = self.pending_scroll.unwrap();
@@ -270,7 +277,14 @@ impl Editor {
             });
         if let Some(position) = position {
             self.reset_cursor_goal();
-            self.move_cursor(position, select || self.vim.is_visual(), cx);
+            let old = self.cursor;
+            self.place_cursor(
+                position,
+                select || self.vim.is_visual(),
+                Some(CaretReveal::Navigate),
+                cx,
+            );
+            self.record_navigation(old, origin, false, cx);
             if select && self.vim.mode() == Some(vim::Mode::Normal) {
                 self.adopt_host_selection();
             }

@@ -56,6 +56,11 @@ fn markdown_document_links_navigate_reuse_tabs_and_confirm_creation(cx: &mut Tes
         .center();
     visual.simulate_click(toggle, Default::default());
     wait_for_outline_heading(visual, true);
+    let (back, forward) = if cfg!(target_os = "macos") {
+        ("cmd-[", "cmd-]")
+    } else {
+        ("alt-left", "alt-right")
+    };
     for _ in 0..2 {
         follow("other", visual);
         wait_for_outline_heading(visual, true);
@@ -69,11 +74,21 @@ fn markdown_document_links_navigate_reuse_tabs_and_confirm_creation(cx: &mut Tes
             assert!(active.recovery_view().0 >= guide[..guide.find("##").unwrap()].chars().count());
             assert!(!active.is_dirty());
         });
+        visual.simulate_keystrokes(back);
+        assert!(workspace.read_with(visual, |w, _| w.active == w.tabs[0].id));
+        visual.simulate_keystrokes(forward);
+        assert!(workspace.read_with(visual, |w, _| w.active == w.tabs[1].id));
         visual.simulate_keystrokes("ctrl-shift-tab");
     }
     visual.simulate_keystrokes("ctrl-end");
     follow("local", visual);
     assert!(editor.read_with(visual, |e, _| e.recovery_view().0 < "# Home".len()));
+
+    visual.simulate_keystrokes(back);
+    assert_eq!(
+        editor.read_with(visual, |e, _| e.recovery_view().0),
+        source.chars().count()
+    );
 
     let new = root.path().join("sub/new.md");
     follow("new", visual);
