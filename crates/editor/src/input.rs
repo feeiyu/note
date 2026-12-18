@@ -281,6 +281,14 @@ impl Editor {
                 }
                 "enter" => self.insert_newline(cx),
                 "tab" => self.indent(select, cx),
+                "escape"
+                    if self.writing_enabled(WritingMode::Immersive)
+                        && self.selection().is_empty()
+                        && !self.has_multi_cursor()
+                        && self.marked.is_none() =>
+                {
+                    self.toggle_writing(WritingMode::Immersive)
+                }
                 "escape" => self.deselect(cx),
                 _ => return, // Printable text belongs to the OS input handler.
             }
@@ -335,7 +343,7 @@ impl Editor {
                     })
             })
             .or_else(|| {
-                if position.y < self.bounds?.top() {
+                if position.y < self.bounds?.top().max(self.painted.first()?.flow_top()) {
                     self.painted.iter().find(|row| visible(row))
                 } else {
                     self.painted

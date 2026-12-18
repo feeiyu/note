@@ -32,6 +32,14 @@ impl Editor {
     }
 
     pub fn recovery_scroll(&self) -> ScrollPosition {
+        // Typewriter space above the first line is local to this viewport.
+        ScrollPosition {
+            offset: self.top_offset.max(0.),
+            ..self.scroll_position()
+        }
+    }
+
+    pub(super) fn scroll_position(&self) -> ScrollPosition {
         ScrollPosition {
             row: self.top,
             column: self.column,

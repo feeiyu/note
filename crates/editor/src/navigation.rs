@@ -149,7 +149,7 @@ impl Editor {
         }
         // Keep one content anchor until layout consumes the input. Multiple
         // wheel events before a frame must not lose unmeasured rows or distance.
-        let mut target = self.pending_scroll.unwrap_or(self.recovery_scroll());
+        let mut target = self.pending_scroll.unwrap_or(self.scroll_position());
         target.offset += delta;
         self.pending_scroll = Some(target);
         self.resolve_scroll(target);
@@ -164,10 +164,30 @@ impl Editor {
     }
 
     pub(crate) fn resolve_scroll(&mut self, target: ScrollPosition) {
-        let offset = self.scroll_offset_at(target);
-        let offset = self.bounds.map_or(offset, |bounds| {
-            offset.clamp(0., self.max_scroll_offset(bounds.size.height))
+        self.set_scroll_offset(self.scroll_offset_at(target));
+    }
+
+    pub(super) fn leading_space(&self, height: Pixels) -> f64 {
+        if self.writing_enabled(WritingMode::Typewriter) {
+            f64::from(f32::from(height)) / 2.
+        } else {
+            0.
+        }
+    }
+
+    pub(super) fn set_scroll_offset(&mut self, offset: f64) {
+        let offset = self.bounds.map_or(offset.max(0.), |bounds| {
+            let height = bounds.size.height;
+            offset.clamp(-self.leading_space(height), self.max_scroll_offset(height))
         });
+        // The height index only contains document rows. Represent the space
+        // above the document as a negative offset on the first chunk.
+        if offset < 0. {
+            self.top = 0;
+            self.column = 0;
+            self.top_offset = offset as f32;
+            return;
+        }
         let (row, within) = self.scroll_heights.locate(offset);
         let (chunk, within) = self.scroll_heights.locate_chunk(row, within);
         self.top = row;
@@ -211,7 +231,7 @@ impl Editor {
         // Apply that remainder to the hit point so the caret reaches the edge
         // instead of staying at the same screen position forever.
         target.y += px(
-            (self.scroll_offset_at(scroll) - self.scroll_offset_at(self.recovery_scroll())) as f32
+            (self.scroll_offset_at(scroll) - self.scroll_offset_at(self.scroll_position())) as f32
         );
         let position = self
             .painted

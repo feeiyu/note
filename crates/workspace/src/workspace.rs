@@ -85,6 +85,7 @@ impl Workspace {
         editor::init_shortcuts(cx);
         drawing_ui::init_shortcuts(cx);
         settings_ui::init(cx);
+        super::commands::init(cx);
         super::docks::init(cx);
         super::project_panel::init(cx);
         super::tab_menu::init(cx);
@@ -867,6 +868,7 @@ impl Workspace {
                     EditorEvent::NewFile => workspace.add_tab(None, window, cx),
                     EditorEvent::ShowComments { focus_draft } => {
                         if workspace.active == id {
+                            workspace.exit_immersive(cx);
                             workspace.docks.show(docks::Panel::Comments, false);
                             if *focus_draft {
                                 editor.update(cx, |e, cx| e.focus_comment_input(window, cx));
@@ -1380,11 +1382,11 @@ impl Render for Workspace {
         let media_overlay = document
             .as_ref()
             .and_then(|document| document.media_overlay(cx));
-        let markdown = editor.filter(|editor| editor.read(cx).is_markdown());
-        let is_markdown = markdown.is_some();
-        let drawing = document.as_ref().and_then(DocumentView::drawing);
-        let is_drawing = drawing.is_some();
-        self.docks.sync(is_markdown, is_drawing, cx);
+        self.docks.sync(
+            editor.is_some_and(|editor| editor.read(cx).is_markdown()),
+            matches!(document, Some(DocumentView::Drawing(_))),
+            cx,
+        );
         self.sync_project_search(window, cx);
         let palette_open = self.command_palette.is_some();
         let content = div()
@@ -1411,6 +1413,7 @@ impl Render for Workspace {
                     .on_key_down(cx.listener(Self::workspace_key_down))
                     .on_action(cx.listener(Self::open_settings))
                     .on_action(cx.listener(Self::dock_shortcut))
+                    .on_action(cx.listener(Self::view_shortcut))
                     .on_action(cx.listener(Self::show_project_search))
             })
             .on_action(cx.listener(Self::open_folder))
@@ -1508,6 +1511,55 @@ impl Render for Workspace {
             return super::window_frame::frame(content, rgb(theme.background), window, cx)
                 .into_any_element();
         }
+        let content = if let Some(editor) = editor.filter(|editor| {
+            editor
+                .read(cx)
+                .writing_enabled(editor::WritingMode::Immersive)
+        }) {
+            // Keep the title menu and modal layers reachable. Docks retain
+            // their actual state, including the widths used by session recovery.
+            content.child(div().flex_1().min_h_0().child(editor.clone()))
+        } else {
+            self.with_document_panels(content, document.as_ref(), window, cx)
+        }
+        .children(self.project_notification(cx));
+        let content = if let Some(viewer) = media_overlay {
+            div()
+                .size_full()
+                .relative()
+                .child(content)
+                // A sibling avoids the workspace's action bindings, which
+                // GPUI resolves before the viewer can consume raw key events.
+                // Above menu and notification layers, but inside the native frame.
+                .child(deferred(viewer).with_priority(5))
+        } else {
+            content
+        };
+        super::window_frame::frame(
+            content,
+            rgb(ui::workspace_background(&theme, cx)),
+            window,
+            cx,
+        )
+        .into_any_element()
+    }
+}
+
+impl Workspace {
+    fn with_document_panels(
+        &mut self,
+        content: Div,
+        document: Option<&DocumentView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = theme::theme(cx);
+        let markdown = document
+            .and_then(DocumentView::text)
+            .filter(|editor| editor.read(cx).is_markdown());
+        let drawing = document.and_then(DocumentView::drawing);
+        let is_markdown = markdown.is_some();
+        let is_drawing = drawing.is_some();
         if let Some(drawing) = drawing {
             let visible = self.docks.drawing_tools_visible();
             drawing.update(cx, |editor, cx| {
@@ -1526,9 +1578,9 @@ impl Render for Workspace {
         // In flat layout the dock's border is also the document's side border.
         let shared_left_border = flat && left.is_some();
         let shared_right_border = flat && right.is_some();
-        let status = self.status_bar(document.as_ref(), is_markdown, window, cx);
+        let status = self.status_bar(document, is_markdown, window, cx);
         let menu = self.panel_menu(is_markdown, is_drawing, cx);
-        let content = content
+        content
             .child(
                 div()
                     .relative()
@@ -1588,26 +1640,6 @@ impl Render for Workspace {
             .children(menu)
             .children(self.tab_menu_view(cx))
             .children(self.project_menu(cx))
-            .children(self.project_notification(cx));
-        let content = if let Some(viewer) = media_overlay {
-            div()
-                .size_full()
-                .relative()
-                .child(content)
-                // A sibling avoids the workspace's action bindings, which
-                // GPUI resolves before the viewer can consume raw key events.
-                // Above menu and notification layers, but inside the native frame.
-                .child(deferred(viewer).with_priority(5))
-        } else {
-            content
-        };
-        super::window_frame::frame(
-            content,
-            rgb(ui::workspace_background(&theme, cx)),
-            window,
-            cx,
-        )
-        .into_any_element()
     }
 }
 

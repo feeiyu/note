@@ -463,6 +463,7 @@ impl Workspace {
             return;
         }
         let (is_markdown, is_drawing) = self.menu_panels(cx);
+        let was_immersive = self.exit_immersive(cx);
         let side = match *action {
             DockShortcut::ToggleSide(side) => {
                 if self
@@ -473,7 +474,7 @@ impl Workspace {
                     return;
                 }
                 let dock = &mut self.docks.sides[side_index(side)];
-                dock.open = !dock.open;
+                dock.open = was_immersive || !dock.open;
                 self.docks.dismiss();
                 side
             }

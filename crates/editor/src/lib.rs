@@ -65,6 +65,7 @@ mod vim_block;
 mod vim_commands;
 mod vim_edit;
 mod vim_yank;
+mod writing;
 
 pub use comments::CommentSnapshot;
 pub use formatting::Paragraph;
@@ -76,6 +77,7 @@ pub use recovery::{MAX_RECOVERY_BYTES, RecoverySnapshot, ScrollPosition};
 pub use search_input::SearchInput as TextInput;
 pub use search_layout::SearchMatchOption;
 pub use shortcuts::init_shortcuts;
+pub use writing::WritingMode;
 
 use gpui::*;
 use language::{Analysis, Heading, LanguageWorker, Viewport};
@@ -141,8 +143,10 @@ pub struct Editor {
     cursor_targets: cursor::Targets,
     pub(crate) marked: Option<Range<usize>>,
     pub(crate) source_mode: bool,
+    writing: writing::WritingState,
     pub(crate) top: usize,
     pub(crate) column: usize,
+    // Negative only in the typewriter margin above the first line.
     top_offset: f32,
     // None when the user controls the viewport independently of the caret.
     caret_reveal: Option<CaretReveal>,
@@ -347,6 +351,7 @@ impl Editor {
             cursor_targets: cursor_targets.clone(),
             marked: None,
             source_mode,
+            writing: Default::default(),
             top: 0,
             column: 0,
             top_offset: 0.,

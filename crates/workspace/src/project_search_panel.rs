@@ -226,6 +226,7 @@ impl Workspace {
     pub(super) fn project_search_visible(&self, cx: &App) -> bool {
         let (is_markdown, is_drawing) = self.menu_panels(cx);
         self.entry_page().is_none()
+            && !self.immersive(cx)
             && self
                 .docks
                 .is_panel_visible(Panel::Search, is_markdown, is_drawing)
@@ -256,6 +257,7 @@ impl Workspace {
         if self.entry_page().is_some() {
             return;
         }
+        self.exit_immersive(cx);
         self.docks
             .show(Panel::Search, self.active_drawing().is_some());
         self.project_search.query.update(cx, |input, cx| {

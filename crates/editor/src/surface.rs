@@ -628,26 +628,20 @@ impl Editor {
             bounds.origin - point(px(0.), padding),
             size(bounds.size.width, bounds.size.height + padding),
         );
+        let leading = self.leading_space(bounds.size.height);
         Scrollbar::new(
             track_bounds,
-            self.scroll_offset(),
-            self.max_scroll_offset(bounds.size.height),
+            self.scroll_offset() + leading,
+            self.max_scroll_offset(bounds.size.height) + leading,
         )
     }
 
     fn scroll_offset(&self) -> f64 {
-        self.scroll_offset_at(self.recovery_scroll())
+        self.scroll_offset_at(self.scroll_position())
     }
 
     fn scroll_to_offset(&mut self, offset: f64, cx: &mut Context<Self>) {
-        let offset = self.bounds.map_or(offset, |bounds| {
-            offset.clamp(0., self.max_scroll_offset(bounds.size.height))
-        });
-        let (row, within) = self.scroll_heights.locate(offset);
-        let (chunk, within) = self.scroll_heights.locate_chunk(row, within);
-        self.top = row;
-        self.column = chunk * ROW_CHARS;
-        self.top_offset = within as f32;
+        self.set_scroll_offset(offset);
         self.pending_scroll = None;
         self.caret_reveal = None;
         self.request_analysis(false);
@@ -1555,7 +1549,7 @@ impl Editor {
         let width = self.content_width(bounds.size.width);
         let previous_width = self.layout_width.replace(width);
         let pending = self.pending_scroll.take();
-        let mut target = pending.unwrap_or(self.recovery_scroll());
+        let mut target = pending.unwrap_or(self.scroll_position());
         let reflow = previous_width != Some(width);
         if reflow {
             self.scroll_heights.reset(self.buffer.rope().len_lines());
@@ -1694,7 +1688,16 @@ impl Editor {
                     item.code_language_bounds(&self.typography.document, self.code_language_scale())
                 })
                 .map_or_else(|| self.caret_position(item, byte), |bounds| bounds.origin);
-            let dy = policy.vertical_delta(position.y, bounds, item.layout.line_height(), seek);
+            let height = item.layout.line_height();
+            let dy = if self.writing_enabled(WritingMode::Typewriter)
+                && !self.dragging
+                && !item.is_preview()
+            {
+                f32::from(position.y - bounds.top())
+                    - ((f32::from(bounds.size.height) - height) / 2.).max(0.)
+            } else {
+                policy.vertical_delta(position.y, bounds, height, seek)
+            };
             let horizontal = self.table_caret_scroll(&painted, index, bounds, position.x, policy);
             policy = CaretReveal::KeepVisible {
                 wrap_end: reveal.wrap_end(),
@@ -2473,6 +2476,7 @@ impl Editor {
                     );
                 }
             }
+            self.paint_focus(&painted, bounds, theme.background, window);
             for table in visible_tables(&painted) {
                 let width = table_viewport.size.width;
                 if table.size.width <= width + px(0.5) {
@@ -2609,7 +2613,11 @@ impl Editor {
                 if !on_thumb {
                     let progress =
                         scrollbar.progress(event.position.y, scrollbar.thumb.size.height / 2.);
-                    self.scroll_to_offset(progress as f64 * scrollbar.max_offset, cx);
+                    self.scroll_to_offset(
+                        progress as f64 * scrollbar.max_offset
+                            - self.leading_space(bounds.size.height),
+                        cx,
+                    );
                 }
                 cx.notify();
                 cx.stop_propagation();
@@ -2973,6 +2981,11 @@ impl Render for Editor {
                                                 MouseButton::Left,
                                                 cx.listener(
                                                     |editor, event: &MouseUpEvent, _, cx| {
+                                                        if editor.dragging && editor.writing_enabled(WritingMode::Typewriter) {
+                                                            // Defer centering until the pointer stops anchoring a selection.
+                                                            editor.caret_reveal.get_or_insert(CaretReveal::KeepVisible { wrap_end: false });
+                                                            cx.notify();
+                                                        }
                                                         editor.dragging = false;
                                                         editor.selection_drag = None;
                                                         editor

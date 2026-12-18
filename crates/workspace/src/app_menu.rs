@@ -482,13 +482,67 @@ impl Workspace {
 mod tests {
     use super::{Category, Workspace};
     use crate::BuildInfo;
-    use gpui::{KeyUpEvent, Keystroke, MouseButton, TestAppContext, VisualTestContext};
+    use gpui::{KeyUpEvent, Keystroke, MouseButton, TestAppContext, VisualTestContext, px, size};
 
     fn click(visual: &mut VisualTestContext, selector: &'static str) {
         let bounds = visual
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("missing {selector}"));
         visual.simulate_click(bounds.center(), Default::default());
+    }
+
+    #[gpui::test]
+    fn immersive_writing_restores_modes_and_panels(cx: &mut TestAppContext) {
+        use editor::WritingMode;
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        visual.simulate_resize(size(px(1200.), px(850.)));
+        visual.simulate_keystrokes("ctrl-shift-o f8");
+        let chrome = ["outline-card", "file-tabs", "status-bar"];
+        let before = chrome.map(|id| visual.debug_bounds(id).unwrap());
+        click(visual, "title-app-icon");
+        click(visual, "app_menu.view");
+        click(visual, "app-menu-item-app_menu.immersive");
+        for id in chrome {
+            assert!(visual.debug_bounds(id).is_none(), "{id}");
+        }
+        workspace.read_with(visual, |w, cx| {
+            assert!(w.immersive(cx));
+            let e = w.active_menu_document().unwrap().text().unwrap().read(cx);
+            assert!(e.writing_enabled(WritingMode::Focus));
+            assert!(e.writing_enabled(WritingMode::Typewriter));
+            assert!(!e.is_dirty());
+        });
+        visual.simulate_keystrokes("ctrl-f escape");
+        assert!(workspace.read_with(visual, |w, cx| w.immersive(cx)));
+        visual.simulate_keystrokes("escape");
+        assert_eq!(chrome.map(|id| visual.debug_bounds(id).unwrap()), before);
+        workspace.read_with(visual, |w, cx| {
+            assert!(!w.immersive(cx));
+            let e = w.active_menu_document().unwrap().text().unwrap().read(cx);
+            assert!(e.writing_enabled(WritingMode::Focus));
+            assert!(!e.writing_enabled(WritingMode::Typewriter));
+        });
+        visual.simulate_keystrokes("f9");
+        workspace.read_with(visual, |w, cx| {
+            let e = w.active_menu_document().unwrap().text().unwrap().read(cx);
+            assert!(e.writing_enabled(WritingMode::Typewriter));
+        });
+        visual.simulate_keystrokes("f10 ctrl-n");
+        assert!(visual.debug_bounds("file-tabs").is_some());
+        visual.simulate_keystrokes("ctrl-tab");
+        assert!(workspace.read_with(visual, |w, cx| w.immersive(cx)));
+        visual.simulate_keystrokes("ctrl-shift-c");
+        assert!(visual.debug_bounds("comments-card").is_some());
+        let fullscreen = if cfg!(target_os = "macos") {
+            "cmd-alt-f"
+        } else {
+            "f11"
+        };
+        for expected in [true, false] {
+            visual.simulate_keystrokes(fullscreen);
+            visual.update(|window, _| assert_eq!(window.is_fullscreen(), expected));
+        }
     }
 
     #[gpui::test]

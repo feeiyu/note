@@ -253,6 +253,7 @@ pub enum Command {
     AddComment,
     Close,
     Source,
+    Writing(WritingMode),
     Undo,
     Redo,
     Cut,
@@ -373,6 +374,9 @@ impl Editor {
     }
 
     pub fn supports_command(&self, command: Command) -> bool {
+        if matches!(command, Command::Writing(_)) {
+            return self.embedded.is_none();
+        }
         if matches!(command, Command::Images(_)) {
             return self.markdown_snapshot().is_some();
         }
@@ -424,6 +428,7 @@ impl Editor {
             }
             Command::Close => cx.emit(EditorEvent::CloseFile),
             Command::Source => self.toggle_mode(cx),
+            Command::Writing(mode) => self.toggle_writing(mode),
             Command::Undo | Command::Redo => {
                 self.finish_vim_change();
                 self.history_step(matches!(command, Command::Redo), false, cx);

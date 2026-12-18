@@ -2,7 +2,55 @@ use super::*;
 use crate::docks::Panel;
 use crate::tab_menu::{CloseScope, CloseTabs};
 use drawing_ui::CanvasCommand;
-use editor::{Block, Command as TextCommand, Paragraph};
+use editor::{Block, Command as TextCommand, Paragraph, WritingMode};
+
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = workspace, no_json)]
+pub(super) enum ViewShortcut {
+    Writing(WritingMode),
+    Fullscreen,
+}
+
+pub(super) fn init(cx: &mut App) {
+    use ViewShortcut::*;
+    use settings::shortcuts::Shortcut;
+    // Register alongside dock shortcuts so a user's workspace binding
+    // takes priority over these defaults even with the document focused.
+    let workspace = Some("Workspace");
+    settings::shortcuts::register(
+        cx,
+        [
+            Shortcut::new(
+                "app_menu.focus",
+                Writing(WritingMode::Focus),
+                workspace,
+                &["f8"],
+            ),
+            Shortcut::new(
+                "app_menu.typewriter",
+                Writing(WritingMode::Typewriter),
+                workspace,
+                &["f9"],
+            ),
+            Shortcut::new(
+                "app_menu.immersive",
+                Writing(WritingMode::Immersive),
+                workspace,
+                &["f10"],
+            ),
+            Shortcut::new(
+                "app_menu.fullscreen",
+                Fullscreen,
+                workspace,
+                if cfg!(target_os = "macos") {
+                    &["cmd-alt-f"]
+                } else {
+                    &["f11"]
+                },
+            ),
+        ],
+    );
+}
 
 /// Build metadata belongs to the Note binary, not the workspace crate.
 pub struct BuildInfo {
@@ -215,7 +263,20 @@ impl Category {
                 I::text("app_menu.source", TextCommand::Source)
                     .binding()
                     .group(),
-                I::new("app_menu.cards", ToggleCards),
+                I::text(
+                    "app_menu.immersive",
+                    TextCommand::Writing(WritingMode::Immersive),
+                )
+                .binding()
+                .group(),
+                I::text("app_menu.focus", TextCommand::Writing(WritingMode::Focus)).binding(),
+                I::text(
+                    "app_menu.typewriter",
+                    TextCommand::Writing(WritingMode::Typewriter),
+                )
+                .binding(),
+                I::new("app_menu.fullscreen", Fullscreen).binding(),
+                I::new("app_menu.cards", ToggleCards).group(),
                 I::text("onboarding.vim", TextCommand::ToggleVim).key("F6"),
             ],
             Self::Go => vec![
@@ -390,6 +451,7 @@ pub(super) enum Command {
     TogglePanel(Panel),
     ShowPalette,
     ToggleCards,
+    Fullscreen,
     Cycle(isize),
     Minimize,
     Zoom,
@@ -464,10 +526,15 @@ impl Command {
         match self {
             Self::TogglePanel(panel) => {
                 let (is_markdown, is_drawing) = workspace.menu_panels(cx);
-                workspace
-                    .docks
-                    .is_panel_visible(*panel, is_markdown, is_drawing)
+                !workspace.immersive(cx)
+                    && workspace
+                        .docks
+                        .is_panel_visible(*panel, is_markdown, is_drawing)
             }
+            Self::Edit(TextCommand::Writing(mode), _) => workspace
+                .active_menu_document()
+                .and_then(DocumentView::text)
+                .is_some_and(|editor| editor.read(cx).writing_enabled(*mode)),
             Self::ToggleCards => ui::card_layout(cx),
             Self::Edit(command @ (TextCommand::Source | TextCommand::ToggleVim), _) => workspace
                 .active_menu_document()
@@ -484,6 +551,41 @@ impl Command {
 }
 
 impl Workspace {
+    pub(super) fn view_shortcut(
+        &mut self,
+        action: &ViewShortcut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let command = match *action {
+            ViewShortcut::Writing(mode) => Command::Edit(TextCommand::Writing(mode), None),
+            ViewShortcut::Fullscreen => Command::Fullscreen,
+        };
+        if command.enabled(self, cx) && self.app_menu.is_none() {
+            self.run_app_menu_command(command, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn immersive(&self, cx: &App) -> bool {
+        self.active_menu_document()
+            .and_then(DocumentView::text)
+            .is_some_and(|editor| editor.read(cx).writing_enabled(WritingMode::Immersive))
+    }
+
+    pub(super) fn exit_immersive(&self, cx: &mut Context<Self>) -> bool {
+        if let Some(editor) = self.active_menu_document().and_then(DocumentView::text)
+            && editor.read(cx).writing_enabled(WritingMode::Immersive)
+        {
+            editor.update(cx, |editor, cx| {
+                editor.execute(TextCommand::Writing(WritingMode::Immersive), cx)
+            });
+            return true;
+        }
+        false
+    }
+
     pub(super) fn active_menu_document(&self) -> Option<&DocumentView> {
         if self.entry_page().is_some() {
             return None;
@@ -539,6 +641,9 @@ impl Workspace {
             Edit(text, canvas) => match self.active_menu_document() {
                 Some(DocumentView::Text(editor)) => {
                     editor.update(cx, |editor, cx| editor.execute(text, cx));
+                    if matches!(text, TextCommand::Writing(_)) {
+                        self.focus_workspace(window, cx);
+                    }
                 }
                 Some(DocumentView::Drawing(editor)) => {
                     if let Some(command) = canvas {
@@ -564,10 +669,15 @@ impl Workspace {
             ),
             TogglePanel(panel) => {
                 let (is_markdown, is_drawing) = self.menu_panels(cx);
-                self.docks.toggle(panel, is_markdown, is_drawing);
+                if self.exit_immersive(cx) {
+                    self.docks.show(panel, is_drawing);
+                } else {
+                    self.docks.toggle(panel, is_markdown, is_drawing);
+                }
                 cx.notify();
             }
             ShowPalette => self.toggle_command_palette(&crate::command_palette::Toggle, window, cx),
+            Fullscreen => window.toggle_fullscreen(),
             ToggleCards => settings::update(cx, |settings| {
                 settings.interface.card_layout = !settings.interface.card_layout;
             }),

@@ -559,6 +559,7 @@ impl Workspace {
 
     pub(super) fn add_resolved_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.remember_folder(path.clone());
+        self.exit_immersive(cx);
         self.open_project_panel();
         if !self.folders.roots.contains(&path) {
             self.folders.roots.push(path.clone());
