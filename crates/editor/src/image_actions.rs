@@ -97,7 +97,14 @@ impl Editor {
             let line = self.buffer.rope().line(row.row).to_string();
             let start =
                 self.buffer.rope().line_to_byte(row.row) + line.len() - line.trim_start().len();
-            (start, self.image_at(row.row)?.destination)
+            let embed = self.image_at(row.row)?;
+            let start = match embed.syntax {
+                language::ImageSyntax::Html { .. } => return None,
+                // Transfer only the inner image. Preserve the surrounding link.
+                language::ImageSyntax::Linked { .. } => start + 1,
+                language::ImageSyntax::Plain => start,
+            };
+            (start, embed.destination)
         } else {
             let (range, _) = row
                 .layout

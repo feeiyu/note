@@ -30,7 +30,7 @@ mod list_edit;
 pub use list_edit::{ListIndent, code_block_indent, list_indent};
 mod table;
 mod typing;
-pub use image::{ImageEmbed, ImageReference, image_references};
+pub use image::{ImageEmbed, ImageReference, ImageSyntax, image_references};
 pub use indent::MAX_INDENT_BYTES;
 pub use projection::{Link, Projection, external_url, plain_text_body};
 pub use table::{

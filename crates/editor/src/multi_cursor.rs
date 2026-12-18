@@ -839,7 +839,7 @@ impl Editor {
         }
         if !context.in_fence && snapshot.rope.line(row).len_chars() <= language::ROW_CHARS {
             let line = std::borrow::Cow::from(snapshot.rope.line(row));
-            if language::ImageEmbed::with_definitions(&line, &context.definitions).is_some() {
+            if context.image_embed(&line).is_some() {
                 return false;
             }
         }

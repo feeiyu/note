@@ -76,8 +76,18 @@ impl Editor {
     }
 
     pub(super) fn link_at(&self, pointer: Point<Pixels>) -> Option<markdown_link::Target> {
-        let link = self.displayed_link_at(pointer)?;
-        let target = markdown_link::Target::parse(&link.destination)?;
+        if self.source_mode || !self.bounds.is_some_and(|bounds| bounds.contains(&pointer)) {
+            return None;
+        }
+        let destination = self
+            .painted
+            .iter()
+            .find_map(|row| row.image.as_ref()?.link_at(pointer))
+            .or_else(|| {
+                self.displayed_link_at(pointer)
+                    .map(|link| link.destination.as_str())
+            })?;
+        let target = markdown_link::Target::parse(destination)?;
         // Embedded sticky notes do not own a document tab or a relative file base.
         (!matches!(target, markdown_link::Target::Document(..)) || self.embedded.is_none())
             .then_some(target)
@@ -1179,7 +1189,7 @@ impl Editor {
                 && !yaml_source
                 && snapshot.rope.line(row).len_chars() <= ROW_CHARS
             {
-                language::ImageEmbed::with_definitions(&source, &projection.rich.block.definitions)
+                projection.rich.block.image_embed(&source)
             } else {
                 None
             };
@@ -4150,6 +4160,105 @@ mod tests {
         });
         assert_eq!(visual.opened_url().as_deref(), Some("https://zed.dev"));
         visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn html_images_keep_controls_and_linked_images_use_the_entire_preview(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseDownEvent, VisualTestContext};
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbImage::new(800, 450)
+            .save(dir.path().join("photo.png"))
+            .unwrap();
+        let source = r#"<img src="photo.png" alt="照片" width="480" height="270" title="HTML img 标签测试">
+<img src="photo.png" alt="响应式图片" style="max-width: 100%; height: auto; display: block; margin: 0 auto;">
+[![链接图片测试](photo.png)](https://example.com)"#;
+        let (editor, visual) = cx.add_window_view(|window, cx| {
+            let mut editor = Editor::with_contents(None, source, cx);
+            editor.path = Some(dir.path().join("note.md"));
+            editor.markdown_content_width_limit = None;
+            window.focus(&editor.focus, cx);
+            editor
+        });
+        let draw = |visual: &mut VisualTestContext, w| {
+            visual.simulate_resize(size(px(w), px(1800.)));
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(visual, 1200.);
+        editor.update(visual, |e, cx| e.poll_media(cx));
+        visual.run_until_parked();
+        draw(visual, 1200.);
+        visual.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                let previews: Vec<_> = e
+                    .painted
+                    .iter()
+                    .filter_map(|row| row.image.as_ref())
+                    .collect();
+                assert_eq!(previews.len(), 3);
+                assert_eq!(previews[0].controls().bounds.size, size(px(480.), px(270.)));
+                assert_eq!(previews[0].title(), Some("HTML img 标签测试"));
+                assert_eq!(previews[1].controls().bounds.size, size(px(800.), px(450.)));
+                assert_eq!(
+                    previews[1].controls().bounds.center().x,
+                    previews[1].bounds.center().x
+                );
+                let linked = previews[2].controls();
+                assert!(previews[2].hover_controls().is_none());
+                for button in [::media::PreviewButton::Edit, ::media::PreviewButton::Open] {
+                    let point = linked.button_bounds(button).center();
+                    assert!(e.media_button_at(point).is_none());
+                    assert_eq!(
+                        e.link_at(point),
+                        Some(crate::markdown_link::Target::External(
+                            "https://example.com".into()
+                        ))
+                    );
+                    for image in &previews[..2] {
+                        let point = image.controls().button_bounds(button).center();
+                        assert_eq!(e.media_button_at(point).map(|(_, b)| b), Some(button));
+                    }
+                }
+                assert!(e.link_at(previews[0].controls().bounds.center()).is_none());
+                let position = linked.button_bounds(::media::PreviewButton::Open).center();
+                e.mouse_down(
+                    &MouseDownEvent {
+                        position,
+                        click_count: 1,
+                        modifiers: Modifiers {
+                            control: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(e.buffer.rope().to_string(), source);
+            })
+        });
+        assert_eq!(visual.opened_url().as_deref(), Some("https://example.com"));
+        draw(visual, 460.);
+        editor.update(visual, |e, cx| {
+            let responsive = e.painted[1].image.as_ref().unwrap();
+            let size = responsive.controls().bounds.size;
+            assert_eq!(size.width, responsive.bounds.size.width);
+            assert_eq!(size.height, size.width * (450. / 800.));
+            let start = e.buffer.rope().line_to_char(2);
+            e.place_preview_caret(start, false, cx);
+            assert!(e.edit_preview_at_caret(settings::PreviewEditTrigger::Enter, cx));
+            assert_eq!(
+                e.project_row(2, 0).1.rich.text,
+                source.lines().nth(2).unwrap()
+            );
+            e.finish_preview_edit();
+            e.source_mode = true;
+        });
+        draw(visual, 460.);
+        editor.update(visual, |e, _| {
+            assert!(e.painted.iter().all(|row| row.image.is_none()));
+            assert_eq!(e.buffer.rope().to_string(), source);
+        });
     }
 
     #[gpui::test]

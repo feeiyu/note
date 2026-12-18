@@ -105,7 +105,7 @@ impl PaintedRow {
         if let Some(diagram) = &self.diagram {
             Some((diagram.controls(), "media.edit_mermaid_source"))
         } else {
-            Some((self.image.as_ref()?.controls(), "media.edit_link"))
+            Some((self.image.as_ref()?.hover_controls()?, "media.edit_link"))
         }
     }
 
@@ -268,7 +268,15 @@ impl Editor {
             let Some((controls, edit_label)) = row.preview_controls() else {
                 continue;
             };
-            for (bounds, label) in controls.tooltip_targets(edit_label) {
+            let title = row
+                .image
+                .as_ref()
+                .and_then(|image| image.title())
+                .map(|title| (controls.bounds, "html-title", Some(title.to_owned())));
+            let buttons = controls
+                .tooltip_targets(edit_label)
+                .map(|(bounds, label)| (bounds, label, None));
+            for (bounds, label, title) in title.into_iter().chain(buttons) {
                 let bounds = bounds.intersect(&clip);
                 if bounds.is_empty() {
                     continue;
@@ -284,7 +292,12 @@ impl Editor {
                     .id((label, id.finish()))
                     .debug_selector(move || label.into())
                     .size_full()
-                    .tooltip(move |_, cx| ui::text_tooltip(i18n::t!(label), cx))
+                    .tooltip(move |_, cx| {
+                        ui::text_tooltip(
+                            title.clone().unwrap_or_else(|| i18n::t!(label).to_string()),
+                            cx,
+                        )
+                    })
                     .into_any_element();
                 // Only the tooltip uses this element. Clicks and scrolling
                 // still go through the document surface's canvas controls.
@@ -438,9 +451,7 @@ impl Editor {
     pub(super) fn attachment_preview_at(&self, row: usize) -> Option<PreviewBlock> {
         let embed = self.image_at(row)?;
         Some(
-            if crate::drawing::DrawingEmbed::resolve(&embed.destination, self.path.as_deref())
-                .is_some()
-            {
+            if crate::drawing::DrawingEmbed::for_image(&embed, self.path.as_deref()).is_some() {
                 PreviewBlock::Drawing(row..row + 1)
             } else {
                 PreviewBlock::Image(row..row + 1)
@@ -549,13 +560,26 @@ impl Editor {
         self.cursor != old && self.edit_preview_at_caret(PreviewEditTrigger::Caret, cx)
     }
 
-    fn media_target_at(&self, position: Point<Pixels>) -> Option<(&PaintedRow, PreviewControls)> {
+    fn media_target_at(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(&PaintedRow, Option<PreviewButton>)> {
         self.painted.iter().find_map(|row| {
+            // Linked images still accept selection and double-click editing
+            // across the full image, including the former toolbar area.
+            if row
+                .image
+                .as_ref()
+                .and_then(|image| image.link_at(position))
+                .is_some()
+            {
+                return Some((row, None));
+            }
             let (controls, _) = row.preview_controls()?;
             controls
                 .bounds
                 .contains(&position)
-                .then_some((row, controls))
+                .then(|| (row, controls.button_at(position)))
         })
     }
 
@@ -563,8 +587,8 @@ impl Editor {
         &self,
         position: Point<Pixels>,
     ) -> Option<(&PaintedRow, PreviewButton)> {
-        let (row, controls) = self.media_target_at(position)?;
-        Some((row, controls.button_at(position)?))
+        let (row, button) = self.media_target_at(position)?;
+        Some((row, button?))
     }
 
     pub(super) fn media_source(&self, row: &PaintedRow) -> Option<(PreviewBlock, usize)> {
@@ -584,10 +608,22 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((row, controls)) = self.media_target_at(event.position) else {
+        let Some((row, button)) = self.media_target_at(event.position) else {
             return false;
         };
-        let button = controls.button_at(event.position);
+        if button.is_none()
+            && !event.modifiers.shift
+            && (event.modifiers.control || event.modifiers.platform)
+            && event.click_count == 1
+            && row
+                .image
+                .as_ref()
+                .and_then(|image| image.link_at(event.position))
+                .is_some()
+        {
+            // Let the normal Markdown link handler validate and open the target.
+            return false;
+        }
         if button == Some(PreviewButton::Open) {
             if let Some(target) = row.preview_open_target() {
                 target.open(self, window, cx);

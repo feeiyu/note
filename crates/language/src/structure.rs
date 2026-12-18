@@ -340,7 +340,24 @@ impl BlockIndex {
                 && matches!(parent_kind, Some("document" | "block_quote"))
             {
                 let lines = block_lines(source, node, depth);
-                if kind == "paragraph" {
+                if depth == 0 && kind == "html_block" {
+                    // CommonMark groups adjacent <img> tags and following
+                    // Markdown until a blank line. Only split a leading run of
+                    // complete image lines, never descend into raw containers.
+                    let mut start = lines.start;
+                    let first = image_rows.partition_point(|&row| row < start);
+                    for &row in &image_rows[first..] {
+                        if row != start || row >= lines.end {
+                            break;
+                        }
+                        index.flow.rows_mut(0).push(row..row + 1, BlockKind::Image);
+                        start += 1;
+                    }
+                    index
+                        .flow
+                        .rows_mut(0)
+                        .push(start..lines.end, BlockKind::Text);
+                } else if kind == "paragraph" {
                     if depth == 0 {
                         index.index_paragraph(source, lines, scope, math_rows, image_rows);
                     } else {

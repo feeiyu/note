@@ -3,7 +3,7 @@ use super::*;
 use crate::drawing::DrawingEmbed;
 use crate::layout::TextLayout;
 use ::media::{LoadedImage, PreviewControls, PreviewOpen};
-use language::{Alignment, ImageEmbed, RichLine};
+use language::{Alignment, ImageEmbed, ImageSyntax, RichLine};
 
 enum ImageContent {
     Raster(LoadedImage),
@@ -23,6 +23,7 @@ pub(crate) struct ImagePaint {
     pub bounds: Bounds<Pixels>,
     content_bounds: Bounds<Pixels>,
     image: Option<ImageContent>,
+    syntax: ImageSyntax,
     drawing_path: Option<PathBuf>,
     message: Option<TextLayout>,
     failed: bool,
@@ -31,6 +32,24 @@ pub(crate) struct ImagePaint {
 }
 
 impl ImagePaint {
+    pub(super) fn title(&self) -> Option<&str> {
+        match &self.syntax {
+            ImageSyntax::Html { title, .. } if !title.is_empty() => Some(title),
+            _ => None,
+        }
+    }
+
+    pub(super) fn link_at(&self, pointer: Point<Pixels>) -> Option<&str> {
+        let ImageSyntax::Linked { target } = &self.syntax else {
+            return None;
+        };
+        self.content_bounds.contains(&pointer).then_some(target)
+    }
+
+    pub(super) fn hover_controls(&self) -> Option<PreviewControls> {
+        (!matches!(self.syntax, ImageSyntax::Linked { .. })).then(|| self.controls())
+    }
+
     pub(super) fn open_target(&self) -> Option<media::PreviewOpenTarget> {
         if let Some(path) = &self.drawing_path {
             Some(media::PreviewOpenTarget::Drawing(path.clone()))
@@ -102,12 +121,13 @@ impl ImagePaint {
                     .border_color(rgb(theme.accent)),
             );
         }
-        let controls = self.controls();
-        controls.paint(
-            controls.bounds.contains(&window.mouse_position()),
-            window,
-            cx,
-        );
+        if let Some(controls) = self.hover_controls() {
+            controls.paint(
+                controls.bounds.contains(&window.mouse_position()),
+                window,
+                cx,
+            );
+        }
     }
 }
 
@@ -126,41 +146,60 @@ impl Editor {
         theme: &theme::Theme,
         cx: &App,
     ) -> ImagePaint {
-        let (result, drawing_path) =
-            match DrawingEmbed::resolve(&embed.destination, self.path.as_deref()) {
-                Some(_) if self.embedded.is_some() => {
-                    (Err(i18n::Message::new("drawing.markdown_nested")), None)
+        let (result, drawing_path) = match DrawingEmbed::for_image(embed, self.path.as_deref()) {
+            Some(_) if self.embedded.is_some() => {
+                (Err(i18n::Message::new("drawing.markdown_nested")), None)
+            }
+            Some(Ok(drawing)) => {
+                let path = drawing.path.clone();
+                let preview = self
+                    .drawing_preview(drawing, cx)
+                    .map(|preview| preview.map(ImageContent::Drawing));
+                // The drawing can be opened even when its frame preview is unavailable.
+                (preview, Some(path))
+            }
+            Some(Err(error)) => (Err(error), None),
+            None => (
+                self.images
+                    .request(
+                        &embed.destination,
+                        self.path.as_deref(),
+                        &mut self.retired_images,
+                    )
+                    .map(|image| image.map(ImageContent::Raster)),
+                None,
+            ),
+        };
+        let html = matches!(embed.syntax, ImageSyntax::Html { .. });
+        let available = if html {
+            width
+        } else {
+            (width - px(24.)).max(px(1.))
+        };
+        let left = |w: Pixels| {
+            if matches!(
+                embed.syntax,
+                ImageSyntax::Html {
+                    centered: false,
+                    ..
                 }
-                Some(Ok(drawing)) => {
-                    let path = drawing.path.clone();
-                    let preview = self
-                        .drawing_preview(drawing, cx)
-                        .map(|preview| preview.map(ImageContent::Drawing));
-                    // The drawing can be opened even when its frame preview is unavailable.
-                    (preview, Some(path))
-                }
-                Some(Err(error)) => (Err(error), None),
-                None => (
-                    self.images
-                        .request(
-                            &embed.destination,
-                            self.path.as_deref(),
-                            &mut self.retired_images,
-                        )
-                        .map(|image| image.map(ImageContent::Raster)),
-                    None,
-                ),
-            };
+            ) {
+                px(0.)
+            } else {
+                (width - w) / 2.
+            }
+        };
         match result {
             Ok(Some(image)) => {
-                let (w, h) = embed.display_size(image.natural(), f32::from(width - px(24.)));
+                let (w, h) = embed.display_size(image.natural(), f32::from(available));
                 ImagePaint {
                     ui_scale: f32::from(window.rem_size()) / 16.,
                     bounds: Bounds::new(origin, size(width, px(h + 24.))),
                     content_bounds: Bounds::new(
-                        origin + point((width - px(w)) / 2., px(12.)),
+                        origin + point(left(px(w)), px(12.)),
                         size(px(w), px(h)),
                     ),
+                    syntax: embed.syntax.clone(),
                     image: Some(image),
                     drawing_path,
                     message: None,
@@ -170,29 +209,43 @@ impl Editor {
             }
             result => {
                 let failed = result.is_err();
-                let message = match result {
-                    Err(error) => error,
-                    _ => i18n::t!("media.loading").into(),
+                let message = match (&embed.syntax, result) {
+                    (ImageSyntax::Html { alt, .. }, Err(_)) if !alt.is_empty() => alt.clone(),
+                    (_, Err(error)) => error.to_string(),
+                    _ => i18n::t!("media.loading").to_string(),
+                };
+                let (w, h) = match (html, embed.width, embed.height) {
+                    (true, Some(w), Some(h)) => {
+                        let (w, h) = embed.display_size((w, h), f32::from(available));
+                        (px(w), px(h))
+                    }
+                    _ => (available, px(0.)),
                 };
                 let message = TextLayout::new(
                     &RichLine {
-                        text: message.to_string(),
+                        text: message,
                         ..Default::default()
                     },
                     0,
                     false,
                     false,
-                    (width - px(24.)).max(px(1.)),
-                    Alignment::Left,
+                    w,
+                    if matches!(embed.syntax, ImageSyntax::Html { centered: true, .. }) {
+                        Alignment::Center
+                    } else {
+                        Alignment::Left
+                    },
                     window,
                     theme,
                 );
+                let h = h.max(message.height());
                 ImagePaint {
+                    syntax: embed.syntax.clone(),
                     ui_scale: f32::from(window.rem_size()) / 16.,
-                    bounds: Bounds::new(origin, size(width, message.height() + px(24.))),
+                    bounds: Bounds::new(origin, size(width, h + px(24.))),
                     content_bounds: Bounds::new(
-                        origin + point(px(12.), px(12.)),
-                        size((width - px(24.)).max(px(1.)), message.height()),
+                        origin + point(left(w), px(12.) + (h - message.height()) / 2.),
+                        size(w, message.height()),
                     ),
                     image: None,
                     drawing_path,
@@ -213,7 +266,7 @@ impl Editor {
             return None;
         }
         let source = language::line_window(&snapshot, row, 0);
-        if !source.trim_start().starts_with("![") {
+        if !source.trim_start().starts_with(['!', '[', '<']) {
             return None;
         }
         if self.input_formula_at(&snapshot, row).is_some() {
@@ -223,7 +276,7 @@ impl Editor {
         if context.unverified || context.in_fence {
             return None;
         }
-        ImageEmbed::with_definitions(&source, &context.definitions)
+        context.image_embed(&source)
     }
 
     pub(crate) fn in_image_preview(&self, position: usize) -> bool {

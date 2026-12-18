@@ -13,6 +13,7 @@
 | 引用式链接 | 文档级定义供正文和表格共用；未解析引用保留原文，定义保持可编辑 | language 文档上下文测试 |
 | 裸 URL | 正文和表格的 HTTP/HTTPS URL 可呈现为链接，代码不参与识别 | language 投影测试 |
 | HTML 行内子集 | 无属性的 `b/strong`、`i/em`、`u`、`s/del` 和 `br`；不执行 HTML，其他标签保留原文 | language 投影/安全边界测试 |
+| [独立图片](images.md#html-图片和-markdown-链接图片) | 指定尺寸的 HTML 图片、响应式 HTML 图片、Markdown 链接图片，见[示例](../tests/fixtures/html-images.md) | language 单行解析、editor 布局与链接点击测试 |
 | 脚注 | 编号引用及定义；Ctrl/Cmd+单击编号跳到定义或返回首次引用 | language 文档上下文测试、editor 真实布局命中测试 |
 | 缩进代码块 | 消耗四列语法缩进，保留代码本身的额外缩进；不改变围栏代码的空格 | language 投影/源码映射测试 |
 | 多层无序列表 | 前三层采用实心圆、空心圆、方块；三层以后沿用方块 | language 文档解析测试 |

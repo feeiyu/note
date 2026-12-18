@@ -39,6 +39,21 @@ HTTP 和 HTTPS 图片在滚动到可见区域时自动下载，不需要先保�
 按 `Esc` 或点击关闭按钮返回原文，展开期间不会误操作下方的编辑器或面板。
 在文末图片后没有输入行时，向下导航会添加一个可撤销的换行；已有后续行则不改文档。
 
+## HTML 图片和 Markdown 链接图片
+
+以下三种写法各占一行，可以连续使用。可在 Note 中打开[本地图片示例](../tests/fixtures/html-images.md)。
+
+```markdown
+<img src="./assets/photo.png" alt="照片" width="480" height="270" title="查看照片">
+<img src="./assets/photo.png" alt="响应式图片" style="max-width: 100%; height: auto; display: block; margin: 0 auto;">
+[![链接图片](./assets/photo.png)](https://example.com)
+```
+
+- 指定尺寸时同时填写正整数 `width` 和 `height`。响应式图片使用示例中的四项样式，按原比例适应正文宽度并居中。两种图片均遵循 480px 预览高度上限，悬停可查看 `title`，加载失败时优先显示 `alt`。
+- 单击链接图片可选中它，按住 Ctrl（macOS 也可用 Cmd）单击可打开外层链接。双击或选中后按 Enter 可编辑整行源码。
+
+其他 HTML 图片布局保留源码。PDF 导出和图床批量操作不处理 HTML 标签。
+
 ## 拖入和粘贴图片
 
 在已保存的 Markdown 文档中，从系统文件管理器或 Note 文件树将图片拖到正文中的插入位置。
@@ -116,5 +131,5 @@ PicGo 日志（默认 `~/.picgo/picgo.log`）中对应时间的记录。
 栅格最长边 1600px；放大超过栅格分辨率时会变模糊。SVG 文件上限 2 MiB，
 不执行脚本、不加载引用的外部或 `data:` 图片。加载和失败均有占位提示。
 
-不支持 `data:` URL、HTML 图片和普通段落内的图文混排。
+不支持 `data:` URL 和普通 Markdown 段落内的图文混排。
 外部替换图片后需要重新打开 Markdown 才能刷新内嵌预览。共享查看器和缓存契约见 [media crate](../crates/media/README.md)。

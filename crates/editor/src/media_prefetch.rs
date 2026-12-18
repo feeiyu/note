@@ -118,10 +118,9 @@ impl Editor {
                 continue;
             }
             let embed = (rich.block.table.is_none()
-                && line.chars().find(|c| !c.is_whitespace()) == Some('!'))
-            .then(|| {
-                language::ImageEmbed::with_definitions(&line.to_string(), &rich.block.definitions)
-            })
+                && (rich.block.flow.image
+                    || line.chars().find(|c| !c.is_whitespace()) == Some('!')))
+            .then(|| rich.block.image_embed(&line.to_string()))
             .flatten();
             if embed.is_none() && line.chunks().any(|s| s.contains('$')) {
                 if let Some(table) = &rich.block.table {
@@ -144,7 +143,7 @@ impl Editor {
             let Some(embed) = embed else {
                 continue;
             };
-            match DrawingEmbed::resolve(&embed.destination, self.path.as_deref()) {
+            match DrawingEmbed::for_image(&embed, self.path.as_deref()) {
                 Some(Ok(drawing)) if self.embedded.is_none() => {
                     let _ = self.drawings.request(drawing.path, cx);
                 }

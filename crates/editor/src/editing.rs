@@ -424,7 +424,7 @@ impl Editor {
             && !context.in_fence
             && column == 0
             && line.len_chars() <= language::ROW_CHARS
-            && language::ImageEmbed::with_definitions(&source, &context.definitions).is_some();
+            && context.image_embed(&source).is_some();
         let mut projection = if self.source_mode
             || (self.preview_edit_mode_at(row).is_some() && !context.in_fence)
         {

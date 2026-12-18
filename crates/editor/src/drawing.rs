@@ -10,6 +10,16 @@ pub(crate) struct DrawingEmbed {
 }
 
 impl DrawingEmbed {
+    pub(super) fn for_image(
+        embed: &language::ImageEmbed,
+        document: Option<&Path>,
+    ) -> Option<Result<Self, i18n::Message>> {
+        if embed.syntax != language::ImageSyntax::Plain {
+            return None;
+        }
+        Self::resolve(&embed.destination, document)
+    }
+
     /// Resolve the file separately from the frame so opening, watching and
     /// caching all use the same path for every reference to the drawing.
     pub fn resolve(

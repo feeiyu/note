@@ -96,6 +96,7 @@ tree-sitter-yaml = "0.7"
 # when Typst and the bundle also enable regex-fancy through feature unification.
 syntect = { version = "5.3", default-features = false, features = ["regex-onig", "yaml-load"] }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+html5ever = "0.40.1"
 # The CJK-friendly emphasis extension is upstream but not in the 0.13 releases.
 pulldown-cmark = { git = "https://github.com/pulldown-cmark/pulldown-cmark", rev = "a9dc6d93641238c5256e6e7a6a6ed072483c6e5e", default-features = false, features = ["std"] }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }

@@ -1,5 +1,7 @@
 //! Standalone image embeds. Keep resource loading out of the language layer.
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+mod html;
+
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
 /// The entire use, not the definition: a reference definition may also serve
@@ -115,6 +117,31 @@ pub struct ImageEmbed {
     pub destination: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub syntax: ImageSyntax,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageSyntax {
+    Plain,
+    Html {
+        alt: String,
+        title: String,
+        centered: bool,
+    },
+    Linked {
+        target: String,
+    },
+}
+
+impl crate::BlockContext {
+    pub fn image_embed(&self, line: &str) -> Option<ImageEmbed> {
+        // A line that looks like an image inside a div, table or other raw
+        // HTML container must not start an independent preview or fetch.
+        if !self.flow.image && !line.trim_start().starts_with("![") {
+            return None;
+        }
+        ImageEmbed::with_definitions(line, &self.definitions)
+    }
 }
 
 impl ImageEmbed {
@@ -144,6 +171,7 @@ impl ImageEmbed {
                 destination: destination.trim().into(),
                 width,
                 height,
+                syntax: ImageSyntax::Plain,
             });
         }
         None
@@ -158,29 +186,60 @@ impl ImageEmbed {
         if source.starts_with("![[") {
             return Self::obsidian(source);
         }
-        if !source.starts_with("![") || source.contains(['\n', '\r']) {
+        let linked = source.starts_with("[![");
+        let html = source
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("<img"));
+        if !(linked || html || source.starts_with("![")) || source.contains(['\n', '\r']) {
             return None;
         }
+        if html {
+            return html::parse(source);
+        }
         let resolve = |link: pulldown_cmark::BrokenLink<'_>| definitions.link(&link.reference);
-        Parser::new_with_broken_link_callback(
-            source,
-            pulldown_cmark::Options::empty(),
-            Some(resolve),
-        )
-        .into_offset_iter()
-        .find_map(|(event, range)| {
-            if let Event::Start(Tag::Image { dest_url, .. }) = event
-                && range == (0..source.len())
-                && !dest_url.is_empty()
-            {
-                Some(Self {
-                    destination: dest_url.into_string(),
-                    width: None,
-                    height: None,
-                })
-            } else {
-                None
+        let mut events =
+            Parser::new_with_broken_link_callback(source, Options::empty(), Some(resolve))
+                .into_offset_iter();
+        let (Event::Start(Tag::Paragraph), _) = events.next()? else {
+            return None;
+        };
+        let syntax = if linked {
+            let (
+                Event::Start(Tag::Link {
+                    link_type: LinkType::Inline,
+                    dest_url,
+                    ..
+                }),
+                span,
+            ) = events.next()?
+            else {
+                return None;
+            };
+            if span != (0..source.len()) || dest_url.is_empty() {
+                return None;
             }
+            ImageSyntax::Linked {
+                target: dest_url.into_string(),
+            }
+        } else {
+            ImageSyntax::Plain
+        };
+        let (Event::Start(Tag::Image { dest_url, .. }), span) = events.next()? else {
+            return None;
+        };
+        if linked {
+            // Only the image may appear inside the outer link label.
+            if span.start != 1 || !source[span.end..].starts_with("](") {
+                return None;
+            }
+        } else if span != (0..source.len()) {
+            return None;
+        }
+        (!dest_url.is_empty()).then(|| Self {
+            destination: dest_url.into_string(),
+            width: None,
+            height: None,
+            syntax,
         })
     }
 
@@ -221,6 +280,71 @@ mod tests {
         assert_eq!(refs[1].replacement("x.png", true), "![](x.png)");
         assert_eq!(&source[refs[2].bytes.clone()], "![猫][id]");
         assert_eq!(refs[2].replacement("x.png", true), "![猫](x.png \"cat\")");
+    }
+
+    #[test]
+    fn adjacent_html_and_linked_images_are_independent() {
+        let source = r#"<img src="https://via.placeholder.com/640x360.png" alt="指定尺寸 PNG 图片" width="480" height="270" title="HTML img 标签测试">
+<img src="https://via.placeholder.com/800x450.png" alt="响应式图片" style="max-width: 100%; height: auto; display: block; margin: 0 auto;">
+[![链接图片测试](https://via.placeholder.com/240x160.png?text=Clickable)](https://example.com)"#;
+        let snapshot = text::Buffer::new(text::Rope::from_str(source)).snapshot();
+        let rows = crate::local_block_contexts(&snapshot, 0..3, 16);
+        let images: Vec<_> = rows
+            .iter()
+            .zip(source.lines())
+            .map(|(context, line)| context.image_embed(line).unwrap())
+            .collect();
+        assert_eq!(images[0].display_size((640, 360), 800.), (480., 270.));
+        assert!(
+            matches!(&images[0].syntax,ImageSyntax::Html {alt,title, centered:false} if alt == "指定尺寸 PNG 图片" && title == "HTML img 标签测试")
+        );
+        assert!(matches!(
+            images[1].syntax,
+            ImageSyntax::Html { centered: true, .. }
+        ));
+        assert_eq!(images[1].display_size((800, 450), 400.), (400., 225.));
+        assert_eq!(
+            images[2].destination,
+            "https://via.placeholder.com/240x160.png?text=Clickable"
+        );
+        assert!(
+            matches!(&images[2].syntax,ImageSyntax::Linked {target} if target == "https://example.com")
+        );
+    }
+
+    #[test]
+    fn image_extensions_only_accept_standalone_forms() {
+        for line in [
+            "<img src=x>",
+            "<img src=x width=420>",
+            "<img src=x width=480 height=270 onerror='bad()'>",
+            "<img src=x style='float:left; margin-right:12px; border-radius:8px'>",
+            "<img src=x width=480 height=270> text",
+            "<div><img src=x width=480 height=270></div>",
+            "[![图](test.png) prose](https://example.com)",
+            "[![图](test.png)](https://example.com) prose",
+            "[![图](test.png)]()",
+        ] {
+            assert!(ImageEmbed::from_line(line).is_none(), "{line}");
+        }
+        for (start, end) in [
+            ("<div style='text-align:center'>", "</div>"),
+            ("<table><tr><td>", "</td></tr></table>"),
+            ("```html", "```"),
+        ] {
+            let source = format!(
+                "{start}\n<img src=x width=480 height=270>\n[![图](x)](https://example.com)\n{end}\n"
+            );
+            let snapshot = text::Buffer::new(text::Rope::from_str(&source)).snapshot();
+            let contexts = crate::local_block_contexts(&snapshot, 0..4, 16);
+            assert!(
+                contexts
+                    .iter()
+                    .zip(source.lines())
+                    .all(|(r, line)| r.image_embed(line).is_none()),
+                "{source}"
+            );
+        }
     }
 
     #[test]

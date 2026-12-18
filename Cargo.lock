@@ -3925,6 +3925,7 @@ dependencies = [
 name = "language"
 version = "0.0.1"
 dependencies = [
+ "html5ever",
  "pulldown-cmark 0.13.1",
  "regex",
  "serde",

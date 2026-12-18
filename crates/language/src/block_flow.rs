@@ -67,6 +67,7 @@ pub struct BlockFlow {
     /// Start of the innermost quote, also for unmarked continuation lines.
     pub quote_start: Option<usize>,
     pub paragraph: bool,
+    pub image: bool,
     /// The bottom margin of a closed fence is already owned by a boundary.
     pub fence_joined_after: bool,
 }
@@ -414,6 +415,7 @@ impl FlowRows {
             }
         }
         flow.paragraph = block.kind == BlockKind::Paragraph;
+        flow.image = block.kind == BlockKind::Image;
         if block.kind == BlockKind::List
             && let Some(prose) = self.list_prose_at(row)
         {
