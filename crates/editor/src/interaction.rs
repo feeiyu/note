@@ -234,7 +234,7 @@ enum Axis {
 }
 
 #[derive(Clone, PartialEq)]
-pub(crate) struct TableHover {
+struct TableHover {
     table: TableInfo,
     row: usize,
     column: usize,
@@ -242,6 +242,105 @@ pub(crate) struct TableHover {
     buttons: Bounds<Pixels>,
     grip: Bounds<Pixels>,
     revision: u64,
+}
+
+#[derive(Default)]
+pub(super) struct TableInteraction {
+    hover: Option<TableHover>,
+    toolbar_delay: Option<Task<()>>,
+    selection: Option<TableSelection>,
+}
+
+struct TableSelection {
+    target: TableHover,
+    // A click leaves the row/column selected after the drag ends.
+    drag: Option<TableDrag>,
+}
+
+struct TableDrag {
+    start: Point<Pixels>,
+    drop_target: Option<(TableAction, Bounds<Pixels>)>,
+}
+
+impl TableInteraction {
+    fn set_hover(&mut self, hover: Option<TableHover>, cx: &mut Context<Editor>) {
+        if self.hover == hover {
+            return;
+        }
+        self.clear_hover();
+        if let Some(target) = hover {
+            self.hover = Some(target.clone());
+            self.toolbar_delay = Some(cx.spawn(async move |editor, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                editor
+                    .update(cx, |editor, cx| {
+                        let state = &mut editor.table_interaction;
+                        if state.hover.as_ref() == Some(&target) && !state.is_dragging() {
+                            state.toolbar_delay = None;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            }));
+        }
+        cx.notify();
+    }
+
+    fn toolbar(&self) -> Option<&TableHover> {
+        self.hover
+            .as_ref()
+            .filter(|_| self.toolbar_delay.is_none() && !self.is_dragging())
+    }
+
+    pub(super) fn clear_hover(&mut self) -> bool {
+        // Dropping the task cancels the timer, including on same-target reentry.
+        self.toolbar_delay = None;
+        self.hover.take().is_some()
+    }
+
+    pub(super) fn cursor_style(&self) -> Option<CursorStyle> {
+        if self.is_dragging() {
+            Some(CursorStyle::ClosedHand)
+        } else {
+            self.hover.as_ref().map(|_| CursorStyle::OpenHand)
+        }
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    pub(super) fn clear_selection(&mut self) -> bool {
+        self.selection.take().is_some()
+    }
+
+    pub(super) fn is_dragging(&self) -> bool {
+        self.selection.as_ref().is_some_and(|s| s.drag.is_some())
+    }
+
+    pub(super) fn drop_target(&self) -> Option<(TableAction, Bounds<Pixels>)> {
+        self.selection.as_ref()?.drag.as_ref()?.drop_target
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        if let Some(selection) = &mut self.selection {
+            selection.drag = None;
+        }
+    }
+
+    /// Scroll and geometry changes invalidate pointer coordinates, not the selection.
+    pub(super) fn cancel_pointer(&mut self) {
+        self.clear_hover();
+        self.cancel_drag();
+    }
+
+    fn finish_drag(&mut self) -> Option<(TableHover, TableAction)> {
+        let (action, _) = self.selection.as_mut()?.drag.take()?.drop_target?;
+        self.clear_hover();
+        Some((self.selection.take()?.target, action))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -409,7 +508,7 @@ impl Editor {
             return;
         }
         self.context_menu = None;
-        self.table_hover = None;
+        self.table_interaction.clear_hover();
         if matches!(
             command,
             Command::Copy | Command::Cut | Command::Paste | Command::PastePlainText
@@ -504,8 +603,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        self.dragging = false;
-        self.table_hover = None;
+        self.selection_drag = None;
+        self.table_interaction.cancel_pointer();
         let image = self
             .image_action_at(position)
             .filter(|action| action.available(settings::get(cx)));
@@ -802,12 +901,14 @@ impl Editor {
 
     pub(crate) fn hover_table(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let p = |value| ui::scaled(value, cx);
-        if self.dragging || self.context_menu.is_some() {
+        if self.selection_drag.is_some() || self.context_menu.is_some() {
             return;
         }
-        if self.table_hover.as_ref().is_some_and(|h| {
-            self.table_toolbar_ready && h.buttons.dilate(p(4.)).contains(&position)
-        }) {
+        if self
+            .table_interaction
+            .toolbar()
+            .is_some_and(|h| h.buttons.dilate(p(4.)).contains(&position))
+        {
             return;
         }
         let on_canvas = self.embedded_canvas_bounds().is_some();
@@ -892,29 +993,7 @@ impl Editor {
                 })
             })
         });
-        if self.table_hover != hover {
-            self.table_hover = hover;
-            self.table_toolbar_ready = false;
-            self.table_hover_task = None;
-            if let Some(expected) = self.table_hover.clone() {
-                self.table_hover_task = Some(cx.spawn(async move |editor, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(400))
-                        .await;
-                    editor
-                        .update(cx, |editor, cx| {
-                            if editor.table_hover.as_ref() == Some(&expected)
-                                && editor.table_drag.is_none()
-                            {
-                                editor.table_toolbar_ready = true;
-                                cx.notify();
-                            }
-                        })
-                        .ok();
-                }));
-            }
-            cx.notify();
-        }
+        self.table_interaction.set_hover(hover, cx);
     }
 
     pub(crate) fn begin_table_drag(
@@ -922,62 +1001,51 @@ impl Editor {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.table_selection = None;
-        self.table_drag = None;
-        self.table_drop = None;
+        self.table_interaction.clear_selection();
         self.hover_table(position, cx);
-        let Some(hover) = self.table_hover.clone() else {
+        let Some(hover) = self.table_interaction.hover.clone() else {
             return false;
         };
-        if self.table_toolbar_ready && hover.buttons.contains(&position) {
+        if self.over_table_toolbar(position) {
             return false;
         }
         self.select_cell(&hover.table, hover.row, hover.column, false, cx);
-        self.table_selection = Some(hover);
-        self.table_drag = Some(position);
+        self.table_interaction.selection = Some(TableSelection {
+            target: hover,
+            drag: Some(TableDrag {
+                start: position,
+                drop_target: None,
+            }),
+        });
         cx.notify();
         true
     }
 
     pub(crate) fn finish_table_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.update_table_drag(position, cx);
-        let Some(start) = self.table_drag.take() else {
-            return;
-        };
-        cx.notify();
-        if (position.x - start.x).abs() + (position.y - start.y).abs() < ui::scaled(5., cx) {
-            return;
-        }
-        let Some(selected) = self.table_selection.clone() else {
-            return;
-        };
-        if selected.revision != self.buffer.snapshot().revision {
-            return;
-        }
-        let target = self.table_drop.take().map(|(action, _)| action);
-        if let Some(action) = target {
+        if let Some((selected, action)) = self.table_interaction.finish_drag() {
             self.select_cell(&selected.table, selected.row, selected.column, false, cx);
             self.table_action(action, cx);
-            self.table_selection = None;
-            self.table_hover = None;
         }
-        cx.notify();
     }
 
     pub(crate) fn update_table_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        self.table_drop = None;
         cx.notify();
-        let Some(start) = self.table_drag else { return };
-        if (position.x - start.x).abs() + (position.y - start.y).abs() < ui::scaled(5., cx) {
-            return;
-        }
-        let Some(selected) = &self.table_selection else {
+        let Some(TableSelection {
+            target: selected,
+            drag: Some(drag),
+        }) = &mut self.table_interaction.selection
+        else {
             return;
         };
-        if selected.revision != self.buffer.snapshot().revision {
+        drag.drop_target = None;
+        let start = drag.start;
+        if (position.x - start.x).abs() + (position.y - start.y).abs() < ui::scaled(5., cx)
+            || selected.revision != self.buffer.snapshot().revision
+        {
             return;
         }
-        self.table_drop = self.painted.iter().find_map(|item| {
+        drag.drop_target = self.painted.iter().find_map(|item| {
             let (table, column) = item.table.as_ref()?;
             if table != &selected.table {
                 return None;
@@ -1065,21 +1133,25 @@ impl Editor {
     }
 
     pub(crate) fn table_cell_selected(&self, table: &TableInfo, row: usize, column: usize) -> bool {
-        self.table_selection.as_ref().is_some_and(|selected| {
-            selected.revision == self.buffer.snapshot().revision
-                && &selected.table == table
-                && match selected.axis {
-                    Axis::Row => row == selected.row,
-                    Axis::Column => column == selected.column,
-                }
-        })
+        self.table_interaction
+            .selection
+            .as_ref()
+            .is_some_and(|selection| {
+                let selected = &selection.target;
+                selected.revision == self.buffer.snapshot().revision
+                    && &selected.table == table
+                    && match selected.axis {
+                        Axis::Row => row == selected.row,
+                        Axis::Column => column == selected.column,
+                    }
+            })
     }
 
     pub(crate) fn table_grip_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.table_drag.is_some() {
+        if self.table_interaction.is_dragging() {
             return None;
         }
-        let hover = self.table_hover.as_ref()?;
+        let hover = self.table_interaction.hover.as_ref()?;
         let pane = self.bounds?;
         let color = rgb(theme::theme(cx).text);
         Some(
@@ -1105,19 +1177,14 @@ impl Editor {
     }
 
     pub(crate) fn over_table_toolbar(&self, position: Point<Pixels>) -> bool {
-        self.table_toolbar_ready
-            && self
-                .table_hover
-                .as_ref()
-                .is_some_and(|hover| hover.buttons.contains(&position))
+        self.table_interaction
+            .toolbar()
+            .is_some_and(|hover| hover.buttons.contains(&position))
     }
 
     pub(crate) fn table_controls_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.table_drag.is_some() || !self.table_toolbar_ready {
-            return None;
-        }
+        let hover = self.table_interaction.toolbar()?;
         let theme = theme::theme(cx);
-        let hover = self.table_hover.as_ref()?;
         let pane = self.popup_bounds()?;
         use ui::Icon;
         let actions: Vec<_> = match hover.axis {
@@ -1248,7 +1315,7 @@ impl Editor {
                                         editor.select_cell(&table, row, column, false, cx);
                                         editor.table_action(action, cx);
                                     }
-                                    editor.table_hover = None;
+                                    editor.table_interaction.clear_hover();
                                     window.focus(&editor.focus, cx);
                                     cx.notify();
                                 }))
@@ -1473,11 +1540,14 @@ mod tests {
             visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
             editor.read_with(visual, |editor, _| {
                 assert_eq!(editor.surface_cursor(start), gpui::CursorStyle::ClosedHand);
-                assert!(editor.table_drop.is_none());
+                assert!(editor.table_interaction.drop_target().is_none());
             });
             visual.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Default::default());
             editor.read_with(visual, |editor, _| {
-                let (action, indicator) = editor.table_drop.expect("visible insertion target");
+                let (action, indicator) = editor
+                    .table_interaction
+                    .drop_target()
+                    .expect("visible insertion target");
                 assert_eq!(editor.surface_cursor(end), gpui::CursorStyle::ClosedHand);
                 if column {
                     assert!(matches!(action, language::TableAction::MoveColumn(1)));
@@ -1489,8 +1559,8 @@ mod tests {
             });
             visual.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
             editor.read_with(visual, |editor, _| {
-                assert!(editor.table_drop.is_none());
-                assert!(editor.table_drag.is_none());
+                assert!(editor.table_interaction.drop_target().is_none());
+                assert!(!editor.table_interaction.is_dragging());
                 assert_eq!(
                     editor.buffer.rope().to_string(),
                     if column {
@@ -1506,6 +1576,66 @@ mod tests {
             });
             visual.update(|window, _| window.remove_window());
         }
+    }
+
+    #[gpui::test]
+    fn dismissing_table_controls_cancels_delay_and_pending_drop(cx: &mut TestAppContext) {
+        use std::time::Duration;
+
+        cx.update(theme::init);
+        let source = "| H | V |\n| --- | --- |\n| a | b |\n| c | d |\n";
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |_| {});
+        visual.simulate_resize(size(px(1000.), px(700.)));
+        let (start, end) = editor.read_with(visual, |editor, _| {
+            let handle = |row| {
+                let bounds = editor
+                    .painted
+                    .iter()
+                    .find(|item| {
+                        item.row == row && item.table.as_ref().is_some_and(|(_, col)| *col == 0)
+                    })
+                    .unwrap()
+                    .bounds;
+                point(bounds.left() - px(8.), bounds.center().y)
+            };
+            (handle(2), handle(3))
+        });
+        visual.simulate_mouse_move(start, None, Default::default());
+        visual.executor().run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(300));
+        visual.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(editor.table_interaction.toolbar_delay.is_some());
+                editor.dismiss_popups(cx);
+                assert!(editor.table_interaction.toolbar_delay.is_none());
+                editor.hover_table(start, cx);
+            });
+        });
+        visual.executor().run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(100));
+        editor.read_with(visual, |editor, _| {
+            assert!(editor.table_interaction.hover.is_some());
+            assert!(editor.table_interaction.toolbar().is_none());
+        });
+        visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(end, gpui::MouseButton::Left, Default::default());
+        visual.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(editor.table_interaction.drop_target().is_some());
+                editor.dismiss_popups(cx);
+                assert!(editor.table_interaction.has_selection());
+                assert!(!editor.table_interaction.is_dragging());
+                assert!(editor.table_interaction.drop_target().is_none());
+            });
+        });
+        visual.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+        visual.simulate_keystrokes("escape");
+        visual.executor().advance_clock(Duration::from_millis(400));
+        editor.read_with(visual, |editor, _| {
+            assert!(!editor.table_interaction.has_selection());
+            assert!(editor.table_interaction.toolbar().is_none());
+            assert_eq!(editor.buffer.rope().to_string(), source);
+        });
     }
 
     #[gpui::test]
@@ -1538,9 +1668,8 @@ mod tests {
                 visual.simulate_mouse_move(target, None, Default::default());
                 assert!(visual.debug_bounds("table-drag-grip").is_some());
                 editor.read_with(visual, |editor, _| {
-                    assert!(editor.table_hover.is_some());
-                    assert!(!editor.table_toolbar_ready);
-                    let hover = editor.table_hover.as_ref().unwrap();
+                    assert!(editor.table_interaction.toolbar().is_none());
+                    let hover = editor.table_interaction.hover.as_ref().unwrap();
                     if column {
                         assert_eq!(hover.grip.size, size(px(12.), px(6.)));
                         assert_eq!(hover.buttons.bottom(), hover.grip.top() - px(4.));
@@ -1562,7 +1691,6 @@ mod tests {
                         }
                     }
                     if !column {
-                        let hover = editor.table_hover.as_ref().unwrap();
                         let first = editor
                             .painted
                             .iter()
@@ -1577,7 +1705,9 @@ mod tests {
                 visual
                     .executor()
                     .advance_clock(std::time::Duration::from_millis(399));
-                editor.read_with(visual, |editor, _| assert!(!editor.table_toolbar_ready));
+                editor.read_with(visual, |editor, _| {
+                    assert!(editor.table_interaction.toolbar().is_none())
+                });
                 visual
                     .executor()
                     .advance_clock(std::time::Duration::from_millis(1));

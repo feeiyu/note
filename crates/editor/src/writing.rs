@@ -99,7 +99,7 @@ impl Editor {
         background: u32,
         window: &mut Window,
     ) {
-        if !self.writing_enabled(WritingMode::Focus) || self.table_selection.is_some() {
+        if !self.writing_enabled(WritingMode::Focus) || self.table_interaction.has_selection() {
             return;
         }
         let tint = Hsla::from(rgb(background)).opacity(0.62);

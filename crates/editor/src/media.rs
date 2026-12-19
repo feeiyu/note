@@ -229,11 +229,8 @@ impl Editor {
                 CursorStyle::PointingHand
             };
         }
-        if self.table_drag.is_some() {
-            return CursorStyle::ClosedHand;
-        }
-        if self.table_hover.is_some() {
-            return CursorStyle::OpenHand;
+        if let Some(style) = self.table_interaction.cursor_style() {
+            return style;
         }
         if self.media_button_at(pointer).is_some()
             || self.code_copy_at(pointer).is_some()
@@ -259,7 +256,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        if self.context_menu.is_some() || self.mermaid_inspector.is_some() || self.dragging {
+        if self.context_menu.is_some()
+            || self.mermaid_inspector.is_some()
+            || self.selection_drag.is_some()
+        {
             return Vec::new();
         }
         let clip = surface.intersect(&window.content_mask().bounds);
@@ -681,10 +681,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.install_preview_edit(block, cx);
-        self.dragging = false;
         self.selection_drag = None;
         self.context_menu = None;
-        self.table_hover = None;
+        self.table_interaction.cancel_pointer();
         self.place_preview_caret(self.buffer.rope().byte_to_char(byte), true, cx);
     }
 

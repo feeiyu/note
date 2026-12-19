@@ -402,7 +402,7 @@ impl Editor {
                     self.edit_block_context(&snapshot, row)
                 })
             {
-                return CursorEdit::from_byte_edit(rope, rope.line_to_byte(row), edit);
+                return crate::editing::from_byte_edit(rope, rope.line_to_byte(row), edit);
             }
         }
         let line = line_bounds(rope, row);

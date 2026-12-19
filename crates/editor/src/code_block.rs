@@ -516,7 +516,7 @@ impl Editor {
         self.buffer.begin_group();
         self.reset_search_results();
         self.context_menu = None;
-        self.dragging = false;
+        self.selection_drag = None;
         self.painted.clear();
         self.reveal_cursor();
         cx.notify();

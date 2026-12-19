@@ -187,7 +187,7 @@ impl Editor {
     ) -> Option<crate::multi_cursor::CursorEdit> {
         let rope = &snapshot.rope;
         let edit = plan.structural_edit(parent, row, &std::borrow::Cow::from(rope.line(row)))?;
-        Some(crate::multi_cursor::CursorEdit::from_byte_edit(
+        Some(crate::editing::from_byte_edit(
             rope,
             rope.line_to_byte(row),
             edit,

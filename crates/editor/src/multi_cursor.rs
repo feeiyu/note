@@ -6,6 +6,8 @@ mod motion;
 use super::*;
 use crate::vim_edit::{BLOCK_REGISTER, CHAR_REGISTER, LINE_REGISTER, RegisterParts};
 use ::vim::{InsertPosition, Mode, Occurrences, Operator, normal_position};
+pub(super) use editor_core::{Cursor, CursorEdit, Endpoints, grapheme_start};
+use editor_core::{CursorIds, EditPlan, cursor_selection, overlaps, plan_edits, restore_selection};
 
 enum CursorSet {
     Explicit(Vec<Cursor>),
@@ -25,109 +27,18 @@ pub(super) struct MultiCursor {
     primary_goal: Option<usize>,
     // Screen x by cursor identity during consecutive vertical arrow movements.
     vertical_x: std::collections::HashMap<u64, Pixels>,
-    primary_id: u64,
-    next_id: u64,
+    ids: CursorIds,
     epoch: u64,
     marked: Vec<Range<usize>>,
     wordwise: bool,
     column: Option<usize>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Endpoints {
-    /// Stable across motion and edits. Zero requests a fresh identity.
-    pub id: u64,
-    pub anchor: usize,
-    pub head: usize,
-    pub goal: Option<usize>,
-}
-
-impl Endpoints {
-    pub fn caret(head: usize) -> Self {
-        Self {
-            id: 0,
-            anchor: head,
-            head,
-            goal: None,
-        }
-    }
-
-    pub fn collapse(self, head: usize) -> Self {
-        Self {
-            id: self.id,
-            ..Self::caret(head)
-        }
-    }
-
-    pub fn range(self, vim: &::vim::Vim, rope: &Rope) -> Range<usize> {
-        vim.selection(rope, self.anchor, self.head)
-            .unwrap_or_else(|| self.anchor.min(self.head)..self.anchor.max(self.head))
-    }
-
-    pub fn from_range(
-        rope: &Rope,
-        range: Range<usize>,
-        mode: Option<Mode>,
-        reversed: bool,
-    ) -> Self {
-        let end = if !range.is_empty() && mode.is_some_and(Mode::is_visual) {
-            text::grapheme_boundary(rope, range.end, false)
-        } else {
-            range.end
-        };
-        let (anchor, head) = if reversed {
-            (end, range.start)
-        } else {
-            (range.start, end)
-        };
-        Self {
-            id: 0,
-            anchor,
-            head,
-            goal: None,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct Cursor {
-    pub range: Range<usize>,
-    pub endpoints: Endpoints,
-}
-
-pub(super) struct CursorEdit {
-    pub range: Range<usize>,
-    pub text: String,
-    pub caret: usize,
-    /// Source-body proof for this snapshot, not a proof about replacement text.
-    pub plain_body: Option<super::editing::PlainEditBody>,
-    /// A selection or caret to track through the edit, in pre-edit coordinates.
-    pub selection_after: Option<Range<usize>>,
-}
-
-impl CursorEdit {
-    /// A language plan is in UTF-8 bytes relative to its input. Document
-    /// transactions and cursor tracking use absolute Rope character offsets.
-    pub(super) fn from_byte_edit(rope: &Rope, base: usize, edit: language::LineEdit) -> Self {
-        let range =
-            rope.byte_to_char(base + edit.range.start)..rope.byte_to_char(base + edit.range.end);
-        let caret = edit.text[..edit.caret].chars().count();
-        Self::with_caret(range, edit.text, caret)
-    }
-
-    pub fn replace(range: Range<usize>, text: String) -> Self {
-        let caret = text.chars().count();
-        Self::with_caret(range, text, caret)
-    }
-
-    pub fn with_caret(range: Range<usize>, text: String, caret: usize) -> Self {
-        Self {
-            range,
-            text,
-            caret,
-            plain_body: None,
-            selection_after: None,
-        }
+impl MultiCursor {
+    fn reset_input(&mut self) {
+        self.wordwise = false;
+        self.column = None;
+        self.marked.clear();
     }
 }
 
@@ -151,19 +62,6 @@ fn surrounding_word(rope: &Rope, mut position: usize) -> Option<Range<usize>> {
         position
     };
     Some(start..text::word_boundary(rope, position, true))
-}
-
-fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
-    a.start < b.end && b.start < a.end || a.start == b.start
-}
-
-pub(super) fn grapheme_start(rope: &Rope, position: usize) -> usize {
-    let previous = text::grapheme_boundary(rope, position, false);
-    if text::grapheme_boundary(rope, previous, true) == position {
-        position
-    } else {
-        previous
-    }
 }
 
 /// Stream a literal query across rope chunks. A prefix table avoids rescanning
@@ -251,18 +149,6 @@ impl RegisterText {
     }
 }
 
-fn cursor_selection(
-    primary: (usize, usize),
-    others: impl Iterator<Item = Cursor>,
-) -> text::SelectionState {
-    text::SelectionState::Multiple {
-        primary,
-        additional: others
-            .map(|cursor| (cursor.endpoints.head, cursor.endpoints.anchor))
-            .collect(),
-    }
-}
-
 impl Editor {
     pub(super) fn has_multi_cursor(&self) -> bool {
         self.compact_lines().is_some() || !self.explicit_cursors().is_empty()
@@ -282,8 +168,7 @@ impl Editor {
         }
         self.multi_cursor = MultiCursor {
             epoch,
-            primary_id: self.primary_cursor_id(),
-            next_id: self.multi_cursor.next_id,
+            ids: self.multi_cursor.ids,
             ..MultiCursor::default()
         };
     }
@@ -293,7 +178,7 @@ impl Editor {
     }
 
     pub(super) fn primary_cursor_id(&self) -> u64 {
-        self.multi_cursor.primary_id.max(1)
+        self.multi_cursor.ids.primary()
     }
 
     pub(super) fn reset_cursor_goal(&mut self) {
@@ -331,14 +216,18 @@ impl Editor {
             .chain(self.additional_cursors().map(|cursor| cursor.range))
     }
 
-    pub(super) fn cursor_endpoints(&self) -> impl Iterator<Item = Endpoints> + '_ {
-        std::iter::once(Endpoints {
+    pub(super) fn primary_endpoints(&self) -> Endpoints {
+        Endpoints {
             id: self.primary_cursor_id(),
             anchor: self.anchor,
             head: self.cursor,
             goal: self.multi_cursor.primary_goal,
-        })
-        .chain(self.additional_cursors().map(|cursor| cursor.endpoints))
+        }
+    }
+
+    pub(super) fn cursor_endpoints(&self) -> impl Iterator<Item = Endpoints> + '_ {
+        std::iter::once(self.primary_endpoints())
+            .chain(self.additional_cursors().map(|cursor| cursor.endpoints))
     }
 
     pub(super) fn visual_block(&self) -> Option<&crate::vim_block::BlockSelection> {
@@ -390,64 +279,27 @@ impl Editor {
         self.install_cursors(cursors);
     }
 
-    fn install_cursors(&mut self, mut cursors: Vec<Cursor>) {
+    fn install_cursors(&mut self, cursors: Vec<Cursor>) {
         self.multi_cursor.block = None;
         self.multi_cursor.vertical_x.clear();
         self.multi_cursor.epoch = self.multi_cursor.epoch.wrapping_add(1);
-        for cursor in &mut cursors {
-            if cursor.endpoints.id == 0 {
-                self.multi_cursor.next_id = self.multi_cursor.next_id.max(1) + 1;
-                cursor.endpoints.id = self.multi_cursor.next_id;
-            }
-        }
-        let Some(first) = cursors.first() else {
+        let Some((head, additional)) =
+            self.multi_cursor
+                .ids
+                .normalize(self.buffer.rope(), self.vim.mode(), cursors)
+        else {
             self.multi_cursor.cursors = CursorSet::default();
             return;
         };
-        let primary = first.endpoints.id;
-        // For coincident secondaries keep the older ID, matching boundary
-        // merges in the compact set. Merge in place without two scratch vectors.
-        cursors.sort_unstable_by_key(|c| (c.range.start, c.range.end, c.endpoints.id));
-        cursors.dedup_by(|next, prev| {
-            if !overlaps(&prev.range, &next.range) {
-                return false;
-            }
-            let range = prev.range.start..prev.range.end.max(next.range.end);
-            if next.endpoints.id == primary {
-                std::mem::swap(next, prev);
-            }
-            if prev.range != range {
-                let reversed = prev.endpoints.head < prev.endpoints.anchor;
-                prev.endpoints = Endpoints {
-                    id: prev.endpoints.id,
-                    ..Endpoints::from_range(
-                        self.buffer.rope(),
-                        range.clone(),
-                        self.vim.mode(),
-                        reversed,
-                    )
-                };
-                prev.range = range;
-            }
-            true
-        });
-        let rank = cursors
-            .iter()
-            .position(|c| c.endpoints.id == primary)
-            .unwrap();
-        let head = cursors.remove(rank).endpoints;
-        self.multi_cursor.primary_id = primary;
         self.anchor = head.anchor;
         self.cursor = head.head;
         self.multi_cursor.primary_goal = head.goal;
-        self.multi_cursor.cursors = CursorSet::Explicit(cursors);
+        self.multi_cursor.cursors = CursorSet::Explicit(additional);
     }
 
     pub(super) fn cursor_set_changed(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        self.multi_cursor.wordwise = false;
-        self.multi_cursor.column = None;
+        self.multi_cursor.reset_input();
         self.vim_session.replace_steps.clear();
-        self.multi_cursor.marked.clear();
         self.marked = None;
         self.pending_select_all = None;
         self.reconcile_preview_edit();
@@ -473,28 +325,8 @@ impl Editor {
         selection: text::SelectionState,
         collapse: bool,
     ) {
-        let (primary, additional) = match selection {
-            text::SelectionState::Single(head, anchor) => ((head, anchor), Vec::new()),
-            text::SelectionState::Multiple {
-                primary,
-                additional,
-            } => (primary, additional),
-        };
         let len = self.buffer.rope().len_chars();
-        self.install_edited_cursor_endpoints(
-            std::iter::once(primary)
-                .chain(additional)
-                .map(|(head, anchor)| {
-                    let head = head.min(len);
-                    Endpoints {
-                        id: 0,
-                        head,
-                        anchor: if collapse { head } else { anchor.min(len) },
-                        goal: None,
-                    }
-                })
-                .collect(),
-        );
+        self.install_edited_cursor_endpoints(restore_selection(selection, len, collapse));
     }
 
     fn install_edited_cursor_endpoints(&mut self, mut endpoints: Vec<Endpoints>) {
@@ -710,7 +542,6 @@ impl Editor {
     ) {
         self.finish_vim_change();
         self.selection_drag = None;
-        self.dragging = false;
         let mut identities: std::collections::HashMap<_, _> = self
             .cursor_ranges()
             .zip(self.cursor_endpoints().map(|e| e.id))
@@ -1167,119 +998,26 @@ impl Editor {
         if !self.can_edit_document() {
             return None;
         }
-        let mut history_selection = self
-            .buffer
-            .needs_history_selection()
-            .then(|| self.cursor_history());
-        let mut ordered: Vec<_> = ordered
-            .into_iter()
-            .zip(
-                self.cursor_endpoints()
-                    .map(|e| e.id)
-                    .chain(std::iter::repeat(0)),
-            )
-            .enumerate()
-            .map(|(i, (edit, id))| (edit, id, i == 0))
-            .collect();
-        ordered.sort_by_key(|(edit, _, _)| (edit.range.start, edit.range.end));
-        let mut changes: Vec<(CursorEdit, u64, bool)> = Vec::with_capacity(ordered.len());
-        for (edit, id, primary) in ordered {
-            if let Some((last, last_id, last_primary)) = changes.last_mut()
-                && overlaps(&last.range, &edit.range)
-            {
-                if last.range.is_empty() && last.text.is_empty() {
-                    *last = edit;
-                } else if last.text.is_empty() && edit.text.is_empty() && !edit.range.is_empty() {
-                    last.range.end = last.range.end.max(edit.range.end);
-                }
-                // Non-identical overlapping replacements cannot be composed
-                // against the same source. Keep the first edit, not a union
-                // that would also delete text it never intended to replace.
-                if primary {
-                    *last_id = id;
-                }
-                *last_primary |= primary;
-            } else {
-                changes.push((edit, id, primary));
-            }
-        }
-        let has_text_edits = changes
-            .iter()
-            .any(|(edit, _, _)| !edit.range.is_empty() || !edit.text.is_empty());
-        if !has_text_edits
-            && changes
-                .iter()
-                .all(|(edit, _, _)| edit.selection_after.is_none())
-        {
-            return None;
-        }
-        let map_position = |position: usize| {
-            let mut delta = 0isize;
-            for (edit, _, _) in &changes {
-                if position < edit.range.start {
-                    break;
-                }
-                let inserted = edit.text.chars().count();
-                if position < edit.range.end {
-                    return edit.range.start.saturating_add_signed(delta) + inserted;
-                }
-                delta += inserted as isize - edit.range.len() as isize;
-            }
-            position.saturating_add_signed(delta)
-        };
-        let mut primary = 0..0;
-        let mut additional = Vec::new();
-        let mut heads = vec![Endpoints::caret(0)];
-        let mut delta = 0;
-        for (edit, id, is_primary) in &changes {
-            let start = edit.range.start.saturating_add_signed(delta);
-            let inserted = edit.text.chars().count();
-            let result = start..start + inserted;
-            let head = if let Some(range) = &edit.selection_after {
-                Endpoints {
-                    id: *id,
-                    anchor: map_position(range.start),
-                    head: map_position(range.end),
-                    goal: None,
-                }
-            } else {
-                Endpoints {
-                    id: *id,
-                    ..Endpoints::caret(start + edit.caret.min(inserted))
-                }
-            };
-            if *is_primary {
-                primary = result;
-                heads[0] = head;
-            } else {
-                additional.push(result);
-                heads.push(head);
-            }
-            delta += inserted as isize - edit.range.len() as isize;
-        }
-        if let Some(endpoints) = endpoints {
-            heads = endpoints
-                .into_iter()
-                .map(|endpoint| Endpoints {
-                    anchor: map_position(endpoint.anchor),
-                    head: map_position(endpoint.head),
-                    goal: None,
-                    ..endpoint
-                })
-                .collect();
-        }
-        if !has_text_edits {
+        let EditPlan {
+            edits: changes,
+            endpoints: heads,
+            primary,
+            additional,
+        } = plan_edits(ordered, self.cursor_endpoints().map(|e| e.id), endpoints)?;
+        if changes.is_empty() {
             self.install_cursor_endpoints(heads);
             self.cursor_set_changed(false, cx);
             return None;
         }
 
+        let mut history_selection = self
+            .buffer
+            .needs_history_selection()
+            .then(|| self.cursor_history());
         self.buffer.begin_group();
         let initial = self.buffer.snapshot();
-        let stable = self.stable_text_batch(changes.iter().map(|(edit, _, _)| edit));
-        let changes = changes.iter().rev().filter_map(|(edit, _, _)| {
-            (!edit.range.is_empty() || !edit.text.is_empty()).then_some(edit)
-        });
+        let stable = self.stable_text_batch(changes.iter().rev());
+        let changes = changes.iter();
         if self.autoclose.0 == initial.revision && !self.autoclose.1.is_empty() {
             for edit in changes.clone() {
                 self.rebase_autoclose(&edit.range, edit.text.chars().count());
@@ -1340,12 +1078,10 @@ impl Editor {
             self.rebase_stable_text_batch(before, edits);
         }
         install(self);
-        self.multi_cursor.wordwise = false;
-        self.multi_cursor.column = None;
-        self.multi_cursor.marked.clear();
+        self.multi_cursor.reset_input();
         self.marked = None;
         self.context_menu = None;
-        self.table_hover = None;
+        self.table_interaction.clear_hover();
         self.update_pending_fence(before, if stable { &[] } else { edits });
         self.autoclose.0 = self.buffer.snapshot().revision;
         self.rebase_navigation(edits.iter().map(text::EditSpan::from));
@@ -1722,6 +1458,47 @@ mod tests {
         visual.simulate_keystrokes("ctrl-z");
         editor.read_with(visual, |editor, _| {
             assert_eq!(editor.buffer.rope().to_string(), source)
+        });
+    }
+
+    #[gpui::test]
+    fn ime_partial_commit_maps_utf16_to_each_cursor_and_undo_group(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "🙂甲\n🙂乙";
+        let (editor, visual) = focused_editor(cx, source, |editor| {
+            editor.install_cursor_endpoints(vec![
+                super::Endpoints::caret(4),
+                super::Endpoints::caret(1),
+            ]);
+        });
+        draw(&editor, visual);
+        let committed = "🙂👩‍💻中甲\n🙂👩‍💻中乙";
+        visual.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let ids = editor.cursor_endpoints().map(|e| e.id).collect::<Vec<_>>();
+                editor.replace_and_mark_text_in_range(None, "👩‍💻好", Some(5..6), window, cx);
+                assert_eq!(editor.marked_text_range(window, cx), Some(12..18));
+                assert_eq!(editor.selection(), 11..12);
+                assert_eq!(editor.additional_marks(), std::slice::from_ref(&(1..5)));
+                editor.replace_text_in_range(Some(17..18), "中", window, cx);
+                assert_eq!(editor.buffer.rope().to_string(), committed);
+                assert_eq!(editor.cursor_ranges().collect::<Vec<_>>(), [12..12, 5..5]);
+                assert_eq!(
+                    editor.cursor_endpoints().map(|e| e.id).collect::<Vec<_>>(),
+                    ids
+                );
+                assert!(editor.marked.is_none() && editor.additional_marks().is_empty());
+            });
+        });
+        visual.simulate_keystrokes("ctrl-z");
+        editor.read_with(visual, |editor, _| {
+            assert_eq!(editor.buffer.rope().to_string(), source);
+            assert_eq!(editor.cursor_ranges().collect::<Vec<_>>(), [4..4, 1..1]);
+        });
+        visual.simulate_keystrokes("ctrl-shift-z");
+        editor.read_with(visual, |editor, _| {
+            assert_eq!(editor.buffer.rope().to_string(), committed);
+            assert_eq!(editor.cursor_ranges().collect::<Vec<_>>(), [12..12, 5..5]);
         });
     }
 

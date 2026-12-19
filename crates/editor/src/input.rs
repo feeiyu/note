@@ -10,7 +10,6 @@ impl Editor {
         }
         self.pending_select_all = None;
         self.selection_drag = None;
-        self.dragging = false;
     }
 
     pub(super) fn input_text<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
@@ -137,11 +136,10 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
-        if self.table_selection.take().is_some() {
-            self.table_drag = None;
+        if self.table_interaction.clear_selection() {
             cx.notify();
             if key.key == "escape" {
-                self.table_hover = None;
+                self.table_interaction.clear_hover();
                 cx.stop_propagation();
                 return;
             }
@@ -371,7 +369,8 @@ impl Editor {
 
     pub(crate) fn hit_row(&self, position: Point<Pixels>) -> Option<&surface::PaintedRow> {
         if let Some(row) = self.painted.iter().find(|row| {
-            row.language == Some(true) && (self.dragging || row.bounds.contains(&position))
+            row.language == Some(true)
+                && (self.selection_drag.is_some() || row.bounds.contains(&position))
         }) {
             return Some(row);
         }

@@ -192,7 +192,6 @@ impl Editor {
             wrap_end: hit.wrap_end,
         };
         self.place_mouse_selection(hit, anchor, Some(reveal), cx);
-        self.dragging = true;
         self.selection_drag = Some(SelectionDrag::Text {
             clicks: 1,
             seed: anchor..anchor,
@@ -232,7 +231,6 @@ impl Editor {
         self.adopt_host_selection();
         self.marked = None;
         self.selection_drag = None;
-        self.dragging = false;
         // Selecting is not navigation: keep the reading position even when
         // the selected block or document extends far beyond the viewport.
         self.caret_reveal = None;
@@ -332,12 +330,32 @@ impl Editor {
         self.cursor = seed.end;
         self.adopt_host_selection();
         self.marked = None;
-        self.dragging = true;
         self.selection_drag = Some(SelectionDrag::Text { clicks, seed });
         self.caret_reveal = None;
         self.request_analysis(false);
         cx.notify();
         true
+    }
+
+    pub(super) fn finish_mouse_selection(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = &self.selection_drag else {
+            return;
+        };
+        if matches!(drag, SelectionDrag::Column(_)) {
+            self.update_column_selection(position, true, cx);
+            cx.notify();
+        }
+        self.selection_drag = None;
+        if self.writing_enabled(WritingMode::Typewriter) {
+            // Defer centering until the pointer stops anchoring a selection.
+            self.caret_reveal
+                .get_or_insert(CaretReveal::KeepVisible { wrap_end: false });
+            cx.notify();
+        }
     }
 
     pub(super) fn drag_mouse_selection(

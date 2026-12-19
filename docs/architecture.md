@@ -7,7 +7,8 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 | --- | --- |
 | [`note`](../crates/note/src/main.rs) | 应用启动、安装资源、初始化图形平台 |
 | [`workspace`](../crates/workspace/src/workspace.rs) · [`onboarding`](../crates/onboarding) | 窗口、标签、目录、会话；启动引导和欢迎页视图 |
-| [`editor`](../crates/editor/src/lib.rs) | 输入意图、编辑事务与撤销、选区、输入法、视口、评论交互和 GPUI 任务执行 |
+| [`editor`](../crates/editor/src/lib.rs) | 输入意图、选区投影、编辑提交与撤销分组、输入法、视口、评论交互和 GPUI 任务执行 |
+| [`editor_core`](../crates/editor_core/src/lib.rs) | 有向选区、光标身份与归并、多光标编辑计划和端点映射；仅依赖 `text` 和 `vim` |
 | [`editor_layout`](../crates/editor_layout/src/lib.rs) | 文本排版、软换行、行内媒体、光标与选区几何、命中测试和滚动高度索引 |
 | [`text_input`](../crates/text_input/src/lib.rs) | 通用单行和多行输入框，管理各自的选区、输入法组合和撤销历史；与正文共享按词移动的修饰键规则 |
 | [`language`](../crates/language) | Markdown 语法、源码映射、编辑规则与标题锚点；不依赖 GPUI、编辑器、Vim 或设置 |
@@ -31,7 +32,17 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 缺失时共用有界解析窗口。[Markdown 编辑规则](../crates/language/src/markdown_edit.rs)基于同一份快照和
 按需查询的相邻块规划换行、续行与合并；[列表缩进](../crates/language/src/list_edit.rs)也先验证项目范围。
 `LineEdit` 的范围相对输入源码、光标相对替换文本，两者都以 UTF-8 字节计。
-`editor` 将计划转换为缓冲区字符位置，负责多光标合并和撤销分组；平台输入法接口另用 UTF-16。
+`editor` 将计划换算为缓冲区的 Unicode 标量索引；平台输入法接口的 UTF-16 范围也在这里换算。
+
+`editor_core` 复用 `vim` 的可视选区规则，保留锚点与活动端的方向，按半开区间合并显式光标。
+首个光标是主光标，其余按文档顺序排列。[事务计划](../crates/editor_core/src/transaction.rs)
+在修改前的坐标上合并重叠删除、裁决冲突替换，算出修改后的插入范围和选区，输出降序编辑批次。
+仅改变选区时不写正文。`editor` 负责投影矩形选区和行内语法、校验批量编辑条件、提交到 `text::Buffer`，
+并同步撤销、导航、评论、折叠与分析。稠密行光标只预留连续 ID，仍按可见行查询并由宿主调度后台编辑，
+详见[多光标性能与边界](vim-multicursor-performance.md#改动及边界)。
+
+正文与矩形拖选共用 `SelectionDrag`。表格边缘的悬停、延迟工具栏、行列选择和拖放由
+[`TableInteraction`](../crates/editor/src/interaction.rs) 管理；几何和 GPUI 任务只存在于宿主。
 
 每个标签的 [`note_comments::Session`](../crates/note_comments/src/session.rs) 按编辑事务的字节范围更新锚点。
 撤销和重做只恢复位置，保留后来发表的回复和解决状态。工作区恢复沿用 `editor::CommentSnapshot`

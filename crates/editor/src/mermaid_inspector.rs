@@ -53,10 +53,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
-        self.table_hover = None;
+        self.table_interaction.cancel_pointer();
         self.selection_drag = None;
         self.scrollbar_drag = None;
-        self.dragging = false;
         // An idle sticky note has no mounted editor to take focus on close.
         let return_focus = if self.embedded_read_only() {
             window.focused(cx).unwrap_or_else(|| self.focus.clone())

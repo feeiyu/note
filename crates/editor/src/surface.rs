@@ -687,7 +687,9 @@ impl Editor {
                 .update(cx, |editor, cx| {
                     if editor.scrollbar_drag.is_none() {
                         // A text drag continues outside the surface hitbox.
-                        if editor.dragging && event.pressed_button == Some(MouseButton::Left) {
+                        if editor.selection_drag.is_some()
+                            && event.pressed_button == Some(MouseButton::Left)
+                        {
                             editor.drag_mouse_selection(event.position, window, cx);
                         }
                         return;
@@ -1700,7 +1702,7 @@ impl Editor {
                 .map_or_else(|| self.caret_position(item, byte), |bounds| bounds.origin);
             let height = item.layout.line_height();
             let dy = if self.writing_enabled(WritingMode::Typewriter)
-                && !self.dragging
+                && self.selection_drag.is_none()
                 && !item.is_preview()
             {
                 f32::from(position.y - bounds.top())
@@ -2566,9 +2568,7 @@ impl Editor {
                     if let Some(surface) = surface {
                         editor.paint_prepared_surface(surface, window, cx);
                     }
-                    if editor.table_drag.is_some()
-                        && let Some((_, indicator)) = editor.table_drop
-                    {
+                    if let Some((_, indicator)) = editor.table_interaction.drop_target() {
                         window.paint_quad(fill(indicator, rgb(editor.document_theme(cx).accent)));
                     }
                     // Publish coordinates only after layout/scrolling has
@@ -2592,7 +2592,6 @@ impl Editor {
         if self.property_draft.take().is_some() {
             cx.notify();
         }
-        self.dragging = false;
         self.selection_drag = None;
         self.scrollbar_drag = None;
         if self.begin_table_drag(event.position, cx) {
@@ -2615,7 +2614,7 @@ impl Editor {
                 });
                 self.show_scrollbar(cx);
                 self.context_menu = None;
-                self.table_hover = None;
+                self.table_interaction.clear_hover();
                 self.caret_reveal = None;
                 window.focus(&self.focus, cx);
                 if !on_thumb {
@@ -2668,7 +2667,7 @@ impl Editor {
             return;
         }
         self.context_menu = None;
-        self.table_hover = None;
+        self.table_interaction.clear_hover();
         window.focus(&self.focus, cx);
         if event.modifiers.alt
             && event.modifiers.shift
@@ -2802,7 +2801,7 @@ impl Render for Editor {
         }
         ui::configure(window, cx);
         if self.panes.set_layout(ui::scale(cx), ui::panel_padding(cx)) {
-            self.table_hover = None;
+            self.table_interaction.cancel_pointer();
             self.context_menu = None;
         }
         self.sync_typography(cx);
@@ -2912,20 +2911,14 @@ impl Render for Editor {
                                                         editor.drop_image(std::slice::from_ref(&entry.0), window, cx);
                                                     }))
                                             })
-                                            .cursor(if self.table_drag.is_some() {
-                                                CursorStyle::ClosedHand
-                                            } else if self.table_hover.is_some() {
-                                                CursorStyle::OpenHand
-                                            } else {
-                                                CursorStyle::IBeam
-                                            })
+                                            .cursor(self.table_interaction.cursor_style().unwrap_or(CursorStyle::IBeam))
                                             .on_hover(cx.listener(
                                                 |editor, hovered: &bool, window, cx| {
                                                     if !hovered
                                                         && !editor.over_table_toolbar(
                                                             window.mouse_position(),
                                                         )
-                                                        && editor.table_hover.take().is_some()
+                                                        && editor.table_interaction.clear_hover()
                                                     {
                                                         cx.notify();
                                                     }
@@ -2964,10 +2957,10 @@ impl Render for Editor {
                                             )
                                             .on_mouse_move(cx.listener(
                                                 |editor, event: &MouseMoveEvent, _, cx| {
-                                                    if editor.dragging {
+                                                    if editor.selection_drag.is_some() {
                                                         return;
                                                     }
-                                                    if editor.table_drag.is_some() {
+                                                    if editor.table_interaction.is_dragging() {
                                                         editor
                                                             .update_table_drag(event.position, cx);
                                                         return;
@@ -2998,17 +2991,7 @@ impl Render for Editor {
                                                 MouseButton::Left,
                                                 cx.listener(
                                                     |editor, event: &MouseUpEvent, _, cx| {
-                                                        if editor.dragging && matches!(editor.selection_drag, Some(selection::SelectionDrag::Column(_))) {
-                                                            editor.update_column_selection(event.position, true, cx);
-                                                            cx.notify();
-                                                        }
-                                                        if editor.dragging && editor.writing_enabled(WritingMode::Typewriter) {
-                                                            // Defer centering until the pointer stops anchoring a selection.
-                                                            editor.caret_reveal.get_or_insert(CaretReveal::KeepVisible { wrap_end: false });
-                                                            cx.notify();
-                                                        }
-                                                        editor.dragging = false;
-                                                        editor.selection_drag = None;
+                                                        editor.finish_mouse_selection(event.position, cx);
                                                         editor
                                                             .finish_table_drag(event.position, cx);
                                                     },
@@ -3017,9 +3000,8 @@ impl Render for Editor {
                                             .on_mouse_up_out(
                                                 MouseButton::Left,
                                                 cx.listener(|editor, _, _, cx| {
-                                                    editor.dragging = false;
                                                     editor.selection_drag = None;
-                                                    editor.table_drag = None;
+                                                    editor.table_interaction.cancel_drag();
                                                     cx.notify();
                                                 }),
                                             )
@@ -3030,8 +3012,7 @@ impl Render for Editor {
                                                         .pixel_delta(px(editor.line_height()));
                                                     editor.show_scrollbar(cx);
                                                     editor.context_menu = None;
-                                                    editor.table_hover = None;
-                                                    editor.table_drag = None;
+                                                    editor.table_interaction.cancel_pointer();
                                                     editor.scroll_document(delta, event.modifiers.shift);
                                                     editor.request_analysis(false);
                                                     cx.notify();
@@ -3472,7 +3453,7 @@ mod tests {
             });
             visual.simulate_mouse_move(outside, None, Default::default());
             editor.read_with(visual, |editor, _| {
-                assert!(!editor.dragging);
+                assert!(editor.selection_drag.is_none());
                 assert_eq!(editor.recovery_scroll(), after);
             });
         }
@@ -4012,7 +3993,7 @@ mod tests {
                     "let x = 1;\n"
                 );
                 assert_eq!(editor.selection(), selection);
-                assert!(!editor.dragging);
+                assert!(editor.selection_drag.is_none());
                 assert!(!editor.is_dirty());
             });
         });
@@ -5378,7 +5359,7 @@ mod tests {
             let editor = editor.read(cx);
             assert_eq!((editor.top, editor.top_offset), (200, 5.));
             assert!(editor.scrollbar_drag.is_some());
-            assert!(!editor.dragging);
+            assert!(editor.selection_drag.is_none());
         });
         // Capture must continue across the outline, outside the document surface.
         let outside = point(bounds.left() - px(100.), bounds.bottom() + px(100.));

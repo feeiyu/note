@@ -14,7 +14,10 @@ cargo build --locked -p note
 ```sh
 cargo test --locked -p language
 cargo test --locked -p text_input
+cargo test --locked -p editor_core
 cargo test --locked -p editor_layout
+cargo test --locked -p editor multi_cursor::
+cargo test --locked -p editor selection::column::tests
 cargo test --locked -p editor typography_tests
 cargo test --locked -p editor input_tests
 cargo test --locked -p editor interaction::tests
@@ -22,6 +25,11 @@ cargo test --locked -p workspace
 ```
 
 工作区评论回归默认检查：面板确实已渲染，正文普通编辑不重建卡片也不重新计算列表；引用内部编辑与撤销要更新卡片。无需启用 `benchmarks`。
+
+`editor_core` 不需要 GPUI。它验证有向选区、字素、主光标与 ID、重叠和空操作，
+并用从右到左逐次应用编辑的结果对照批量端点映射。`editor` 集成测试另覆盖输入法的
+UTF-16 局部替换、撤销重做、矩形选区、表格延迟和拖放取消，以及紧凑光标与显式光标的对照。
+十万行用例需[单独运行](vim-multicursor-performance.md#复现)。
 
 GPUI 测试不需要显示服务器、xdotool、xwd、Pillow 或正在运行的 Note。
 首次构建仍需要项目正常的 Rust/Linux 开发依赖。磁盘空间受限时可在命令前设置

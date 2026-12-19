@@ -260,7 +260,7 @@ impl Editor {
             return;
         }
         self.context_menu = None;
-        self.table_hover = None;
+        self.table_interaction.clear_hover();
         self.toolbar.selected = (0, 0);
         self.toolbar.hints = false;
         self.toolbar.scroll = ScrollHandle::new();

@@ -440,7 +440,6 @@ impl Editor {
             self.unfold_position(self.cursor);
             self.folded_sections.push(body);
         }
-        self.dragging = false;
         self.selection_drag = None;
         self.pending_select_all = None;
         self.refresh_section_layout();
@@ -663,7 +662,7 @@ mod tests {
             let controls = editor.section_controls(editor.bounds.unwrap(), body);
             assert_eq!(controls.len(), 1);
             assert_eq!(controls[0].0, 0);
-            assert!(!editor.dragging);
+            assert!(editor.selection_drag.is_none());
             let placeholders = editor.section_placeholders();
             assert_eq!(placeholders.len(), 1);
             let placeholder = placeholders[0].1;

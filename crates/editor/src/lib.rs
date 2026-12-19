@@ -161,7 +161,6 @@ pub struct Editor {
     table_widths: table::WidthCache,
     pending_scroll: Option<ScrollPosition>,
     pub(crate) visible_rows: usize,
-    pub(crate) dragging: bool,
     selection_drag: Option<selection::SelectionDrag>,
     pending_select_all: Option<selection::PendingSelectAll>,
     scrollbar_drag: Option<surface::ScrollbarDrag>,
@@ -172,12 +171,7 @@ pub struct Editor {
     toolbar_bounds: Option<Bounds<Pixels>>,
     toolbar: toolbar::Toolbar,
     dismissed_math_prediction: Option<(u64, usize)>,
-    table_hover: Option<interaction::TableHover>,
-    table_toolbar_ready: bool,
-    table_hover_task: Option<Task<()>>,
-    table_selection: Option<interaction::TableHover>,
-    table_drag: Option<Point<Pixels>>,
-    table_drop: Option<(language::TableAction, Bounds<Pixels>)>,
+    table_interaction: interaction::TableInteraction,
     pending_fence: Option<usize>,
     fence_history: std::collections::VecDeque<(u64, usize)>,
     fence_completion: Option<usize>,
@@ -289,9 +283,8 @@ impl Editor {
         self.sync_section_heights();
         self.scrollbar_drag = None;
         self.selection_drag = None;
-        self.table_hover = None;
+        self.table_interaction.cancel_pointer();
         self.context_menu = None;
-        self.dragging = false;
         self.pending_scroll = None;
     }
 
@@ -367,7 +360,6 @@ impl Editor {
             table_widths: Default::default(),
             pending_scroll: None,
             visible_rows: 40,
-            dragging: false,
             selection_drag: None,
             pending_select_all: None,
             scrollbar_drag: None,
@@ -378,12 +370,7 @@ impl Editor {
             toolbar_bounds: None,
             toolbar: toolbar::Toolbar::new(cx),
             dismissed_math_prediction: None,
-            table_hover: None,
-            table_toolbar_ready: false,
-            table_hover_task: None,
-            table_selection: None,
-            table_drag: None,
-            table_drop: None,
+            table_interaction: Default::default(),
             pending_fence: None,
             fence_history: Default::default(),
             fence_completion: None,
@@ -529,8 +516,8 @@ impl Editor {
         self.discard_mermaid_inspector();
         self.dismiss_comment_navigation();
         self.context_menu = None;
-        self.table_hover = None;
-        self.dragging = false;
+        self.table_interaction.cancel_pointer();
+        self.selection_drag = None;
         self.scrollbar_drag = None;
         self.scrollbar_visibility.hovered = false;
         cx.notify();
@@ -744,16 +731,11 @@ impl Editor {
     }
 
     fn selection(&self) -> Range<usize> {
-        if let Some(range) = self.primary_block_range() {
-            return self.language_clip(range);
-        }
-        if let Some(range) = self
-            .vim
-            .selection(self.buffer.rope(), self.anchor, self.cursor)
-        {
-            return self.language_clip(range);
-        }
-        self.language_clip(self.anchor.min(self.cursor)..self.anchor.max(self.cursor))
+        let range = self.primary_block_range().unwrap_or_else(|| {
+            self.primary_endpoints()
+                .range(&self.vim, self.buffer.rope())
+        });
+        self.language_clip(range)
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
@@ -804,7 +786,7 @@ impl Editor {
         }
         self.clear_multi_cursor();
         self.context_menu = None;
-        self.table_hover = None;
+        self.table_interaction.clear_hover();
         self.record_vim_input_as(input_kind, &range, text, cursor);
         // Native cut/paste and formatting also end a Vim visual selection.
         // The caller has already captured the inclusive range.

@@ -1,21 +1,19 @@
 use super::*;
-use crate::multi_cursor::CursorEdit;
 use crate::vim_edit::InputKind;
+use editor_core::{CursorEdit, PlainEditBody};
 use language::{BlockContext, BlockPrefix, MarkdownLine, Projection, Span, line_window};
 
 pub(super) fn plain_ascii(ch: char) -> bool {
     ch == ' ' || ch.is_ascii_alphanumeric()
 }
 
-pub(super) struct PlainEditBody {
-    pub row: usize,
-    pub range: Range<usize>,
-}
-
-impl PlainEditBody {
-    fn contains(&self, range: &Range<usize>) -> bool {
-        self.range.start <= range.start && range.end <= self.range.end
-    }
+/// A language plan is in UTF-8 bytes relative to its input. Document
+/// transactions and cursor tracking use absolute Rope character offsets.
+pub(super) fn from_byte_edit(rope: &Rope, base: usize, edit: language::LineEdit) -> CursorEdit {
+    let range =
+        rope.byte_to_char(base + edit.range.start)..rope.byte_to_char(base + edit.range.end);
+    let caret = edit.text[..edit.caret].chars().count();
+    CursorEdit::with_caret(range, edit.text, caret)
 }
 
 pub(super) struct EditContextWindow {
@@ -64,7 +62,7 @@ impl Editor {
         let snapshot = self.buffer.snapshot();
         let analysis = self.display_analysis(&snapshot);
         let mut previous_row = None;
-        for edit in edits.filter(|e| !e.range.is_empty() || !e.text.is_empty()) {
+        for edit in edits {
             let row = edit
                 .plain_body
                 .as_ref()
@@ -611,11 +609,7 @@ impl Editor {
         let row = rope.char_to_line(range.start);
         let block = self.edit_block_context(&snapshot, row);
         let edit = block.empty_fence_body(&snapshot, row)?;
-        Some(CursorEdit::from_byte_edit(
-            rope,
-            rope.line_to_byte(row),
-            edit,
-        ))
+        Some(from_byte_edit(rope, rope.line_to_byte(row), edit))
     }
 
     pub(crate) fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -692,7 +686,7 @@ impl Editor {
             let before = range.start == rule.start;
             let bytes = rope.char_to_byte(rule.start) - base..rope.char_to_byte(rule.end) - base;
             let edit = block.rule_break(&snapshot, row, bytes, before, text);
-            let edit = CursorEdit::from_byte_edit(rope, base, edit);
+            let edit = from_byte_edit(rope, base, edit);
             let cursor = range.start + edit.caret;
             return Some((edit, cursor));
         }
@@ -700,8 +694,7 @@ impl Editor {
             .empty_fence_body(&snapshot, row)
             .or_else(|| block.blank_code_padding(&snapshot, row))?;
         plan.text.insert_str(plan.caret, text);
-        let mut edit =
-            CursorEdit::from_byte_edit(&snapshot.rope, snapshot.rope.line_to_byte(row), plan);
+        let mut edit = from_byte_edit(&snapshot.rope, snapshot.rope.line_to_byte(row), plan);
         let payload = edit.range.start + edit.caret;
         edit.caret += caret;
         Some((edit, payload))
@@ -1248,7 +1241,7 @@ impl Editor {
             open_line,
             |row| self.edit_block_context(&snapshot, row),
         );
-        CursorEdit::from_byte_edit(rope, base, edit)
+        from_byte_edit(rope, base, edit)
     }
 
     /// An empty quote paragraph exits just one level. If Enter created it,
@@ -1277,8 +1270,7 @@ impl Editor {
         }) else {
             return false;
         };
-        let edit =
-            CursorEdit::from_byte_edit(&snapshot.rope, snapshot.rope.line_to_byte(first), edit);
+        let edit = from_byte_edit(&snapshot.rope, snapshot.rope.line_to_byte(first), edit);
         let caret = edit.range.start + edit.caret;
         self.replace_at(edit.range, &edit.text, caret, cx);
         true
@@ -1342,7 +1334,7 @@ impl Editor {
                 |row| self.edit_block_context(&snapshot, row),
             )
         {
-            let edit = CursorEdit::from_byte_edit(&snapshot.rope, start, edit);
+            let edit = from_byte_edit(&snapshot.rope, start, edit);
             self.replace(edit.range, &edit.text, cx);
             return;
         }
@@ -1455,7 +1447,7 @@ impl Editor {
         {
             edit.text.push_str(eol);
         }
-        let edit = CursorEdit::from_byte_edit(&snapshot.rope, start, edit);
+        let edit = from_byte_edit(&snapshot.rope, start, edit);
         let caret = edit.range.start + edit.caret;
         self.replace_at(edit.range, &edit.text, caret, cx);
         if paragraph_on_enter {
@@ -1492,7 +1484,7 @@ impl Editor {
     pub(super) fn inline_marker_edit(&self, range: &Range<usize>, marker: &str) -> CursorEdit {
         let rope = self.buffer.rope();
         let bytes = rope.char_to_byte(range.start)..rope.char_to_byte(range.end);
-        CursorEdit::from_byte_edit(rope, 0, language::inline_marker_edit(rope, bytes, marker))
+        from_byte_edit(rope, 0, language::inline_marker_edit(rope, bytes, marker))
     }
 
     pub(super) fn apply_inline_marker_edit(
@@ -1523,6 +1515,22 @@ impl Editor {
 mod tests {
     use super::Editor;
     use gpui::TestAppContext;
+
+    #[test]
+    fn language_edit_uses_source_and_replacement_byte_offsets_independently() {
+        let rope = text::Rope::from_str("甲\r\n🙂文");
+        let edit = super::from_byte_edit(
+            &rope,
+            rope.line_to_byte(1),
+            language::LineEdit {
+                range: "🙂".len().."🙂文".len(),
+                text: "好👩‍💻!".into(),
+                caret: "好👩‍💻".len(),
+            },
+        );
+        assert_eq!(edit.range, 4..5);
+        assert_eq!(edit.caret, 4);
+    }
 
     #[gpui::test]
     fn stored_four_star_rule_is_not_an_empty_bold_draft(cx: &mut TestAppContext) {

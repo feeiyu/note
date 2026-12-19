@@ -241,7 +241,7 @@ impl Editor {
             return false;
         }
         let primary = rope.char_to_line(self.cursor) - first;
-        let first_id = self.multi_cursor.next_id.max(1) + 1;
+        let first_id = self.multi_cursor.ids.reserve(count - 1);
         let lines = Lines {
             first_row: first,
             rows: Arc::new(rows),
@@ -262,7 +262,6 @@ impl Editor {
         };
         self.begin_vim_change(::vim::Command::InsertOnSelectedLines(edge));
         self.vim.set_mode(Some(Mode::Insert));
-        self.multi_cursor.next_id = first_id + count as u64 - 2;
         self.install_lines(lines, None);
         self.cursor_set_changed(true, cx);
         true

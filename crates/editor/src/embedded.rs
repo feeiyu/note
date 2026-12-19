@@ -238,9 +238,7 @@ impl MarkdownContent for Content {
             editor.fence_completion = None;
             editor.dismiss_popups(cx);
             editor.dismiss_format_toolbar(cx);
-            editor.table_selection = None;
-            editor.table_drag = None;
-            editor.selection_drag = None;
+            editor.table_interaction.clear_selection();
             editor.status = i18n::t!("status.ready").into();
             editor.painted.clear();
             cx.notify();
@@ -299,7 +297,7 @@ impl MarkdownContent for Content {
             let embedded = editor.embedded.as_mut().unwrap();
             if embedded.canvas_bounds != Some(bounds) {
                 embedded.canvas_bounds = Some(bounds);
-                editor.table_hover = None;
+                editor.table_interaction.cancel_pointer();
                 cx.notify();
             }
         });

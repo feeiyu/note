@@ -1726,6 +1726,7 @@ dependencies = [
  "chrono",
  "drawing",
  "drawing_ui",
+ "editor_core",
  "editor_layout",
  "file_paths",
  "gpui",
@@ -1749,6 +1750,14 @@ dependencies = [
  "ui",
  "unicode-segmentation",
  "url",
+ "vim",
+]
+
+[[package]]
+name = "editor_core"
+version = "0.0.1"
+dependencies = [
+ "text",
  "vim",
 ]
 

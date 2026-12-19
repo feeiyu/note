@@ -83,7 +83,7 @@ impl Editor {
             self.edit_preview_at_caret(settings::PreviewEditTrigger::DoubleClick, cx);
         } else {
             self.context_menu = None;
-            self.table_hover = None;
+            self.table_interaction.clear_hover();
             self.place_preview_caret(position, false, cx);
         }
         cx.stop_propagation();

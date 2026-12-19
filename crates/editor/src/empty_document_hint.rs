@@ -19,7 +19,7 @@ impl Editor {
             || !self.focus.is_focused(window)
             || self.marked.is_some()
             || self.loading
-            || self.dragging
+            || self.selection_drag.is_some()
             || self.toolbar_visible
             || self.context_menu.is_some()
             || self.mermaid_inspector.is_some()

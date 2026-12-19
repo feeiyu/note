@@ -153,9 +153,10 @@ GPUI 测试调度器可在同一测试线程运行后台任务。上述提交时
 ## 改动及边界
 
 - [选段](../crates/vim/src/operation.rs#L122) 从当前位置用 Rope 行迭代器向前、向后走。[建立光标](../crates/editor/src/multi_cursor/lines.rs#L169) 顺序扫描普通正文，累计行首字节和字符偏移并记录正文长度。Markdown 选区只覆盖部分文档时还要核实语法树中的顶层段落。第一遍仍与选中行数成正比。
-- [光标集合](../crates/editor/src/multi_cursor.rs#L9)在显式列表与紧凑行集合之间二选一。紧凑模式按行号计算次光标 ID，保留顶部合并时幸存的 ID，省去 10 万个 `u64` 和整组展开缓存。主光标和次光标共享垂直移动目标列。[边界测试](../crates/editor/src/multi_cursor/lines.rs#L739)逐步对照两种表示的 ID、位置、目标列和粘贴顺序。
-- 两种表示共用[寄存器与选区构建](../crates/editor/src/multi_cursor.rs#L197)和[提交后的状态更新](../crates/editor/src/multi_cursor.rs#L1346)。普通输入和输入法预编辑通过[同一入口](../crates/editor/src/input.rs#L39)换算 UTF-16 范围，预编辑单独处理标记和选区。
-- [移动](../crates/editor/src/multi_cursor/lines.rs#L312) 更新共享列，行首的单步上下移动可平移范围或合并边界。绘制只[查询当前行](../crates/editor/src/multi_cursor/lines.rs#L292)，[刷新视口缓存](../crates/editor/src/lib.rs#L945) 通过二分跳过屏外编辑。需要独立端点的命令按需生成光标。
+- [光标集合](../crates/editor/src/multi_cursor.rs#L12)在显式列表与紧凑行集合之间二选一。两者共用 [`editor_core::CursorIds`](../crates/editor_core/src/lib.rs)。紧凑模式一次预留连续 ID，按行号计算次光标 ID，保留顶部合并时幸存的 ID，省去 10 万个 `u64` 和整组展开缓存。主光标和次光标共享垂直移动目标列。[边界测试](../crates/editor/src/multi_cursor/lines.rs#L742)逐步对照两种表示的 ID、位置、目标列和粘贴顺序。
+- 显式光标由 `editor_core` 归并。[事务计划](../crates/editor_core/src/transaction.rs)按源区间稳定排序，合并重叠删除；冲突替换保留排序后的首项，合并涉及主光标时保留主 ID。顺序计算新插入区间，跟踪结构编辑的原选区时按源位置二分查找，复用已算出的区间末端，不为每个端点重新扫描整批修改。
+- 两种表示共用[寄存器](../crates/editor/src/multi_cursor.rs#L107)、[历史选区构建](../crates/editor_core/src/lib.rs#L161)和[提交后的状态更新](../crates/editor/src/multi_cursor.rs#L1069)。普通输入和输入法预编辑通过[同一入口](../crates/editor/src/input.rs#L23)换算 UTF-16 范围，预编辑单独处理标记和选区。
+- [移动](../crates/editor/src/multi_cursor/lines.rs#L311) 更新共享列，行首的单步上下移动可平移范围或合并边界。绘制只[查询当前行](../crates/editor/src/multi_cursor/lines.rs#L291)，[刷新视口缓存](../crates/editor/src/lib.rs#L912) 通过二分跳过屏外编辑。需要独立端点的命令按需生成光标。
 - [批量构建](../crates/text/src/batch.rs#L25) 在原快照上按 UTF-8 字节顺序流过 Rope 块，累计行列坐标，使用 RopeBuilder 构造受影响区间，复用前后未变部分。编辑结果按原有降序提供给历史和解析器。通用 [replace_batch](../crates/text/src/lib.rs#L160) 对稀疏编辑保留逐次修改，避免复制大片无关正文。
 - [后台编辑](../crates/editor/src/multi_cursor/lines.rs#L548) 对至少 8192 个规则光标，在 GPUI 后台执行器中准备整批文本、选区及寄存器。连续 ASCII 字母和数字可合并进下一批。后台任务通过单个通道交付结果，前台回调和依赖该结果的命令[共用提交函数](../crates/editor/src/multi_cursor/lines.rs#L654)，每批只消费一次。[提交](../crates/text/src/batch.rs#L89) 校验原快照和版本，整批发布。保存、移动、撤销等依赖结果的操作可能同步等待。前台仍需维护历史、导航、评论等，当前屏和屏外内容一起生效。
 - 规则路径适用于至少 256 行无缩进的普通正文，行首为 ASCII 字母、数字或常用汉字，行内及行尾可含[支持的标点和空格](../crates/editor/src/multi_cursor/lines.rs#L145)。折叠、复杂 Markdown、emoji、组合字素、输入法预编辑、跨行或需要各行分别判定编辑落点时沿用通用路径。字节坐标局限于密集编辑内部，光标历史仍用 Unicode 标量，输入法仍用 UTF-16。表中加速比不能外推到这些场景。
@@ -186,10 +187,10 @@ GPUI 测试调度器可在同一测试线程运行后台任务。上述提交时
 
 ### 基线的同步开销
 
-1. **选段和创建光标。** [Paragraph](../crates/vim/src/operation.rs#L122) 逐行判空。[insert_on_selected_lines](../crates/editor/src/multi_cursor.rs#L983) 展开所有行，逐行求首个非空白位置、映射到显示位置并校验可编辑性。[install_cursors](../crates/editor/src/multi_cursor.rs#L393) 还要分配 ID、排序、合并并重建数组。普通单段的行本来已连续有序。
-2. **移动。** [Insert 左右键](../crates/editor/src/multi_cursor/motion.rs#L15) 对每个光标调用 [visual_step_from](../crates/editor/src/editing.rs#L837)，投影行、从显示文本构造临时 Rope、算字素边界，再校验目标。[Normal h/l](../crates/editor/src/vim_commands.rs#L122) 已有 ASCII 快速路径，但每次命令新建的 MotionRows 仍要逐行读正文和块上下文。一行一个光标时，同一行的复用机会很少。
-3. **Esc 和 x。** [模式转换](../crates/editor/src/multi_cursor.rs#L541) 对每个光标回退字素，再执行 [vim_normal_at](../crates/editor/src/multi_cursor.rs#L515)。普通行会在 rendered_caret 内投影，随后再投影以检查块光标落点。[x 的范围计算](../crates/editor/src/vim_commands.rs#L504) 先按显示字素投影，接着[复制寄存器、计划删除](../crates/editor/src/vim_commands.rs#L314)，提交后又逐个校正 Normal 落点。第二次 Esc 先清空额外光标，后续只处理主光标。
-4. **输入和退格。** [退格计划](../crates/editor/src/editing.rs#L1019) 即使匹配普通正文，也要检查块上下文。[编辑事务](../crates/editor/src/multi_cursor.rs#L1159) 保存选区历史、整理修改、计算新位置。本例的字母输入满足稳定批次条件，但 [replace_batch](../crates/text/src/lib.rs#L160) 在基线中逐个调用 replace_text，分别换算字符、字节和行列坐标并修改 Rope。十万光标输入一个字符就是十万次插入。另有需要跟踪原选区的分支会重复线性扫描 changes，本例普通插入不走该分支。
+1. **选段和创建光标。** [Paragraph](../crates/vim/src/operation.rs#L122) 逐行判空。[insert_on_selected_lines](../crates/editor/src/multi_cursor.rs#L814) 展开所有行，逐行求首个非空白位置、映射到显示位置并校验可编辑性。[install_cursors](../crates/editor/src/multi_cursor.rs#L282) 还要分配 ID、排序、合并并重建数组。普通单段的行本来已连续有序。
+2. **移动。** [Insert 左右键](../crates/editor/src/multi_cursor/motion.rs#L15) 对每个光标调用 [visual_step_from](../crates/editor/src/editing.rs#L830)，投影行、从显示文本构造临时 Rope、算字素边界，再校验目标。[Normal h/l](../crates/editor/src/vim_commands.rs#L122) 已有 ASCII 快速路径，但每次命令新建的 MotionRows 仍要逐行读正文和块上下文。一行一个光标时，同一行的复用机会很少。
+3. **Esc 和 x。** [模式转换](../crates/editor/src/multi_cursor.rs#L373) 对每个光标回退字素，再执行 [vim_normal_at](../crates/editor/src/multi_cursor.rs#L347)。普通行会在 rendered_caret 内投影，随后再投影以检查块光标落点。[x 的范围计算](../crates/editor/src/vim_commands.rs#L504) 先按显示字素投影，接着[复制寄存器、计划删除](../crates/editor/src/vim_commands.rs#L314)，提交后又逐个校正 Normal 落点。第二次 Esc 先清空额外光标，后续只处理主光标。
+4. **输入和退格。** [退格计划](../crates/editor/src/editing.rs#L1012) 即使匹配普通正文，也要检查块上下文。[编辑事务](../crates/editor/src/multi_cursor.rs#L990) 保存选区历史、整理修改、计算新位置。本例的字母输入满足稳定批次条件，但 [replace_batch](../crates/text/src/lib.rs#L160) 在基线中逐个调用 replace_text，分别换算字符、字节和行列坐标并修改 Rope。十万光标输入一个字符就是十万次插入。另有需要跟踪原选区的分支会重复线性扫描 changes，本例普通插入不走该分支。
 5. **语法和绘制。** [语法请求](../crates/language/src/lib.rs#L311) 超过 256 个增量会转为后台重建。前台仍会通过 [markdown_edit_context](../crates/editor/src/editing.rs#L125) 查询索引，缺失时按 128 行窗口同步补算。相反，[光标绘制](../crates/editor/src/surface.rs#L1888) 已按绘制行二分定位额外光标，十万光标组生成光标后只画了 15 个行项。
 
 ### 优化前 CPU 采样

@@ -184,7 +184,6 @@ impl Editor {
     /// glyphs being hit-tested. Keep the initial presentation until release.
     pub(crate) fn display_caret(&self) -> usize {
         if let Some(SelectionDrag::Column(drag)) = self.selection_drag.as_ref()
-            && self.dragging
             && self.buffer.snapshot().revision == drag.revision
         {
             return drag.initial_caret;
@@ -215,7 +214,6 @@ impl Editor {
         // we know whether this gesture is a click or a drag.
         drag.remember_lines(self, drag.anchor, drag.anchor);
         self.selection_drag = Some(SelectionDrag::Column(drag));
-        self.dragging = true;
     }
 
     pub(crate) fn update_column_selection(
@@ -228,7 +226,6 @@ impl Editor {
             return;
         };
         if self.buffer.snapshot().revision != drag.revision || !self.can_add_cursors() {
-            self.dragging = false;
             return;
         }
         let (mut ranges, reversed) = match drag.press {
@@ -322,7 +319,7 @@ mod tests {
             visual.simulate_click(target, modifiers());
             editor.read_with(visual, |e, _| {
                 assert_eq!(e.cursor_ranges().collect::<Vec<_>>(), [15..18, 1..4, 8..11]);
-                assert!(!e.dragging && e.selection_drag.is_none());
+                assert!(e.selection_drag.is_none());
             });
             visual.simulate_input("Z");
             editor.read_with(visual, |e, _| {
@@ -423,7 +420,7 @@ mod tests {
             visual.simulate_mouse_move(first, MouseButton::Left, Modifiers::default());
             visual.simulate_mouse_up(first, MouseButton::Left, Modifiers::default());
             editor.read_with(visual, |e, _| {
-                assert!(!e.dragging);
+                assert!(e.selection_drag.is_none());
                 assert_eq!(
                     e.cursor_endpoints()
                         .map(|c| (c.anchor, c.head))
@@ -510,7 +507,7 @@ mod tests {
         visual.simulate_mouse_move(wider, MouseButton::Left, modifiers());
         visual.simulate_mouse_up(wider, MouseButton::Left, modifiers());
         editor.read_with(visual, |e, _| {
-            assert!(!e.dragging && e.selection_drag.is_none());
+            assert!(e.selection_drag.is_none());
             assert!(e.top > 1);
             let last = e.buffer.rope().char_to_line(e.cursor);
             let mut ranges = e.cursor_ranges().collect::<Vec<_>>();

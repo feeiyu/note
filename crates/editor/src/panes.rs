@@ -483,10 +483,9 @@ impl Editor {
                 MouseButton::Left,
                 cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
                     editor.panes.drag = Some((event.position.x, f32::from(width)));
-                    editor.dragging = false;
                     editor.selection_drag = None;
                     editor.context_menu = None;
-                    editor.table_hover = None;
+                    editor.table_interaction.cancel_pointer();
                     cx.notify();
                     cx.stop_propagation();
                 }),

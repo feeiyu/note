@@ -85,7 +85,7 @@ impl Editor {
             && !self.loading
             && self.context_menu.is_none()
             && self.mermaid_inspector.is_none()
-            && self.table_selection.is_none()
+            && !self.table_interaction.has_selection()
     }
 
     pub(super) fn key_context(&self, window: &Window) -> KeyContext {
