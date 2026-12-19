@@ -1743,6 +1743,7 @@ dependencies = [
  "settings",
  "tempfile",
  "text",
+ "text_input",
  "theme",
  "ui",
  "unicode-linebreak",
@@ -7132,6 +7133,7 @@ dependencies = [
  "image_hosting",
  "settings",
  "tempfile",
+ "text_input",
  "theme",
  "ui",
 ]
@@ -7593,6 +7595,19 @@ dependencies = [
  "tree-sitter",
  "unicode-segmentation",
  "zstd",
+]
+
+[[package]]
+name = "text_input"
+version = "0.0.1"
+dependencies = [
+ "gpui",
+ "i18n",
+ "settings",
+ "tempfile",
+ "text",
+ "theme",
+ "ui",
 ]
 
 [[package]]
@@ -9564,6 +9579,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "text",
+ "text_input",
  "theme",
  "trash",
  "ui",

@@ -46,7 +46,6 @@ pub mod performance;
 mod recovery;
 mod scrollbar;
 mod search;
-mod search_input;
 mod search_layout;
 mod section_numbers;
 mod selection;
@@ -76,9 +75,9 @@ pub use insertion::Block;
 pub use interaction::Command;
 pub use outline_tree::OutlineFolds;
 pub use recovery::{MAX_RECOVERY_BYTES, RecoverySnapshot, ScrollPosition};
-pub use search_input::SearchInput as TextInput;
 pub use search_layout::SearchMatchOption;
 pub use shortcuts::init_shortcuts;
+pub use text_input::TextInput;
 pub use writing::WritingMode;
 
 use gpui::*;

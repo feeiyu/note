@@ -1,8 +1,40 @@
-//! Small independent text field: document commands must never edit a query.
-use super::*;
+//! Single-line and paragraph inputs with local selection, history and IME state.
 use gpui::prelude::*;
+use gpui::*;
+use std::{ops::Range, time::Duration};
+use text::Rope;
 
 mod multiline;
+
+const TEXT_HEIGHT: f32 = 20.;
+
+/// Ctrl on Windows/Linux, Option on macOS. Do not treat AltGr or combined
+/// command modifiers as word editing.
+pub fn word_modifier(key: &Keystroke) -> bool {
+    word_modifier_for_platform(key, cfg!(target_os = "macos"))
+}
+
+fn word_modifier_for_platform(key: &Keystroke, macos: bool) -> bool {
+    !key.modifiers.platform
+        && if macos {
+            key.modifiers.alt && !key.modifiers.control
+        } else {
+            key.modifiers.control && !key.modifiers.alt
+        }
+}
+
+/// The unanimated caret and field bounds in window coordinates. Cursor and
+/// anchor are Unicode scalar offsets, not platform UTF-16 offsets.
+pub struct CaretLayout {
+    pub focus: FocusHandle,
+    pub caret: Bounds<Pixels>,
+    pub bounds: Bounds<Pixels>,
+    pub scroll: Point<Pixels>,
+    pub revision: u64,
+    pub cursor: usize,
+    pub anchor: usize,
+    pub composing: bool,
+}
 
 #[derive(Clone)]
 struct InputState {
@@ -11,7 +43,7 @@ struct InputState {
     cursor: usize,
 }
 
-pub struct SearchInput {
+pub struct TextInput {
     pub text: Rope,
     pub focus: FocusHandle,
     anchor: usize,
@@ -22,11 +54,9 @@ pub struct SearchInput {
     origin: Point<Pixels>,
     placeholder: &'static str,
     placeholder_key: Option<&'static str>,
-    cursor_owner: cursor::Owner,
-    cursor_targets: cursor::Targets,
+    publish_caret: Option<Box<dyn Fn(CaretLayout)>>,
     revision: u64,
     pub error: bool,
-    standalone: bool,
     centered: bool,
     font_size: f32,
     caret_visible: bool,
@@ -36,17 +66,18 @@ pub struct SearchInput {
     composition: Option<InputState>,
 }
 
-impl SearchInput {
-    /// A single-line field with its own caret, independent of document state.
-    pub fn standalone(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
-        let mut input = Self::new(
-            placeholder,
-            cursor::Owner::Find,
-            cursor::Targets::default(),
-            cx,
-        );
-        input.standalone = true;
-        input
+impl TextInput {
+    /// A single-line field whose host paints the caret. Publish on every paint
+    /// so the host can resolve focus independently of the fields' paint order.
+    pub fn with_external_caret(
+        placeholder: &'static str,
+        publish: impl Fn(CaretLayout) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            publish_caret: Some(Box::new(publish)),
+            ..Self::standalone(placeholder, cx)
+        }
     }
 
     /// Resolve the placeholder at paint time so existing fields follow language changes.
@@ -55,7 +86,7 @@ impl SearchInput {
         self
     }
 
-    pub(super) fn set_placeholder_key(&mut self, key: &'static str, cx: &mut Context<Self>) {
+    pub fn set_placeholder_key(&mut self, key: &'static str, cx: &mut Context<Self>) {
         if self.placeholder_key != Some(key) {
             self.placeholder_key = Some(key);
             cx.notify();
@@ -89,12 +120,8 @@ impl SearchInput {
         cx.notify();
     }
 
-    pub(crate) fn new(
-        placeholder: &'static str,
-        cursor_owner: cursor::Owner,
-        cursor_targets: cursor::Targets,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    /// A single-line field with its own caret, independent of document state.
+    pub fn standalone(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
             text: Rope::new(),
             focus: cx.focus_handle(),
@@ -106,11 +133,9 @@ impl SearchInput {
             origin: Point::default(),
             placeholder,
             placeholder_key: None,
-            cursor_owner,
-            cursor_targets,
+            publish_caret: None,
             revision: 0,
             error: false,
-            standalone: false,
             centered: false,
             font_size: 14.,
             caret_visible: true,
@@ -244,14 +269,14 @@ impl SearchInput {
                 return;
             }
         }
-        if self.standalone && command && matches!(key.key.as_str(), "," | "w") {
+        if self.publish_caret.is_none() && command && matches!(key.key.as_str(), "," | "w") {
             return;
         }
         if matches!(key.key.as_str(), "enter" | "escape" | "tab" | "f3")
             || command && matches!(key.key.as_str(), "f" | "h" | "g")
         {
             self.finish_composition();
-            return; // Search-bar commands bubble to the owning editor.
+            return; // Let the parent handle navigation, submit and cancel.
         }
         if command
             || matches!(
@@ -262,7 +287,7 @@ impl SearchInput {
             self.finish_composition();
         }
         let selection = self.selection();
-        let word = super::input::word_modifier(key);
+        let word = word_modifier(key);
         let platform = key.modifiers.platform && !key.modifiers.control && !key.modifiers.alt;
         match key.key.as_str() {
             "a" if command => self.select_all(cx),
@@ -323,7 +348,7 @@ impl SearchInput {
     }
 }
 
-impl EntityInputHandler for SearchInput {
+impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
         range: Range<usize>,
@@ -410,10 +435,7 @@ impl EntityInputHandler for SearchInput {
         }
         Some(Bounds::new(
             self.origin + point(self.layout.as_ref()?.x_for_index(byte), px(0.)),
-            size(
-                ui::scaled(2., cx),
-                ui::scaled(super::search_layout::TEXT_HEIGHT, cx),
-            ),
+            size(ui::scaled(2., cx), ui::scaled(TEXT_HEIGHT, cx)),
         ))
     }
     fn character_index_for_point(
@@ -435,12 +457,10 @@ impl EntityInputHandler for SearchInput {
     }
 }
 
-impl Render for SearchInput {
+impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ui::configure(window, cx);
-        // Document fields use the editor's shared cursor manager; standalone
-        // fields own a low-frequency blink timer while focused.
-        if self.standalone {
+        if self.publish_caret.is_none() {
             if settings::get(cx).cursor_blink
                 && self.marked.is_none()
                 && self.focus.is_focused(window)
@@ -472,7 +492,7 @@ impl Render for SearchInput {
             .id("search-input")
             .flex_1()
             .min_w_0()
-            .h(ui::u(super::search_layout::TEXT_HEIGHT))
+            .h(ui::u(TEXT_HEIGHT))
             .cursor(CursorStyle::IBeam)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
@@ -562,6 +582,10 @@ impl Render for SearchInput {
                                     (cursor_x - bounds.size.width + ui::scaled(4., cx)).max(px(0.)),
                                     px(0.),
                                 );
+                            let caret = Bounds::new(
+                                this.origin + point(cursor_x, ui::scaled(1., cx)),
+                                size(ui::scaled(2., cx), ui::scaled(18., cx)),
+                            );
                             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                                 let selection = this.selection();
                                 if !selection.is_empty() {
@@ -579,23 +603,17 @@ impl Render for SearchInput {
                                 }
                                 let _ = line.paint(
                                     this.origin,
-                                    ui::scaled(super::search_layout::TEXT_HEIGHT, cx),
+                                    ui::scaled(TEXT_HEIGHT, cx),
                                     TextAlign::Left,
                                     None,
                                     window,
                                     cx,
                                 );
-                                if this.standalone
+                                if this.publish_caret.is_none()
                                     && this.caret_visible
                                     && this.focus.is_focused(window)
                                 {
-                                    window.paint_quad(fill(
-                                        Bounds::new(
-                                            this.origin + point(cursor_x, ui::scaled(1., cx)),
-                                            size(ui::scaled(2., cx), ui::scaled(18., cx)),
-                                        ),
-                                        rgb(theme.caret),
-                                    ));
+                                    window.paint_quad(fill(caret, rgb(theme.caret)));
                                 }
                                 if let Some(marked) = &this.marked {
                                     let left =
@@ -611,28 +629,18 @@ impl Render for SearchInput {
                                     ));
                                 }
                             });
-                            this.cursor_targets.publish(cursor::Target {
-                                focus: this.focus.clone(),
-                                position: Some(this.origin + point(cursor_x, ui::scaled(1., cx))),
-                                block_content: None,
-                                additional: Default::default(),
-                                activity: cursor::Activity {
-                                    owner: this.cursor_owner,
+                            if let Some(publish) = &this.publish_caret {
+                                publish(CaretLayout {
+                                    focus: this.focus.clone(),
+                                    caret,
+                                    bounds,
+                                    scroll: bounds.origin - this.origin,
                                     revision: this.revision,
                                     cursor: this.cursor,
                                     anchor: this.anchor,
-                                    primary_id: 0,
-                                    cursor_set_epoch: 0,
                                     composing: this.marked.is_some(),
-                                },
-                                viewport: cursor::Viewport {
-                                    bounds,
-                                    clip: bounds,
-                                    scroll: bounds.origin - this.origin,
-                                    caret_size: size(ui::scaled(2., cx), ui::scaled(18., cx)),
-                                    source_mode: false,
-                                },
-                            });
+                                });
+                            }
                             this.layout = Some(line);
                             // The IME must see the new shaped line and horizontal offset.
                             if this.focus.is_focused(window) {
@@ -649,14 +657,31 @@ impl Render for SearchInput {
 
 #[cfg(test)]
 mod tests {
-    use super::SearchInput;
+    use super::TextInput;
     use gpui::{EntityInputHandler, IntoElement, TestAppContext, point, px, size};
+
+    #[test]
+    fn word_modifiers_are_platform_specific_and_do_not_capture_altgr() {
+        for (key, linux, macos) in [
+            ("ctrl-left", true, false),
+            ("ctrl-shift-right", true, false),
+            ("alt-left", false, true),
+            ("alt-shift-right", false, true),
+            ("ctrl-alt-left", false, false),
+            ("cmd-left", false, false),
+            ("cmd-alt-left", false, false),
+        ] {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            assert_eq!(super::word_modifier_for_platform(&key, false), linux);
+            assert_eq!(super::word_modifier_for_platform(&key, true), macos);
+        }
+    }
 
     #[gpui::test]
     fn paragraph_keeps_clipboard_newlines_and_maps_ime_to_the_active_line(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let (input, visual) = cx.add_window_view(|window, cx| {
-            let field = SearchInput::paragraph("comments.placeholder", Default::default(), cx);
+            let field = TextInput::paragraph("comments.placeholder", Default::default(), cx);
             window.focus(&field.focus, cx);
             field
         });
@@ -698,7 +723,7 @@ mod tests {
     fn single_line_pointer_and_vertical_selection(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let (input, v) = cx.add_window_view(|w, cx| {
-            let mut input = SearchInput::standalone("", cx);
+            let mut input = TextInput::standalone("", cx);
             input.set("标签 one two", cx);
             w.focus(&input.focus, cx);
             input
@@ -740,7 +765,7 @@ mod tests {
     fn native_shortcuts_and_local_history_restore_text_and_selection(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let (input, visual) = cx.add_window_view(|window, cx| {
-            let mut input = SearchInput::standalone("", cx);
+            let mut input = TextInput::standalone("", cx);
             input.set("alpha 中文 beta", cx);
             window.focus(&input.focus, cx);
             input
@@ -791,7 +816,7 @@ mod tests {
     fn ime_updates_form_one_history_entry_and_restore_reversed_selection(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let (input, visual) = cx.add_window_view(|window, cx| {
-            let mut input = SearchInput::standalone("", cx);
+            let mut input = TextInput::standalone("", cx);
             input.set("a🦀z", cx);
             input.select_range(1..2, cx);
             window.focus(&input.focus, cx);
@@ -847,7 +872,7 @@ mod tests {
     fn centered_input_keeps_text_and_hit_testing_centered(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let (input, visual) = cx.add_window_view(|window, cx| {
-            let mut input = SearchInput::standalone("", cx).centered(13.);
+            let mut input = TextInput::standalone("", cx).centered(13.);
             input.set("14", cx);
             window.focus(&input.focus, cx);
             input
@@ -882,7 +907,7 @@ mod tests {
             settings::init_at(dir.path().join("settings.json"), cx);
         });
         let (input, visual) = cx.add_window_view(|window, cx| {
-            let input = SearchInput::standalone("query", cx);
+            let input = TextInput::standalone("query", cx);
             window.focus(&input.focus, cx);
             input
         });
@@ -924,7 +949,7 @@ mod tests {
             });
         });
         let (input, visual) = cx.add_window_view(|window, cx| {
-            let input = SearchInput::standalone("query", cx);
+            let input = TextInput::standalone("query", cx);
             window.focus(&input.focus, cx);
             input
         });
@@ -953,14 +978,8 @@ mod tests {
     #[gpui::test]
     fn utf16_composition_and_commit_preserve_surrogate_pairs(cx: &mut TestAppContext) {
         cx.update(theme::init);
-        let (input, visual) = cx.add_window_view(|_, cx| {
-            SearchInput::new(
-                "query",
-                super::cursor::Owner::Find,
-                super::cursor::Targets::default(),
-                cx,
-            )
-        });
+        let (input, visual) =
+            cx.add_window_view(|_, cx| TextInput::with_external_caret("query", |_| {}, cx));
         visual.update(|window, cx| {
             input.update(cx, |input, cx| {
                 input.set("a🦀z", cx);

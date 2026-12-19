@@ -1,21 +1,6 @@
 use super::*;
 use crate::interaction::Command;
 
-/// Ctrl on Windows/Linux, Option on macOS. Do not treat AltGr or combined
-/// command modifiers as word editing.
-pub(super) fn word_modifier(key: &Keystroke) -> bool {
-    word_modifier_for_platform(key, cfg!(target_os = "macos"))
-}
-
-fn word_modifier_for_platform(key: &Keystroke, macos: bool) -> bool {
-    !key.modifiers.platform
-        && if macos {
-            key.modifiers.alt && !key.modifiers.control
-        } else {
-            key.modifiers.control && !key.modifiers.alt
-        }
-}
-
 impl Editor {
     pub(super) fn deselect(&mut self, cx: &mut Context<Self>) {
         if self.vim.is_visual() {
@@ -236,7 +221,7 @@ impl Editor {
         }
         let table_delete =
             command && select && key.key == "backspace" && self.cell_at(self.cursor).is_some();
-        if word_modifier(key)
+        if text_input::word_modifier(key)
             && !table_delete
             && matches!(key.key.as_str(), "left" | "right" | "backspace" | "delete")
         {
@@ -555,23 +540,6 @@ impl EntityInputHandler for Editor {
 mod tests {
     use super::Editor;
     use gpui::{AppContext, EntityInputHandler, IntoElement, TestAppContext, point, px, size};
-
-    #[test]
-    fn word_modifiers_are_platform_specific_and_do_not_capture_altgr() {
-        for (key, linux, macos) in [
-            ("ctrl-left", true, false),
-            ("ctrl-shift-right", true, false),
-            ("alt-left", false, true),
-            ("alt-shift-right", false, true),
-            ("ctrl-alt-left", false, false),
-            ("cmd-left", false, false),
-            ("cmd-alt-left", false, false),
-        ] {
-            let key = gpui::Keystroke::parse(key).unwrap();
-            assert_eq!(super::word_modifier_for_platform(&key, false), linux);
-            assert_eq!(super::word_modifier_for_platform(&key, true), macos);
-        }
-    }
 
     #[gpui::test]
     fn typed_pairs_skip_delete_and_keep_paste_literal(cx: &mut TestAppContext) {

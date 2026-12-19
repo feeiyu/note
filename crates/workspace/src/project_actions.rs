@@ -2,6 +2,7 @@
 use super::*;
 use gpui::prelude::*;
 use std::path::{Component, Path};
+use text_input::TextInput;
 
 const WHITEBOARD_SUFFIX: &str = ".excalidraw.md";
 
@@ -26,7 +27,7 @@ actions!(
 );
 
 pub(super) struct NameEdit {
-    input: Entity<editor::TextInput>,
+    input: Entity<TextInput>,
     operation: NameOperation,
     failed_name: Option<String>,
     reveal: std::cell::Cell<bool>,
@@ -475,8 +476,7 @@ impl Workspace {
             return;
         };
         let input = cx.new(|cx| {
-            editor::TextInput::standalone("", cx)
-                .with_font_size(super::project_panel::NAME_FONT_SIZE)
+            TextInput::standalone("", cx).with_font_size(super::project_panel::NAME_FONT_SIZE)
         });
         if rename {
             input.update(cx, |input, cx| {

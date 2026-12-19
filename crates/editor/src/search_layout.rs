@@ -3,7 +3,6 @@ use gpui::{Div, Stateful};
 use ui::{Icon, icon_button};
 
 pub(super) const INPUT_HEIGHT: f32 = 32.;
-pub(super) const TEXT_HEIGHT: f32 = 20.;
 pub(super) const ACTION_WIDTH: f32 = 256.;
 pub(super) const COMPACT_ACTION_WIDTH: f32 = 80.;
 

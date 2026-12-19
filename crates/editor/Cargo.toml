@@ -15,6 +15,7 @@ percent-encoding.workspace = true
 url.workspace = true
 i18n.workspace = true
 text.workspace = true
+text_input.workspace = true
 note_comments.workspace = true
 language.workspace = true
 theme.workspace = true

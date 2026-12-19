@@ -12,6 +12,7 @@ cargo build --locked -p note
 仅运行本次补充的交互链路：
 
 ```sh
+cargo test --locked -p text_input
 cargo test --locked -p editor input_tests
 cargo test --locked -p editor interaction::tests
 cargo test --locked -p workspace
@@ -55,7 +56,7 @@ xdotool、截图定位、保存重试、闪烁等待服务的逻辑不迁入产�
 | `workspace_smoke.py` | 事件订阅与独立撤销、非活动脏标签关闭保护值得补充；重复路径及 Enter 锚点已有测试 | `workspace/src/workspace.rs::tabs_keep_independent_edits_undo_and_inactive_close_protection`；`editor/src/navigation.rs` |
 | 同上：表格悬停行列操作 | 固定像素猜按钮不可靠；改为绘制边界定位，实际鼠标点击，校验目标与撤销 | `editor/src/interaction.rs::table_hover_actions_edit_the_target_and_undo` |
 | `settings_smoke.py` | 持久化、单例窗口、字段独立修改、关闭后焦点、Tab 宽度与 Vim 默认值已有更细测试，删除重复脚本 | `settings/src/lib.rs`、`settings_ui/src/settings_window.rs`、`workspace/src/workspace.rs`、`editor/src/input.rs` |
-| `typography_smoke.py`、`interface_smoke.py` | 字体、缩放、布局、IME、设置保存及恢复已有 GPUI 测试，删除重复脚本 | `editor/src/typography_tests.rs`、`settings_ui/src/settings_window.rs` |
+| `typography_smoke.py`、`interface_smoke.py` | 字体、缩放、布局、IME、设置保存及恢复已有 GPUI 测试，删除重复脚本 | `editor/src/typography_tests.rs`、`text_input/src/lib.rs`、`settings_ui/src/settings_window.rs` |
 | `vim_smoke.py` | 两种文档模式下的 Visual/Normal/Insert、撤销和输入门控已覆盖，删除 | `editor/src/vim.rs::modal_keys_selection_and_input_gating` 等 |
 | `image_navigation_smoke.py` | EOF 图片出入、可见光标、输入和撤销已有覆盖，删除 | `editor/src/images.rs` |
 | `scrollbar_smoke.py` | 闲置隐藏、悬停显示、拖出释放、选区保持、长行滚动和 EOF 已覆盖，删除 | `editor/src/surface.rs` 的 scrollbar/wrapped_single_line/down_at_trailing_preview 测试；`editor/src/scrollbar.rs` |

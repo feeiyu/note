@@ -1,6 +1,5 @@
 //! File-local search, following Zed's query/replacement toolbar interaction.
 use super::*;
-use crate::search_input::SearchInput;
 use gpui::prelude::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -77,8 +76,8 @@ fn find(text: &str, query: &Query) -> Result<Vec<Match>, String> {
 pub(crate) struct Search {
     pub(super) open: bool,
     replace: bool,
-    query: Entity<SearchInput>,
-    replacement: Entity<SearchInput>,
+    query: Entity<TextInput>,
+    replacement: Entity<TextInput>,
     options: Query,
     requested: Option<(u64, Query)>,
     ready: bool,
@@ -99,10 +98,12 @@ pub(crate) struct Search {
 impl Search {
     pub fn new(targets: cursor::Targets, cx: &mut Context<Editor>) -> Self {
         let query = cx.new(|cx| {
-            SearchInput::new("", cursor::Owner::Find, targets.clone(), cx).localized("search.find")
+            TextInput::with_external_caret("", targets.clone().input_caret(cursor::Owner::Find), cx)
+                .localized("search.find")
         });
         let replacement = cx.new(|cx| {
-            SearchInput::new("", cursor::Owner::Replace, targets, cx).localized("search.replace")
+            TextInput::with_external_caret("", targets.input_caret(cursor::Owner::Replace), cx)
+                .localized("search.replace")
         });
         for input in [&query, &replacement] {
             cx.observe(input, |_, _, cx| cx.notify()).detach();
@@ -1097,6 +1098,60 @@ mod tests {
         editor.search.matches = find(&editor.buffer.rope().to_string(), &query).unwrap();
         editor.search.requested = Some((editor.buffer.snapshot().revision, query));
         editor.search.ready = true;
+    }
+
+    #[gpui::test]
+    fn find_and_replace_publish_ime_selection_to_the_shared_caret(cx: &mut gpui::TestAppContext) {
+        use crate::cursor::Owner;
+        use gpui::EntityInputHandler;
+
+        cx.update(theme::init);
+        let (editor, visual) = cx.add_window_view(|window, cx| {
+            let editor = Editor::with_contents(None, "正文", cx);
+            window.focus(&editor.focus, cx);
+            editor
+        });
+        let (query, replacement) = editor.read_with(visual, |e, _| {
+            (e.search.query.clone(), e.search.replacement.clone())
+        });
+        for (key, field, owner) in [
+            ("ctrl-h", query, Owner::Find),
+            ("tab", replacement, Owner::Replace),
+        ] {
+            visual.simulate_keystrokes(key);
+            visual.update(|window, cx| {
+                field.update(cx, |input, cx| {
+                    input.replace_and_mark_text_in_range(None, "中🦀文", Some(1..3), window, cx);
+                });
+            });
+            // While composing, Escape belongs to the IME, not the search bar.
+            visual.simulate_keystrokes("escape");
+            visual.update(|window, cx| {
+                let target = editor.read(cx).cursor_targets.focused(window).unwrap();
+                assert!(target.activity.owner == owner && target.activity.composing);
+                assert_eq!((target.activity.anchor, target.activity.cursor), (1, 2));
+                field.update(cx, |input, cx| {
+                    assert_eq!(target.activity.revision, input.revision());
+                    let ime = input
+                        .bounds_for_range(3..3, target.viewport.bounds, window, cx)
+                        .unwrap();
+                    assert_eq!(target.position.unwrap().x, ime.origin.x);
+                    input.replace_text_in_range(None, "中文", window, cx);
+                });
+            });
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                let target = editor.read(cx).cursor_targets.focused(window).unwrap();
+                assert!(target.activity.owner == owner && !target.activity.composing);
+                assert_eq!((target.activity.anchor, target.activity.cursor), (2, 2));
+            });
+        }
+        visual.simulate_keystrokes("escape");
+        visual.update(|window, cx| {
+            let e = editor.read(cx);
+            assert!(e.focus.is_focused(window));
+            assert_eq!(e.buffer.rope().to_string(), "正文");
+        });
     }
 
     #[gpui::test]

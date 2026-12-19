@@ -112,6 +112,33 @@ pub(crate) struct Caret {
 }
 
 impl Targets {
+    pub(super) fn input_caret(self, owner: Owner) -> impl Fn(text_input::CaretLayout) {
+        move |layout| {
+            self.publish(Target {
+                focus: layout.focus,
+                position: Some(layout.caret.origin),
+                block_content: None,
+                additional: Default::default(),
+                activity: Activity {
+                    owner,
+                    revision: layout.revision,
+                    cursor: layout.cursor,
+                    anchor: layout.anchor,
+                    primary_id: 0,
+                    cursor_set_epoch: 0,
+                    composing: layout.composing,
+                },
+                viewport: Viewport {
+                    bounds: layout.bounds,
+                    clip: layout.bounds,
+                    scroll: layout.scroll,
+                    caret_size: layout.caret.size,
+                    source_mode: false,
+                },
+            });
+        }
+    }
+
     pub fn publish(&self, target: Target) {
         let mut targets = self.0.borrow_mut();
         if let Some(old) = targets

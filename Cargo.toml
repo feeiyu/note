@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/file_paths", "crates/i18n", "crates/release_channel", "crates/text", "crates/note_comments", "crates/language", "crates/theme", "crates/settings", "crates/settings_ui", "crates/ui", "crates/mermaid", "crates/media", "crates/image_hosting", "crates/pdf_export", "crates/drawing", "crates/drawing_ui", "crates/vim", "crates/editor", "crates/onboarding", "crates/workspace", "crates/note"]
+members = ["crates/file_paths", "crates/i18n", "crates/release_channel", "crates/text", "crates/note_comments", "crates/language", "crates/theme", "crates/settings", "crates/settings_ui", "crates/ui", "crates/text_input", "crates/mermaid", "crates/media", "crates/image_hosting", "crates/pdf_export", "crates/drawing", "crates/drawing_ui", "crates/vim", "crates/editor", "crates/onboarding", "crates/workspace", "crates/note"]
 default-members = ["crates/note"]
 resolver = "2"
 
@@ -24,6 +24,7 @@ theme = { path = "crates/theme" }
 settings = { path = "crates/settings" }
 settings_ui = { path = "crates/settings_ui" }
 ui = { path = "crates/ui" }
+text_input = { path = "crates/text_input" }
 mermaid = { path = "crates/mermaid" }
 media = { path = "crates/media" }
 image_hosting = { path = "crates/image_hosting" }

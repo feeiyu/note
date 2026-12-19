@@ -19,7 +19,7 @@ impl Editor {
         let command = modifiers.platform && !modifiers.control && !modifiers.alt;
         let plain = !modifiers.platform && !modifiers.control && !modifiers.alt;
         let motion = match key.key.as_str() {
-            "left" | "right" if crate::input::word_modifier(key) => Word,
+            "left" | "right" if text_input::word_modifier(key) => Word,
             "left" | "right" if command => LineEdge,
             "left" | "right" if plain => Character,
             "up" | "down" if command => DocumentEdge,

@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::*;
 use i18n::t;
 use settings::{Appearance, PreviewEditMode, PreviewEditTrigger, PreviewKind};
+use text_input::TextInput;
 use theme::BlockMargin;
 use ui::{platform_window, window_frame, window_icon};
 
@@ -1306,18 +1307,18 @@ pub struct SettingsWindow {
     option_scroll: ScrollHandle,
     original: Option<AnyWindowHandle>,
     focus: FocusHandle,
-    search: Entity<editor::TextInput>,
+    search: Entity<TextInput>,
     last_query: String,
     page: Page,
     scroll: ScrollHandle,
     sidebar_scroll: ScrollHandle,
     drag_pending: bool,
     options_open: Option<Field>,
-    font_search: Entity<editor::TextInput>,
+    font_search: Entity<TextInput>,
     menu_cursor: usize,
     menu_focus: FocusHandle,
     last_font_query: String,
-    number_input: Entity<editor::TextInput>,
+    number_input: Entity<TextInput>,
     number_open: Option<Field>,
     shortcut_recorder: shortcuts_page::Recorder,
     _font_subscription: Subscription,
@@ -1326,12 +1327,11 @@ pub struct SettingsWindow {
 
 impl SettingsWindow {
     fn new(original: Option<AnyWindowHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search =
-            cx.new(|cx| editor::TextInput::standalone("", cx).localized("settings.search"));
+        let search = cx.new(|cx| TextInput::standalone("", cx).localized("settings.search"));
         let font_search =
-            cx.new(|cx| editor::TextInput::standalone("", cx).localized("settings.search_fonts"));
+            cx.new(|cx| TextInput::standalone("", cx).localized("settings.search_fonts"));
         let number_input = cx.new(|cx| {
-            editor::TextInput::standalone("", cx)
+            TextInput::standalone("", cx)
                 .localized("settings.enter_value")
                 .centered(13.)
         });

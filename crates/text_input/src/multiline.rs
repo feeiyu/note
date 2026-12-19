@@ -21,8 +21,8 @@ impl Multiline {
     }
 }
 
-impl SearchInput {
-    pub(crate) fn paragraph(
+impl TextInput {
+    pub fn paragraph(
         placeholder: &'static str,
         scroll: ScrollHandle,
         cx: &mut Context<Self>,
@@ -40,7 +40,7 @@ impl SearchInput {
         input
     }
 
-    pub(crate) fn reveal_paragraph(&mut self, cx: &mut Context<Self>) {
+    pub fn reveal_paragraph(&mut self, cx: &mut Context<Self>) {
         if let Some(field) = &mut self.multiline {
             field.revealed = None;
         }

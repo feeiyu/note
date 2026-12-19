@@ -12,7 +12,7 @@ pub(super) struct Recorder {
     focus: FocusHandle,
     pub(super) draft: Option<Draft>,
     /// Filters this page by command name, context, or keys.
-    pub(super) search: Entity<editor::TextInput>,
+    pub(super) search: Entity<TextInput>,
     _interceptor: Subscription,
     _search: Subscription,
 }
@@ -66,8 +66,7 @@ impl Recorder {
                 }
             });
         });
-        let search =
-            cx.new(|cx| editor::TextInput::standalone("", cx).localized("shortcuts.search"));
+        let search = cx.new(|cx| TextInput::standalone("", cx).localized("shortcuts.search"));
         // Observers also fire for caret and focus changes; only a new query
         // should cancel an edit in progress.
         let mut last_query = String::new();

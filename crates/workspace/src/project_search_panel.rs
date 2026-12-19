@@ -4,7 +4,7 @@ use crate::docks::Panel;
 use crate::project_search::{
     self, MatchIndex, Options, Query, Replace, ReplaceReport, Results, Scope,
 };
-use editor::{SearchMatchOption, TextInput};
+use editor::SearchMatchOption;
 use gpui::prelude::*;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -15,6 +15,7 @@ use std::{
     },
     time::Duration,
 };
+use text_input::TextInput;
 use ui::Icon;
 
 #[cfg(test)]

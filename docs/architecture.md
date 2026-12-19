@@ -8,6 +8,7 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 | [`note`](../crates/note/src/main.rs) | 应用启动、安装资源、初始化图形平台 |
 | [`workspace`](../crates/workspace/src/workspace.rs) · [`onboarding`](../crates/onboarding) | 窗口、标签、目录、会话；启动引导和欢迎页视图 |
 | [`editor`](../crates/editor/src/lib.rs) | 编辑、选区、输入法、可见区排版和后台任务调度 |
+| [`text_input`](../crates/text_input/src/lib.rs) | 通用单行和多行输入框，管理各自的选区、输入法组合和撤销历史；与正文共享按词移动的修饰键规则 |
 | [`text`](../crates/text) · [`language`](../crates/language) · [`vim`](../crates/vim) | 文本缓冲区与快照、语法与源码映射、Vim 命令和移动规则；不依赖主题 |
 | [`media`](../crates/media/README.md) · [`mermaid`](../crates/mermaid) | 图片与附件、预览缓存和查看器；独立的 Mermaid 布局、SVG 生成与栅格化 |
 | [`image_hosting`](../crates/image_hosting/src/lib.rs) | 图床服务接口、图片传输计划、下载到本地、链接检查、发布副本；复用 `media` 的受限读取、解码和附件写入，不依赖编辑器或工作区 |
@@ -21,6 +22,11 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 纯文本文件复用编辑器的源码显示和输入，在不启动 Markdown 语法分析的情况下工作。
 内嵌媒体由编辑器调度；独立图片标签由工作区持有。两者使用同一个受限的图片加载器和查看器，
 区别只在展示位置：独立图片留在文档正文区域，从 Markdown 展开的图片覆盖整个工作区。
+
+设置窗口、工作区查找、评论和属性表单使用 `text_input` 自行绘制和闪烁光标。
+文档查找和替换框则在绘制时把光标位置、选区、焦点和输入法状态交给 `editor`，
+由它在正文与输入框之间切换同一个动画光标。搜索和 Vim 命令仍由 `editor` 处理。
+`text_input` 不依赖 `editor`；`settings_ui` 仅在快捷键测试中依赖 `editor`。
 
 GPUI 输入接入及语法分层参考 [GPUI 输入示例](https://github.com/zed-industries/gpui/blob/66c3bc717f3930b216031296cecaadd5b5f78767/crates/gpui/examples/input.rs)
 与 [Zed language](https://github.com/zed-industries/zed/tree/main/crates/language)。

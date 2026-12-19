@@ -3,6 +3,7 @@ use super::*;
 use crate::commands::{Category, Command, Item, MenuAction};
 use gpui::prelude::*;
 use std::ops::Range;
+use text_input::TextInput;
 
 actions!(command_palette, [Toggle]);
 
@@ -26,7 +27,7 @@ fn toggle_key() -> &'static str {
 }
 
 pub(super) struct Palette {
-    input: Entity<editor::TextInput>,
+    input: Entity<TextInput>,
     return_focus: Option<FocusHandle>,
     candidates: Vec<Candidate>,
     query: String,
@@ -238,9 +239,8 @@ impl Workspace {
         self.docks.dismiss();
         self.window_drag_pending = false;
         let return_focus = window.focused(cx);
-        let input = cx.new(|cx| {
-            editor::TextInput::standalone("", cx).localized("command_palette.placeholder")
-        });
+        let input =
+            cx.new(|cx| TextInput::standalone("", cx).localized("command_palette.placeholder"));
         let focus = input.read(cx).focus.clone();
         let input_observer = cx.observe(&input, |workspace, input, cx| {
             let Some(palette) = &mut workspace.command_palette else {
