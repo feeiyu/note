@@ -2671,6 +2671,15 @@ impl Editor {
         self.table_hover = None;
         window.focus(&self.focus, cx);
         if event.modifiers.alt
+            && event.modifiers.shift
+            && event.modifiers.number_of_modifiers() == 2
+            && event.click_count == 1
+        {
+            self.begin_column_selection(event.position);
+            cx.stop_propagation();
+            return;
+        }
+        if event.modifiers.alt
             && event.modifiers.number_of_modifiers() == 1
             && event.click_count == 1
             && !self.vim.is_visual()
@@ -2989,6 +2998,10 @@ impl Render for Editor {
                                                 MouseButton::Left,
                                                 cx.listener(
                                                     |editor, event: &MouseUpEvent, _, cx| {
+                                                        if editor.dragging && matches!(editor.selection_drag, Some(selection::SelectionDrag::Column(_))) {
+                                                            editor.update_column_selection(event.position, true, cx);
+                                                            cx.notify();
+                                                        }
                                                         if editor.dragging && editor.writing_enabled(WritingMode::Typewriter) {
                                                             // Defer centering until the pointer stops anchoring a selection.
                                                             editor.caret_reveal.get_or_insert(CaretReveal::KeepVisible { wrap_end: false });

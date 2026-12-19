@@ -295,7 +295,7 @@ impl Editor {
     }
 
     pub(crate) fn vertical_position(&self, down: bool) -> usize {
-        self.vertical_position_from(self.cursor, down, &mut None)
+        self.vertical_position_from(self.cursor, down, &mut None, &mut None)
             .unwrap_or(self.cursor)
     }
 
@@ -324,14 +324,15 @@ impl Editor {
         head: usize,
         down: bool,
         goal: &mut Option<usize>,
+        goal_x: &mut Option<Pixels>,
     ) -> Option<usize> {
-        if let Some(position) = self.table_vertical_from(head, down) {
+        if let Some(position) = self.table_vertical_from(head, down, goal_x) {
             return (position != head).then_some(position);
         }
         if let Some(range) = self.block_preview_range(head) {
             return Some(self.step_past_preview(head, range, down));
         }
-        self.text_vertical_from(head, down, goal, |_| false)
+        self.text_vertical_from(head, down, goal, goal_x, |_| false)
     }
 
     /// Text-only origin. Keep wrapped-line navigation for painted rows, but
@@ -341,10 +342,11 @@ impl Editor {
         head: usize,
         down: bool,
         goal: &mut Option<usize>,
+        goal_x: &mut Option<Pixels>,
         mut plain_row: impl FnMut(usize) -> bool,
     ) -> Option<usize> {
         let rope = self.buffer.rope();
-        if let Some(position) = self.painted_vertical_from(head, down) {
+        if let Some(position) = self.painted_vertical_from(head, down, goal_x) {
             return Some(position);
         }
         let snapshot = self.buffer.snapshot();
@@ -384,7 +386,12 @@ impl Editor {
         Some(self.vertical_source_target(at, plain_row(next)))
     }
 
-    pub(super) fn painted_vertical_from(&self, position: usize, down: bool) -> Option<usize> {
+    pub(super) fn painted_vertical_from(
+        &self,
+        position: usize,
+        down: bool,
+        goal_x: &mut Option<Pixels>,
+    ) -> Option<usize> {
         let rope = self.buffer.rope();
         let byte = rope.char_to_byte(position);
         if let Some(item) = self.painted.iter().rev().find(|item| item.contains(byte)) {
@@ -393,6 +400,7 @@ impl Editor {
             // edge, fractional heights can round the hit back to this line.
             let mut target = self.caret_position(item, byte)
                 + point(px(0.), line_height * if down { 1.5 } else { -0.5 });
+            target.x = *goal_x.get_or_insert(target.x);
             if down && target.y >= item.origin.y + item.layout.height() {
                 // A raster preview below its last source line is not text.
                 if item.image.is_some()

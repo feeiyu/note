@@ -355,7 +355,11 @@ impl Editor {
                     && self.painted.iter().any(|p| {
                         rows.contains(&p.row)
                             && self
-                                .painted_vertical_from(lines.head(p.row - rows.start), down)
+                                .painted_vertical_from(
+                                    lines.head(p.row - rows.start),
+                                    down,
+                                    &mut None,
+                                )
                                 .is_some_and(|at| {
                                     let expected = if down {
                                         (p.row + 1).min(self.buffer.rope().len_lines() - 1)

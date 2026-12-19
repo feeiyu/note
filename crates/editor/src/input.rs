@@ -226,6 +226,14 @@ impl Editor {
         }
         let command = key.modifiers.control || key.modifiers.platform;
         let select = key.modifiers.shift;
+        if self.has_multi_cursor()
+            && self.vim.accepts_text()
+            && self.marked.is_none()
+            && self.multi_cursor_motion(key, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let table_delete =
             command && select && key.key == "backspace" && self.cell_at(self.cursor).is_some();
         if word_modifier(key)
@@ -235,7 +243,7 @@ impl Editor {
             match key.key.as_str() {
                 "left" | "right" => {
                     self.restore_host_endpoints();
-                    let position = self.word_position(key.key == "right");
+                    let position = self.word_position_from(self.cursor, key.key == "right");
                     self.move_host_cursor(position, select, cx);
                 }
                 _ => self.delete_word(key.key == "delete", cx),
@@ -296,14 +304,6 @@ impl Editor {
         } else {
             let row = self.buffer.rope().char_to_line(self.cursor);
             match key.key.as_str() {
-                "left" | "right"
-                    if !select
-                        && !key.modifiers.alt
-                        && self.has_multi_cursor()
-                        && self.marked.is_none() =>
-                {
-                    self.move_cursors_horizontally(key.key == "right", cx);
-                }
                 "left" => {
                     let position = if !select && !self.selection().is_empty() {
                         self.selection().start
@@ -330,7 +330,7 @@ impl Editor {
                     // No adjacent display line: select the rest of this line
                     // just as Shift+Home/End would (including projected text).
                     let position = self
-                        .vertical_position_from(self.cursor, down, &mut None)
+                        .vertical_position_from(self.cursor, down, &mut None, &mut None)
                         .unwrap_or_else(|| {
                             if select {
                                 self.visual_edge(row, down)

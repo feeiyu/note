@@ -1,13 +1,14 @@
 //! Multi-click selection uses the same projected glyphs as painting and hit
 //! testing. Word scans are bounded by the displayed text window, not file size.
+mod column;
+
 use super::*;
 use language::Projection;
 use text::selection_endpoints;
 
-#[derive(Clone)]
-pub(super) struct SelectionDrag {
-    clicks: usize,
-    seed: Range<usize>,
+pub(super) enum SelectionDrag {
+    Text { clicks: usize, seed: Range<usize> },
+    Column(column::ColumnDrag),
 }
 
 pub(super) struct PendingSelectAll {
@@ -192,7 +193,7 @@ impl Editor {
         };
         self.place_mouse_selection(hit, anchor, Some(reveal), cx);
         self.dragging = true;
-        self.selection_drag = Some(SelectionDrag {
+        self.selection_drag = Some(SelectionDrag::Text {
             clicks: 1,
             seed: anchor..anchor,
         });
@@ -332,7 +333,7 @@ impl Editor {
         self.adopt_host_selection();
         self.marked = None;
         self.dragging = true;
-        self.selection_drag = Some(SelectionDrag { clicks, seed });
+        self.selection_drag = Some(SelectionDrag::Text { clicks, seed });
         self.caret_reveal = None;
         self.request_analysis(false);
         cx.notify();
@@ -345,7 +346,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(bounds), Some(drag)) = (self.bounds, self.selection_drag.clone()) else {
+        let Some(bounds) = self.bounds else {
             return;
         };
         // Scroll by the pointer's distance beyond the viewport, not by the
@@ -371,14 +372,22 @@ impl Editor {
         } else if point.y >= bounds.bottom() {
             point.y = (bounds.bottom() - px(1.)).max(bounds.top());
         }
-        if drag.clicks == 1 {
-            if let Some(hit) = self.mouse_hit(point) {
-                self.restore_host_endpoints();
-                self.place_mouse_selection(hit, drag.seed.start, None, cx);
+        let (clicks, seed) = match self.selection_drag.as_ref() {
+            Some(SelectionDrag::Text { clicks, seed }) => (*clicks, seed.clone()),
+            Some(SelectionDrag::Column(_)) => {
+                self.update_column_selection(point, false, cx);
                 return;
             }
-        } else if let Some(target) = self.multi_range(point, drag.clicks) {
-            (self.anchor, self.cursor) = selection_endpoints(&drag.seed, &target);
+            None => return,
+        };
+        if clicks == 1 {
+            if let Some(hit) = self.mouse_hit(point) {
+                self.restore_host_endpoints();
+                self.place_mouse_selection(hit, seed.start, None, cx);
+                return;
+            }
+        } else if let Some(target) = self.multi_range(point, clicks) {
+            (self.anchor, self.cursor) = selection_endpoints(&seed, &target);
             self.adopt_host_selection();
             self.marked = None;
             self.request_analysis(false);

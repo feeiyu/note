@@ -1,6 +1,7 @@
 //! Additional selections use half-open source character ranges, even in Vim
 //! Visual mode. The primary endpoints still own scrolling and platform input.
 pub(super) mod lines;
+mod motion;
 
 use super::*;
 use crate::vim_edit::{BLOCK_REGISTER, CHAR_REGISTER, LINE_REGISTER, RegisterParts};
@@ -22,6 +23,8 @@ pub(super) struct MultiCursor {
     cursors: CursorSet,
     block: Option<(crate::vim_block::BlockSelection, Range<usize>)>,
     primary_goal: Option<usize>,
+    // Screen x by cursor identity during consecutive vertical arrow movements.
+    vertical_x: std::collections::HashMap<u64, Pixels>,
     primary_id: u64,
     next_id: u64,
     epoch: u64,
@@ -145,7 +148,7 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end || a.start == b.start
 }
 
-fn grapheme_start(rope: &Rope, position: usize) -> usize {
+pub(super) fn grapheme_start(rope: &Rope, position: usize) -> usize {
     let previous = text::grapheme_boundary(rope, position, false);
     if text::grapheme_boundary(rope, previous, true) == position {
         position
@@ -380,6 +383,7 @@ impl Editor {
 
     fn install_cursors(&mut self, mut cursors: Vec<Cursor>) {
         self.multi_cursor.block = None;
+        self.multi_cursor.vertical_x.clear();
         self.multi_cursor.epoch = self.multi_cursor.epoch.wrapping_add(1);
         for cursor in &mut cursors {
             if cursor.endpoints.id == 0 {
@@ -682,7 +686,7 @@ impl Editor {
         }
     }
 
-    fn can_add_cursors(&self) -> bool {
+    pub(super) fn can_add_cursors(&self) -> bool {
         self.can_edit_document()
             && self.code_language.is_none()
             && self.marked.is_none()
@@ -1029,34 +1033,6 @@ impl Editor {
             return;
         }
         self.edit_cursors(ranges, text, false, cx);
-    }
-
-    pub(super) fn move_cursors_horizontally(&mut self, forward: bool, cx: &mut Context<Self>) {
-        use ::vim::Motion::{Left, Right};
-        if self.move_lines(if forward { Right } else { Left }, 1, cx) {
-            return;
-        }
-        let endpoints = self
-            .cursor_endpoints()
-            .zip(self.cursor_ranges())
-            .map(|(e, range)| {
-                let position = if range.is_empty() {
-                    self.visual_step_from(range.start, forward)
-                } else if forward {
-                    range.end
-                } else {
-                    range.start
-                };
-                e.collapse(if self.editable_cursor_range(&(position..position)) {
-                    position
-                } else {
-                    range.start
-                })
-            })
-            .collect();
-        self.finish_vim_change();
-        self.install_cursor_endpoints(endpoints);
-        self.cursor_set_changed(true, cx);
     }
 
     pub(super) fn delete_at_cursors(&mut self, backward: bool, word: bool, cx: &mut Context<Self>) {

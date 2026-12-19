@@ -791,6 +791,11 @@ impl TextLayout {
         self.cursor_index_at(point, false)
     }
 
+    pub(super) fn visual_line_at(&self, y: Pixels) -> usize {
+        ((y / px(self.line_height)).floor().max(0.) as usize)
+            .min(self.visuals.len().saturating_sub(1))
+    }
+
     pub(super) fn cursor_index_at(&self, point: Point<Pixels>, block: bool) -> usize {
         if let Some(prediction) = self.prediction() {
             let part = prediction
@@ -810,14 +815,23 @@ impl TextLayout {
                     .cursor_index_at(point - part.origin, block)
                     .min(part.source.len());
         }
-        let index = ((point.y / px(self.line_height)).floor().max(0.) as usize)
-            .min(self.visuals.len().saturating_sub(1));
+        let index = self.visual_line_at(point.y);
         let visual = &self.visuals[index];
         let line = &self.lines[visual.line];
-        let local = line
-            .unwrapped_layout
-            .closest_index_for_x(point.x + visual.x - visual.shift)
-            .clamp(visual.bytes.start, visual.bytes.end);
+        let shaped = &line.unwrapped_layout;
+        let x = point.x + visual.x - visual.shift;
+        let mut local = shaped.closest_index_for_x(x);
+        // GPUI can return EOF for any x past the final glyph's origin.
+        // Even a round trip through window coordinates can cross that edge
+        // by a fraction of a pixel. Hit the nearer side of the last glyph.
+        if local == line.len()
+            && x < shaped.width
+            && let Some(last) = shaped.runs.iter().rev().find_map(|run| run.glyphs.last())
+            && x - last.position.x < shaped.width - x
+        {
+            local = last.index;
+        }
+        let local = local.clamp(visual.bytes.start, visual.bytes.end);
         let local = visual.bytes.start
             + Self::cursor_byte(
                 &line.text[visual.bytes.clone()],

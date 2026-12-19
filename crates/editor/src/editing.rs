@@ -308,7 +308,7 @@ impl Editor {
     }
 
     pub(crate) fn project_display_row(&self, row: usize, column: usize) -> (usize, Projection) {
-        self.project_row_inner(row, column, false, Some(self.cursor))
+        self.project_row_inner(row, column, false, Some(self.display_caret()))
     }
 
     fn project_row_inner(
@@ -1091,20 +1091,20 @@ impl Editor {
         result
     }
 
-    pub(super) fn word_position(&self, forward: bool) -> usize {
+    pub(super) fn word_position_from(&self, at: usize, forward: bool) -> usize {
         if let Some(range) = self.code_language_range() {
-            return text::word_boundary(self.buffer.rope(), self.cursor, forward)
+            return text::word_boundary(self.buffer.rope(), at, forward)
                 .clamp(range.start, range.end);
         }
         if self.source_mode {
-            return text::word_boundary(self.buffer.rope(), self.cursor, forward);
+            return text::word_boundary(self.buffer.rope(), at, forward);
         }
-        if let Some(position) = self.media_preview_step(forward) {
+        if let Some(position) = self.media_preview_step_from(at, forward) {
             return position;
         }
-        self.projected_word_range(self.cursor, forward)
+        self.projected_word_range(at, forward)
             .map(|range| if forward { range.end } else { range.start })
-            .unwrap_or_else(|| self.visual_step(forward))
+            .unwrap_or_else(|| self.visual_step_from(at, forward))
     }
 
     pub(super) fn delete_word(&mut self, forward: bool, cx: &mut Context<Self>) {

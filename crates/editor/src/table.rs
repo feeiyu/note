@@ -331,7 +331,12 @@ impl Editor {
         self.visual_edge_from(position, row, !forward)
     }
 
-    pub(super) fn table_vertical_from(&self, position: usize, down: bool) -> Option<usize> {
+    pub(super) fn table_vertical_from(
+        &self,
+        position: usize,
+        down: bool,
+        goal_x: &mut Option<Pixels>,
+    ) -> Option<usize> {
         let (table, cell) = self.cell_at(position)?;
         let rope = self.buffer.rope();
         let byte = rope.char_to_byte(position);
@@ -341,7 +346,7 @@ impl Editor {
                 && p.contains(byte)
         });
         if let Some(item) = painted {
-            let target = self.caret_position(item, byte)
+            let mut target = self.caret_position(item, byte)
                 + point(
                     px(0.),
                     px(if down {
@@ -350,6 +355,7 @@ impl Editor {
                         -item.layout.line_height()
                     }),
                 );
+            target.x = *goal_x.get_or_insert(target.x);
             // The text layout, not the row's padded (possibly taller) rectangle,
             // determines whether another visual line exists in this cell.
             if target.y >= item.origin.y && target.y < item.origin.y + item.layout.height() {
@@ -360,8 +366,8 @@ impl Editor {
         let Some(next) = next else {
             return Some(self.table_exit_position(position, &table, down, true));
         };
-        if let (Some(item), Some(target)) = (
-            painted,
+        if let (Some(x), Some(target)) = (
+            *goal_x,
             self.painted.iter().find(|p| {
                 p.row == next.row && p.table.as_ref().is_some_and(|(_, c)| *c == next.column)
             }),
@@ -371,7 +377,7 @@ impl Editor {
             } else {
                 target.origin.y + target.layout.height() - px(target.layout.line_height())
             };
-            return Some(self.vertical_hit(target, point(self.caret_position(item, byte).x, y)));
+            return Some(self.vertical_hit(target, point(x, y)));
         }
         // Offscreen targets have no layout: retain a visible character offset,
         // never a raw source column (which may land in a delimiter or another cell).
@@ -516,7 +522,7 @@ impl Editor {
                 let end = self.buffer.rope().char_to_byte(self.line_end(row));
                 (end..end, String::new(), None)
             },
-            |cell| self.cell_source(cell, self.cursor),
+            |cell| self.cell_source(cell, self.display_caret()),
         );
         let cursor = self.buffer.rope().char_to_byte(self.cursor);
         let pending = (range.start <= cursor && cursor <= range.end)
