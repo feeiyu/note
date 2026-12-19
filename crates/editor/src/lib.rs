@@ -65,12 +65,12 @@ mod vim_edit;
 mod vim_yank;
 mod writing;
 
-pub use comments::CommentSnapshot;
 pub use formatting::Paragraph;
 pub use history::NavigationPoint;
 pub use image_hosting::ImageAction;
 pub use insertion::Block;
 pub use interaction::Command;
+pub use note_comments::CommentSnapshot;
 pub use outline_tree::OutlineFolds;
 pub use recovery::{MAX_RECOVERY_BYTES, RecoverySnapshot, ScrollPosition};
 pub use search_layout::SearchMatchOption;
@@ -203,7 +203,7 @@ pub struct Editor {
     images: ::media::ImageCache,
     drawings: drawing::DrawingCache,
     media_prefetch: media_prefetch::ScrollDirection,
-    media_tasks: media_tasks::Tasks,
+    media_tasks: ::media::PreviewScheduler,
     image_paste: Option<Arc<()>>,
     transfers: image_actions::Transfers,
     mermaid_inspector: Option<mermaid_inspector::Inspection>,

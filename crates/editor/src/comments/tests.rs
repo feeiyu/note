@@ -25,45 +25,6 @@ fn excerpt_collapses_lines_and_truncates_between_graphemes() {
     );
 }
 
-#[test]
-fn binding_updates_only_locate_new_or_changed_ranges() {
-    use note_comments::Review;
-    use std::collections::HashSet;
-    let rope = text::Rope::from_str("abcdef");
-    let mut old = Review::default();
-    let mut add = |r| old.add(&rope, r, Comment::local("initial".into())).unwrap();
-    let (kept, moved, removed) = (add(0..1), add(1..2), add(2..3));
-    let mut next = old.clone();
-    next.threads.swap(0, 2);
-    let t = next.thread_mut(kept).unwrap();
-    t.status = Status::Resolved;
-    t.comments.push(Comment::local("reply".into()));
-    let (positions, forgotten) = super::binding_updates(&old, &next, true, &rope);
-    assert!(positions.is_empty() && forgotten.is_empty());
-    // After a document reload the same review must restore all missing bindings.
-    assert_eq!(
-        super::binding_updates(&old, &next, false, &rope).0,
-        next.locate(&rope)
-    );
-
-    next.threads.retain(|t| t.id != removed);
-    next.reattach(moved, &rope, 3..5).unwrap();
-    let new = next.add(&rope, 5..6, Comment::local("new".into())).unwrap();
-    let (positions, forgotten) = super::binding_updates(&old, &next, true, &rope);
-    assert_eq!(
-        positions,
-        [
-            (moved, Location::Attached(3..5)),
-            (new, Location::Attached(5..6))
-        ]
-        .into()
-    );
-    assert_eq!(
-        forgotten.into_iter().collect::<HashSet<_>>(),
-        [moved, removed].into()
-    );
-}
-
 #[gpui::test]
 fn bubble_tracks_projected_text_not_the_editor_edge(cx: &mut TestAppContext) {
     use gpui::{px, size};
@@ -313,7 +274,7 @@ fn refreshed_comment_cannot_be_overwritten_by_an_older_inline_edit(cx: &mut Test
     editor.update(cx, |e, cx| e.refresh_comments(cx));
     cx.run_until_parked();
     editor.update(cx, |e, cx| {
-        assert_eq!(*e.comments.file, other);
+        assert_eq!(e.comments.session.review().as_ref(), &other);
         e.post_comment(cx);
         assert!(!e.comments.writing());
         assert_eq!(
@@ -379,7 +340,7 @@ fn comments_follow_edits_undo_and_only_write_the_companion(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     let id = editor.update(cx, |e, cx| {
-        let id = e.comments.file.threads[0].id;
+        let id = e.comments.session.review().threads[0].id;
         let expected = start..end;
         assert_eq!(
             e.comments.highlights(0..usize::MAX),
@@ -401,7 +362,7 @@ fn comments_follow_edits_undo_and_only_write_the_companion(cx: &mut TestAppConte
     cx.run_until_parked();
     editor.update(cx, |e, cx| {
         assert!(e.comments.highlights(0..usize::MAX).is_empty());
-        assert_eq!(e.comments.file.threads[0].comments.len(), 2);
+        assert_eq!(e.comments.session.review().threads[0].comments.len(), 2);
         e.write_comment(Change::Status(id, Status::Open), cx);
     });
     cx.run_until_parked();
@@ -410,11 +371,14 @@ fn comments_follow_edits_undo_and_only_write_the_companion(cx: &mut TestAppConte
         let lo = e.buffer.rope().byte_to_char(start);
         let hi = e.buffer.rope().byte_to_char(end);
         e.replace(lo..hi, "", cx);
-        assert_eq!(e.comments.locations[&id], Location::Deleted);
+        assert_eq!(e.comments.session.locations()[&id], Location::Deleted);
         assert!(e.history_step(false, false, cx));
-        assert_eq!(e.comments.locations[&id], Location::Attached(start..end));
+        assert_eq!(
+            e.comments.session.locations()[&id],
+            Location::Attached(start..end)
+        );
         assert!(e.history_step(true, false, cx));
-        assert_eq!(e.comments.locations[&id], Location::Deleted);
+        assert_eq!(e.comments.session.locations()[&id], Location::Deleted);
         e.history_step(false, false, cx);
         e.replace(lo + 1..lo + 1, "新", cx);
         e.save(cx);
@@ -424,11 +388,17 @@ fn comments_follow_edits_undo_and_only_write_the_companion(cx: &mut TestAppConte
     cx.run_until_parked();
     reopened.update(cx, |e, _| {
         assert_eq!(
-            e.comments.locations[&id],
+            e.comments.session.locations()[&id],
             Location::Attached(start..end + "新".len())
         );
-        assert_eq!(e.comments.file.threads[0].original_quote, "🦀 字");
-        assert_eq!(e.comments.file.threads[0].anchor.exact, "🦀新 字");
+        assert_eq!(
+            e.comments.session.review().threads[0].original_quote,
+            "🦀 字"
+        );
+        assert_eq!(
+            e.comments.session.review().threads[0].anchor.exact,
+            "🦀新 字"
+        );
     });
 }
 
@@ -452,17 +422,17 @@ fn external_reload_refuses_wrong_passage_and_manual_reattach_keeps_quote(cx: &mu
     editor.update(cx, |e, cx| e.refresh_from_disk(cx));
     cx.run_until_parked();
     editor.update(cx, |e, cx| {
-        let id = e.comments.file.threads[0].id;
-        assert_eq!(e.comments.locations[&id], Location::Ambiguous);
+        let id = e.comments.session.review().threads[0].id;
+        assert_eq!(e.comments.session.locations()[&id], Location::Ambiguous);
         e.write_comment(Change::Reattach(id, 2.."# 服务端".len()), cx);
     });
     cx.run_until_parked();
     editor.update(cx, |e, _| {
-        let thread = &e.comments.file.threads[0];
+        let thread = &e.comments.session.review().threads[0];
         assert_eq!(thread.original_quote, "请求超时");
         assert_eq!(thread.anchor.exact, "服务端");
         assert!(matches!(
-            e.comments.locations[&thread.id],
+            e.comments.session.locations()[&thread.id],
             Location::Attached(_)
         ));
     });
@@ -518,7 +488,7 @@ fn external_reply_wins_over_stale_write_without_losing_local_draft(cx: &mut Test
             e.comments.draft.as_ref().unwrap().input.read(cx).text,
             "local reply"
         );
-        assert_eq!(*e.comments.file, other);
+        assert_eq!(e.comments.session.review().as_ref(), &other);
         e.post_comment(cx);
     });
     cx.run_until_parked();

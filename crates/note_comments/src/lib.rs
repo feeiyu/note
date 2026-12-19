@@ -1,11 +1,18 @@
 //! File-backed Markdown review threads. Coordinates always address raw source,
 //! not rendered glyphs or the platform input method's UTF-16 offsets.
 mod anchor;
+mod rows;
+mod session;
 pub mod storage;
 
 pub use anchor::{Anchor, Location, Locations};
 use chrono::{DateTime, Utc};
+pub use rows::{Binding, RowRequest, Rows};
 use serde::{Deserialize, Serialize};
+pub use session::{
+    Change, CommentSnapshot, Delete, MessageKey, ReadRequest, Refresh, SavedReview, Session,
+    WriteRequest, WriteResult,
+};
 use std::{collections::HashSet, io, ops::Range};
 use text::Rope;
 pub use uuid::Uuid;

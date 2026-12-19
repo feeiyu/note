@@ -1,10 +1,6 @@
-use super::*;
-use super::{
-    bubbles::CardReveal,
-    rows::{Binding, PanelRows, RowRequest},
-};
+use super::{bubbles::CardReveal, *};
 use gpui::prelude::*;
-use note_comments::Thread;
+use note_comments::{Binding, Rows, Thread};
 use ui::Icon;
 
 fn button(id: impl Into<ElementId>, label: &'static str, theme: &theme::Theme) -> Stateful<Div> {
@@ -146,12 +142,12 @@ impl Editor {
 }
 
 /// A sibling of the document view, mounted only while this tab's dock is open.
-/// The editor remains the owner of drafts, positions and actions. GPUI can
+/// The editor remains the owner of drafts and actions. GPUI can
 /// reuse layout, hit targets and paint for an unchanged panel as a unit.
 struct CommentPanel {
     editor: WeakEntity<Editor>,
     inputs: PanelInputs,
-    rows: Option<PanelRows>,
+    rows: Option<Rows>,
     job: Option<Task<()>>,
 }
 
@@ -165,17 +161,19 @@ impl CommentPanel {
             && !self
                 .rows
                 .as_ref()
-                .is_some_and(|r| r.version.current(&e.comments))
+                .is_some_and(|r| r.current(&e.comments.session))
         {
-            let request = RowRequest::capture(e);
-            let previous = self.rows.as_ref().map(|r| r.order.clone());
+            let request = e
+                .comments
+                .session
+                .row_request(e.buffer.rope(), self.rows.as_ref());
             #[cfg(any(test, feature = "test-support"))]
             e.comments
                 .projected_lists
                 .set(e.comments.projected_lists.get() + 1);
             let task = cx
                 .background_executor()
-                .spawn(async move { request.project(previous) });
+                .spawn(async move { request.project() });
             self.job = Some(cx.spawn(async move |panel, cx| {
                 let rows = task.await;
                 panel.update(cx, |panel, cx| panel.finish(rows, cx)).ok();
@@ -184,18 +182,19 @@ impl CommentPanel {
         changed
     }
 
-    fn finish(&mut self, rows: PanelRows, cx: &mut Context<Self>) {
+    fn finish(&mut self, rows: Rows, cx: &mut Context<Self>) {
         self.job = None;
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
         let e = editor.read(cx);
         let mut redraw = false;
-        if rows.version.current(&e.comments) {
-            redraw = self.rows.as_ref().is_none_or(|old| {
-                !Arc::ptr_eq(&old.version.file, &rows.version.file)
-                    || !Arc::ptr_eq(&old.order, &rows.order)
-            }) || e.comments.reveal.state().needs_layout();
+        if rows.current(&e.comments.session) {
+            redraw = self
+                .rows
+                .as_ref()
+                .is_none_or(|old| !old.same_contents(&rows))
+                || e.comments.reveal.state().needs_layout();
             self.rows = Some(rows);
         }
         // Single flight: while busy, the live editor is our only pending input.
@@ -218,7 +217,7 @@ impl Render for CommentPanel {
             let rows = self
                 .rows
                 .as_ref()
-                .filter(|r| Arc::ptr_eq(&r.version.file, &e.comments.file));
+                .filter(|r| r.matches_review(&e.comments.session));
             e.render_comment_rows(rows, &self.inputs, cx)
         })
     }
@@ -227,7 +226,7 @@ impl Render for CommentPanel {
 impl Editor {
     fn jump_to_comment(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_comment_navigation();
-        let Some(Location::Attached(r)) = self.comments.locations.get(&id) else {
+        let Some(Location::Attached(r)) = self.comments.session.locations().get(&id) else {
             return;
         };
         let rope = self.buffer.rope();
@@ -537,7 +536,7 @@ impl Editor {
 
     fn render_comment_rows(
         &self,
-        projection: Option<&PanelRows>,
+        projection: Option<&Rows>,
         inputs: &PanelInputs,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -548,10 +547,10 @@ impl Editor {
         let theme = theme::theme(cx);
         let mut unhosted = self.comments.draft.as_ref();
         let show = inputs.show_resolved;
-        let threads = &self.comments.file.threads;
+        let threads = &self.comments.session.review().threads;
         let (mut open, mut visible, mut scroll_row) = (0, 0, None);
         let mut list = div().flex_1().min_h_0().flex().flex_col().gap_2().p_2();
-        for &(index, binding) in projection.map_or(&[][..], |p| &p.order[..]) {
+        for &(index, binding) in projection.map_or(&[][..], Rows::order) {
             let thread = &threads[index];
             let composing = unhosted.filter(|d| d.belongs_to(thread));
             if thread.status != Status::Open && !show && composing.is_none() {
@@ -599,22 +598,21 @@ impl Editor {
         #[cfg(feature = "benchmarks")]
         self.comments.rendered_row_count.set(
             projection
-                .filter(|p| p.version.current(&self.comments))
+                .filter(|p| p.current(&self.comments.session))
                 .map(|_| visible),
         );
         if inputs.reveal.needs_layout()
-            && let Some(p) = projection.filter(|p| p.version.current(&self.comments))
+            && let Some(rows) = projection.filter(|p| p.current(&self.comments.session))
         {
-            let version = p.version.clone();
+            let rows = rows.clone();
             let expected = inputs.clone();
             let editor = cx.weak_entity();
             list = list.on_children_prepainted(move |_, window, cx| {
-                let (editor, version, expected) =
-                    (editor.clone(), version.clone(), expected.clone());
+                let (editor, rows, expected) = (editor.clone(), rows.clone(), expected.clone());
                 window.defer(cx, move |_, cx| {
                     editor
                         .update(cx, |e, cx| {
-                            if version.current(&e.comments) && e.panel_inputs() == expected {
+                            if rows.current(&e.comments.session) && e.panel_inputs() == expected {
                                 e.finish_comment_reveal(expected.reveal, scroll_row, cx);
                             }
                         })

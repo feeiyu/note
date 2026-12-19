@@ -255,8 +255,10 @@ impl Comments {
             .visible
             .keys()
             .filter_map(|&thread| {
-                let Location::Attached(bytes) =
-                    self.locations.get(&self.file.threads[thread].id)?
+                let Location::Attached(bytes) = self
+                    .session
+                    .locations()
+                    .get(&self.session.review().threads[thread].id)?
                 else {
                     return None;
                 };
@@ -495,7 +497,7 @@ impl Editor {
             .iter()
             .map(|button| {
                 let index = button.thread;
-                let file = self.comments.file.clone();
+                let file = self.comments.session.review().clone();
                 let id = file.threads[index].id;
                 let tooltip_file = file.clone();
                 let mut bubble = div()
@@ -528,7 +530,7 @@ impl Editor {
                     .on_click(cx.listener(move |e, _, _, cx| {
                         cx.stop_propagation();
                         if e.buffer.snapshot().revision == revision
-                            && Arc::ptr_eq(&file, &e.comments.file)
+                            && Arc::ptr_eq(&file, e.comments.session.review())
                         {
                             e.request_comment_card(id, cx);
                         }

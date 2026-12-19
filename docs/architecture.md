@@ -7,12 +7,13 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 | --- | --- |
 | [`note`](../crates/note/src/main.rs) | 应用启动、安装资源、初始化图形平台 |
 | [`workspace`](../crates/workspace/src/workspace.rs) · [`onboarding`](../crates/onboarding) | 窗口、标签、目录、会话；启动引导和欢迎页视图 |
-| [`editor`](../crates/editor/src/lib.rs) | 输入意图、编辑事务与撤销、选区、输入法、视口和后台任务调度 |
+| [`editor`](../crates/editor/src/lib.rs) | 输入意图、编辑事务与撤销、选区、输入法、视口、评论交互和 GPUI 任务执行 |
 | [`editor_layout`](../crates/editor_layout/src/lib.rs) | 文本排版、软换行、行内媒体、光标与选区几何、命中测试和滚动高度索引 |
 | [`text_input`](../crates/text_input/src/lib.rs) | 通用单行和多行输入框，管理各自的选区、输入法组合和撤销历史；与正文共享按词移动的修饰键规则 |
 | [`language`](../crates/language) | Markdown 语法、源码映射、编辑规则与标题锚点；不依赖 GPUI、编辑器、Vim 或设置 |
 | [`text`](../crates/text) · [`vim`](../crates/vim) | 文本缓冲区与快照、Vim 命令和移动规则；不依赖主题 |
-| [`media`](../crates/media/README.md) · [`mermaid`](../crates/mermaid) | 图片与附件、预览缓存和查看器；独立的 Mermaid 布局、SVG 生成与栅格化 |
+| [`note_comments`](../crates/note_comments/src/lib.rs) | 讨论、锚点与位置历史、列表投影、评论快照和配套文件读写；不依赖 GPUI、编辑器或工作区 |
+| [`media`](../crates/media/README.md) · [`mermaid`](../crates/mermaid) | 图片与附件、预览缓存、任务配额与调度、查看器；独立的 Mermaid 布局、SVG 生成与栅格化 |
 | [`image_hosting`](../crates/image_hosting/src/lib.rs) | 图床服务接口、图片传输计划、下载到本地、链接检查、发布副本；复用 `media` 的受限读取、解码和附件写入，不依赖编辑器或工作区 |
 | [`pdf_export`](../crates/pdf_export) | 将 Markdown 快照与本地资源交给受限的内置 Typst 模板排版，原子写入 PDF；不使用窗口可见区或命令行程序 |
 | [`drawing`](../crates/drawing/README.md) · [`drawing_ui`](../crates/drawing_ui/README.md) | Excalidraw 场景和编辑规则；原生画布和控件 |
@@ -32,7 +33,15 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 `LineEdit` 的范围相对输入源码、光标相对替换文本，两者都以 UTF-8 字节计。
 `editor` 将计划转换为缓冲区字符位置，负责多光标合并和撤销分组；平台输入法接口另用 UTF-16。
 
-内嵌媒体由编辑器调度；独立图片标签由工作区持有。两者使用同一个受限的图片加载器和查看器，
+每个标签的 [`note_comments::Session`](../crates/note_comments/src/session.rs) 按编辑事务的字节范围更新锚点。
+撤销和重做只恢复位置，保留后来发表的回复和解决状态。工作区恢复沿用 `editor::CommentSnapshot`
+及[评论配套文件](comments.md)的编码；保存按同一份正文快照更新锚点并校验磁盘版本。
+`editor` 管理草稿、焦点、面板和任务时序。仅移动引用的普通编辑沿用列表顺序；
+需要重算时由 `note_comments` 在后台判断绑定状态并排序，面板只接收当前讨论和位置版本的结果。
+
+内嵌媒体由 `editor` 划定可见区和预取范围，`media::PreviewScheduler` 在图片、Mermaid 和公式之间
+轮转分配共有的槽位，先处理屏内请求。编辑器在 GPUI 后台执行任务并把结果交回缓存。
+独立图片标签由工作区持有。两者使用同一个受限的图片加载器和查看器，
 区别只在展示位置：独立图片留在文档正文区域，从 Markdown 展开的图片覆盖整个工作区。
 
 设置窗口、工作区查找、评论和属性表单使用 `text_input` 自行绘制和闪烁光标。

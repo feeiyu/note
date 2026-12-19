@@ -8,6 +8,7 @@ mod inspector;
 mod mermaid;
 mod preview_controls;
 mod retired;
+mod scheduler;
 
 pub use attachment::{Attachment, image_extension, prepare_attachment};
 pub use formula::{FormulaCache, FormulaImage, FormulaJob, FormulaView, formula_svg};
@@ -20,3 +21,4 @@ pub use inspector::{DetailJob, Inspector, InspectorEvent, InspectorPlacement};
 pub use mermaid::{DiagramImage, DiagramJob, DiagramView, MermaidCache, print_diagram_svg};
 pub use preview_controls::{PreviewButton, PreviewControls, PreviewOpen};
 pub use retired::RetiredImages;
+pub use scheduler::{PreviewJob, PreviewScheduler, PreviewSlot};

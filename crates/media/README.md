@@ -9,6 +9,7 @@ this crate adapts its results to GPUI images and manages their cache lifetime.
 | `images` | Local path resolution and HTTP(S) preview downloads, bounded decoding/downsampling, viewport-driven cache and load tickets |
 | `mermaid` | Content/theme-keyed cache, last-good previews, edit rebasing and render tickets |
 | `formula` | RaTeX display and inline math, SVG rasterization, and a viewport-driven cache keyed by source, style, font size and ink color |
+| `scheduler` | Shared preview slots, visible-before-prefetch admission and round-robin selection across the three caches |
 | `attachment` | Validated, uniquely named temporary attachments; drop cancels, commit retains |
 | `retired` | Shared deferred GPUI image retirement for images, diagrams and inspector rasters |
 | `preview_controls` | Hover toolbar painting, scaled geometry and action hit testing |
@@ -16,14 +17,20 @@ this crate adapts its results to GPUI images and manages their cache lifetime.
 
 ## Host contract
 
-1. Call `begin_frame`, then `request` for visible content. After visible layout,
-   the editor requests images and formulae and calls Mermaid `prefetch` for the next screen
-   in scroll order. Earlier requests have dispatch priority.
-2. Reserve a shared worker slot before taking a job. Use `request_count` at the
-   end of visible layout and `next_job_in` to check every cache's visible
-   requests before prefetch. Run jobs off-thread, never during paint.
-3. Pass the ticket and result to `finish` once on the UI thread. A `true` result
-   means the host should invalidate measured row heights and repaint.
+1. Keep one `PreviewScheduler` per editor across frames and cache resets. Call
+   `begin_frame` on the caches, then `request` for visible content. After the
+   final visible layout, call `mark_visible` with all three caches. Only then
+   request images and formulae and call Mermaid `prefetch` for the next screen
+   in scroll order.
+2. Poll `PreviewScheduler::next_job` with the same caches until it returns `None`.
+   It reserves capacity before taking a ticket, tries all visible requests
+   before any prefetch, and rotates the starting kind after each admission.
+   Within each kind and priority class, earlier requests go first.
+3. Run each `PreviewJob` off-thread, never during paint. Keep its `PreviewSlot`
+   with the worker and result through the UI callback, even if the host closes.
+   Pass the ticket and result to `finish` once on the UI thread. A `true` result
+   means the host should invalidate measured row heights and repaint. Dropping
+   the slot returns both local and process capacity.
 4. Retire replaced inspector images through the same `RetiredImages` queue.
    Collect periodically on the UI thread, after obsolete paint/view references
    have been released.
@@ -54,8 +61,9 @@ keeps the source visible without showing an obsolete preview.
 ## Editor boundary
 
 The editor still owns Markdown projection, source/preview edit sessions, document
-viewport geometry, input and undo/redo. It schedules jobs on its GPUI executor but
-does not access cache or inspector internals.
+viewport geometry, prefetch range, input and undo/redo. It executes admitted
+jobs on its GPUI executor but does not access cache or inspector internals.
+Whiteboard reads use a separate budget.
 
 `Inspector` is its own GPUI entity. Image tabs mount it in the document body
 with the tab's stable focus handle; on reload they update the same viewer.
@@ -68,7 +76,9 @@ Cloning `RetiredImages` shares this queue; it does not introduce global state.
 
 The host supplies changed Mermaid previews through `update_preview`, and
 serializes `next_detail` / background `DetailJob::run` / `finish_detail` across
-close/reopen. Tickets check both the view session and source vector. The host
+close/reopen. This separate inspector path reserves a shared slot with
+`PreviewScheduler::try_slot` before taking a detail job and holds it through
+completion. Tickets check both the view session and source vector. The host
 keeps its modal editing/IME guard until the close event has been processed.
 Viewer keyboard and mouse handling never reads or writes a document buffer.
 The existing `mermaid-*` UI selectors are retained for both image kinds.

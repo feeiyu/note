@@ -24,7 +24,8 @@ impl Editor {
     /// Called after the final visible layout pass: cache request order is
     /// dispatch priority, and speculative requests may use only spare slots.
     pub(super) fn prefetch_media(&mut self, height: Pixels, cx: &App) {
-        self.mark_visible_media();
+        self.media_tasks
+            .mark_visible(&self.images, &self.mermaid, &self.formulae);
         if self.source_mode || !self.is_markdown() {
             return;
         }

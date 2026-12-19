@@ -1,18 +1,13 @@
-//! One annotation session per Markdown tab. Only byte ranges participate in
-//! text history: undoing text must never undo somebody's reply or resolution.
+//! Per-tab comment UI, text transaction integration and sidecar task ordering.
 use super::*;
 use note_comments::{
-    Comment, Location, Locations, Review, Status, Uuid,
-    storage::{self, Baseline},
+    Change, Comment, Delete, Location, Locations, MessageKey, Review, SavedReview, Session, Status,
+    Uuid, storage,
 };
-use std::{
-    collections::{HashMap, VecDeque},
-    io,
-};
+use std::io;
 
 mod bubbles;
 mod panel;
-mod rows;
 #[cfg(test)]
 mod tests;
 
@@ -34,23 +29,6 @@ pub(super) fn check_new_destination(path: &std::path::Path) -> io::Result<()> {
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct MessageKey {
-    thread: Uuid,
-    message: Uuid,
-}
-
-impl MessageKey {
-    fn get(self, file: &Review) -> Option<&Comment> {
-        file.threads
-            .iter()
-            .find(|t| t.id == self.thread)?
-            .comments
-            .iter()
-            .find(|c| c.id == self.message)
     }
 }
 
@@ -147,13 +125,7 @@ pub(super) struct Comments {
     projected_lists: std::cell::Cell<u64>,
     #[cfg(feature = "benchmarks")]
     rendered_row_count: std::cell::Cell<Option<usize>>,
-    file: Arc<Review>,
-    baseline: Baseline,
-    locations: Arc<Locations>,
-    // Edits outside every quote preserve both quote contents and relative order.
-    // This is not the generation used to reject stale sidecar I/O.
-    row_revision: u64,
-    history: VecDeque<(u64, Arc<Locations>)>,
+    session: Session,
     open: bubbles::OpenAnchors,
     hover: bubbles::Hover,
     reveal: bubbles::CardReveal<Task<()>>,
@@ -165,65 +137,9 @@ pub(super) struct Comments {
     scroll: ScrollHandle,
 }
 
-/// One tab's posted discussions and their live locations at a document revision.
-#[derive(Clone, PartialEq)]
-pub struct CommentSnapshot {
-    file: Arc<Review>,
-    baseline: Baseline,
-    locations: Arc<Locations>,
-}
-
-type Saved = (Arc<Review>, Baseline);
-
-impl CommentSnapshot {
-    pub(super) fn reset_disk_baseline(&mut self) {
-        self.baseline = None;
-    }
-
-    fn checkpoint(&self, rope: &Rope) -> io::Result<Review> {
-        let mut next = self.file.as_ref().clone();
-        next.checkpoint(rope, &self.locations)?;
-        Ok(next)
-    }
-
-    /// Session I/O runs off the UI thread. Use the same bounded format as a sidecar.
-    pub fn encode(&self, rope: &Rope) -> io::Result<String> {
-        storage::encode(&self.checkpoint(rope)?)
-    }
-
-    pub fn decode(data: &str, rope: &Rope) -> io::Result<Self> {
-        let file = storage::decode(data.as_bytes())?;
-        Ok(Self {
-            locations: Arc::new(file.locate(rope)),
-            file: Arc::new(file),
-            baseline: None,
-        })
-    }
-
-    pub(super) fn save(self, path: &std::path::Path, rope: &Rope) -> io::Result<Option<Saved>> {
-        let next = self.checkpoint(rope)?;
-        // An unchanged untitled review still needs its first companion file.
-        if self.baseline.is_some() && next == *self.file {
-            return Ok(None);
-        }
-        let baseline = storage::write(&storage::path_for(path), &next, self.baseline)?;
-        Ok(Some((Arc::new(next), baseline)))
-    }
-}
-
 impl Comments {
-    fn snapshot(&self) -> CommentSnapshot {
-        CommentSnapshot {
-            file: self.file.clone(),
-            locations: self.locations.clone(),
-            baseline: self.baseline,
-        }
-    }
-
     pub(super) fn restore(&mut self, snapshot: CommentSnapshot) {
-        self.locations = snapshot.locations;
-        self.file = snapshot.file;
-        self.baseline = None;
+        self.session = Session::restore(snapshot);
         self.state = SidecarState::Ready;
         self.rebuild_highlights();
     }
@@ -243,49 +159,10 @@ impl Comments {
         true
     }
 
-    fn positions_mut(&mut self) -> impl Iterator<Item = &mut Arc<Locations>> {
-        std::iter::once(&mut self.locations)
-            .chain(self.history.iter_mut().map(|(_, positions)| positions))
-    }
-
-    fn forget_position(&mut self, id: Uuid) {
-        for positions in self.positions_mut() {
-            if positions.contains_key(&id) {
-                Arc::make_mut(positions).remove(&id);
-            }
-        }
-    }
-
-    fn remember(&mut self, revision: u64) {
-        if !self.locations.is_empty() {
-            self.history.push_back((revision, self.locations.clone()));
-            if self.history.len() > text::HISTORY_LIMIT {
-                self.history.pop_front();
-            }
-        }
-    }
-
     fn rebuild_highlights(&mut self) {
-        self.open.rebuild(&self.file, &self.locations);
+        self.open
+            .rebuild(self.session.review(), self.session.locations());
         self.hover.invalidate();
-    }
-
-    /// The hover index stores thread indices. Only geometry, membership/order
-    /// and resolution affect it; changing message text must not cancel a hover.
-    fn install_review(&mut self, file: Review, baseline: Baseline, relocated: bool) {
-        let indexed = |t: &note_comments::Thread| (t.id, t.status);
-        let rebuild = relocated
-            || self
-                .file
-                .threads
-                .iter()
-                .map(indexed)
-                .ne(file.threads.iter().map(indexed));
-        self.file = Arc::new(file);
-        self.baseline = baseline;
-        if rebuild {
-            self.rebuild_highlights();
-        }
     }
 
     pub(super) fn highlights(&self, row: Range<usize>) -> &[Range<usize>] {
@@ -315,10 +192,11 @@ impl Editor {
                 .is_some_and(|a| !a.provisional && self.analysis_covers_viewport(a))
             && self.comments.state == SidecarState::Ready
             && (!panel_open || self.comments.rendered_row_count.get() == Some(threads))
-            && self.comments.file.threads.len() == threads
+            && self.comments.session.review().threads.len() == threads
             && self
                 .comments
-                .locations
+                .session
+                .locations()
                 .values()
                 .filter(|l| matches!(l, Location::Attached(_)))
                 .count()
@@ -332,16 +210,17 @@ impl Editor {
     }
 
     pub(super) fn has_untitled_comments(&self) -> bool {
-        self.path.is_none() && !self.comments.file.threads.is_empty()
+        self.path.is_none() && !self.comments.session.review().threads.is_empty()
     }
 
     pub(super) fn untitled_comments(&self) -> Option<CommentSnapshot> {
         self.has_untitled_comments()
-            .then(|| self.comments.snapshot())
+            .then(|| self.comments.session.snapshot())
     }
 
     pub fn comments_saving(&self) -> bool {
-        self.comments.writing() || (self.saving && !self.comments.file.threads.is_empty())
+        self.comments.writing()
+            || (self.saving && !self.comments.session.review().threads.is_empty())
     }
 
     fn can_write_comments(&self) -> bool {
@@ -363,52 +242,31 @@ impl Editor {
         spans: impl Iterator<Item = text::EditSpan>,
         history_target: Option<u64>,
     ) {
-        if self.comments.file.threads.is_empty() && self.comments.locations.is_empty() {
-            return;
+        if self.comments.session.rebase(
+            before,
+            spans,
+            history_target,
+            self.buffer.history_target_revision(false),
+        ) {
+            self.comments.rebuild_highlights();
         }
-        let restored = history_target.and_then(|target| {
-            let index = self
-                .comments
-                .history
-                .iter()
-                .position(|(rev, _)| *rev == target)?;
-            Some(self.comments.history.remove(index)?.1)
-        });
-        if history_target.is_some() || self.buffer.history_target_revision(false) == Some(before) {
-            self.comments.remember(before);
-        }
-        let mut reproject = restored.is_some();
-        let locations = Arc::make_mut(&mut self.comments.locations);
-        for span in spans {
-            for location in locations.values_mut() {
-                reproject |= location.apply(span);
-            }
-        }
-        if let Some(restored) = restored {
-            locations.extend(Arc::unwrap_or_clone(restored));
-        }
-        if reproject {
-            self.comments.row_revision += 1;
-        }
-        self.comments.rebuild_highlights();
     }
 
     pub(super) fn comment_checkpoint(&mut self) -> Option<CommentSnapshot> {
         self.comments.generation += 1;
         ((self.path.is_none() || self.comments.state == SidecarState::Ready)
-            && !self.comments.file.threads.is_empty())
-        .then(|| self.comments.snapshot())
+            && !self.comments.session.review().threads.is_empty())
+        .then(|| self.comments.session.snapshot())
     }
 
     pub(super) fn accept_comment_checkpoint(
         &mut self,
-        result: io::Result<Option<Saved>>,
+        result: io::Result<Option<SavedReview>>,
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(Some((file, baseline))) => {
-                self.comments.file = file;
-                self.comments.baseline = baseline;
+            Ok(Some(saved)) => {
+                self.comments.session.accept_checkpoint(saved);
                 self.comments.notice = None;
             }
             Ok(None) => {}
@@ -438,8 +296,7 @@ impl Editor {
     /// Called after a whole-document replacement. Do not interpret it as a
     /// user intentionally deleting every single anchor.
     pub(super) fn relocate_comments(&mut self, cx: &mut Context<Self>) {
-        self.comments.locations = Arc::default();
-        self.comments.row_revision += 1;
+        self.comments.session.reset_locations();
         self.comments.rebuild_highlights();
         self.dismiss_comment_navigation();
         self.refresh_comments(cx);
@@ -454,21 +311,16 @@ impl Editor {
         }
         self.comments.generation += 1;
         let generation = self.comments.generation;
-        let previous = self.comments.baseline;
-        let previous_file = self.comments.file.clone();
-        let complete = self.comments.state == SidecarState::Ready
-            && self.comments.locations.len() == self.comments.file.threads.len();
+        let request = self
+            .comments
+            .session
+            .read_request(self.comments.state == SidecarState::Ready);
         let snapshot = self.buffer.snapshot();
         let revision = snapshot.revision;
         let read_path = path.clone();
-        let task = cx.background_executor().spawn(async move {
-            let (file, baseline) = storage::read(&read_path)?;
-            Ok::<_, io::Error>((!complete || previous != baseline).then(|| {
-                let (locations, invalidated) =
-                    binding_updates(&previous_file, &file, complete, &snapshot.rope);
-                (file, baseline, locations, invalidated)
-            }))
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { request.read(&read_path, &snapshot.rope) });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             entity
@@ -479,28 +331,22 @@ impl Editor {
                         return;
                     }
                     match result {
-                        Ok(Some((file, baseline, located, invalidated))) => {
-                            let relocated = !located.is_empty();
-                            if relocated && revision != editor.buffer.snapshot().revision {
+                        Ok(Some(refresh)) => {
+                            if refresh.relocated() && revision != editor.buffer.snapshot().revision
+                            {
                                 return editor.refresh_comments(cx);
                             }
-                            for id in invalidated {
-                                editor.comments.forget_position(id);
-                            }
-                            for (id, location) in located {
-                                Arc::make_mut(&mut editor.comments.locations)
-                                    .entry(id)
-                                    .or_insert(location);
-                            }
                             if editor.comments.state == SidecarState::Ready
-                                && editor.comments.baseline != baseline
+                                && refresh.disk_changed
                                 && editor.comments.draft.is_some()
                             {
                                 editor.comments.notice = Some(i18n::t!("comments.conflict").into());
                             } else if editor.comments.state == SidecarState::Unavailable {
                                 editor.comments.notice = None;
                             }
-                            editor.comments.install_review(file, baseline, relocated);
+                            if editor.comments.session.apply_refresh(refresh) {
+                                editor.comments.rebuild_highlights();
+                            }
                             editor.comments.state = SidecarState::Ready;
                             cx.notify();
                         }
@@ -575,7 +421,14 @@ impl Editor {
                 }
             },
             Compose::Reply(id) | Compose::Edit(MessageKey { thread: id, .. }) => {
-                let Some(t) = self.comments.file.threads.iter().find(|t| t.id == id) else {
+                let Some(t) = self
+                    .comments
+                    .session
+                    .review()
+                    .threads
+                    .iter()
+                    .find(|t| t.id == id)
+                else {
                     return;
                 };
                 let (target, message) = if let Compose::Edit(key) = compose {
@@ -657,24 +510,23 @@ impl Editor {
         // baseline alone can't tell us whether the text we began editing changed.
         if let Target::Edit(key) = target
             && key
-                .get(&self.comments.file)
+                .get(self.comments.session.review())
                 .is_none_or(|c| c.body != draft.message.body)
         {
             self.comments.notice = Some(i18n::t!("comments.edit_changed").into());
             cx.notify();
             return;
         }
-        self.write_comment(
-            Change::Post(
-                target,
-                Comment {
-                    body,
-                    ..draft.message.clone()
-                },
-                draft.input.read(cx).revision(),
-            ),
-            cx,
-        );
+        let message = Comment {
+            body,
+            ..draft.message.clone()
+        };
+        let change = match target {
+            Target::New { start, end, .. } => Change::Add(start..end, message),
+            Target::Reply(id) => Change::Reply(id, message),
+            Target::Edit(key) => Change::Edit(key, message.body),
+        };
+        self.write_comment(change, cx);
     }
 
     fn confirm_delete_comment(
@@ -691,7 +543,7 @@ impl Editor {
             cx.notify();
             return;
         }
-        let review = self.comments.file.clone();
+        let review = self.comments.session.review().clone();
         let (title, detail, label) = match delete {
             Delete::Thread(_) => (
                 i18n::t!("comments.delete_title"),
@@ -715,7 +567,7 @@ impl Editor {
             if prompt.await == Ok(1) {
                 editor
                     .update(cx, |editor, cx| {
-                        if !Arc::ptr_eq(&editor.comments.file, &review) {
+                        if !Arc::ptr_eq(editor.comments.session.review(), &review) {
                             editor.comments.notice =
                                 Some(i18n::t!("comments.delete_changed").into());
                             cx.notify();
@@ -742,122 +594,36 @@ impl Editor {
         self.comments.generation += 1;
         self.comments.state = SidecarState::Writing;
         self.comments.notice = None;
-        // Track a proposed binding while its write is in flight, including
-        // edits/undo made before it acquires its durable thread ID. A failed
-        // reattach must leave the previously committed binding untouched.
-        let selection = match &change {
-            Change::Post(Target::New { start, end, .. }, _, _) => Some(*start..*end),
-            Change::Reattach(_, range) => Some(range.clone()),
-            _ => None,
-        };
-        let provisional = selection.map(|range| {
-            let key = Uuid::new_v4();
-            Arc::make_mut(&mut self.comments.locations).insert(key, Location::Attached(range));
-            key
-        });
-        let expected = self.comments.baseline;
-        let removed = match &change {
-            Change::Delete(Delete::Thread(id)) => Some(*id),
-            _ => None,
-        };
-        let previous = self.comments.file.clone();
+        let draft_revision = self
+            .comments
+            .draft
+            .as_ref()
+            .map(|d| d.input.read(cx).revision());
+        let request = self.comments.session.begin_write(change);
         let snapshot = self.buffer.snapshot();
-        let task = cx.background_executor().spawn(async move {
-            let mut file = previous.as_ref().clone();
-            let mut rebound = None;
-            let mut posted = None;
-            match change {
-                Change::Post(target, message, draft_revision) => {
-                    let message_id = message.id;
-                    let thread = match target {
-                        Target::New { start, end, .. } => {
-                            let id = file.add(&snapshot.rope, start..end, message)?;
-                            rebound = Some(id);
-                            id
-                        }
-                        Target::Reply(id) => {
-                            file.thread_mut(id)?.comments.push(message);
-                            id
-                        }
-                        Target::Edit(key) => {
-                            let existing = file
-                                .thread_mut(key.thread)?
-                                .comments
-                                .iter_mut()
-                                .find(|c| c.id == key.message)
-                                .ok_or_else(|| io::Error::other("comment no longer exists"))?;
-                            existing.body = message.body;
-                            key.thread
-                        }
-                    };
-                    posted = Some((
-                        draft_revision,
-                        MessageKey {
-                            thread,
-                            message: message_id,
-                        },
-                    ));
-                }
-                Change::Delete(Delete::Thread(id)) => file.threads.retain(|t| t.id != id),
-                Change::Delete(Delete::Reply(key)) => {
-                    let messages = &mut file.thread_mut(key.thread)?.comments;
-                    let at = messages
-                        .iter()
-                        .position(|c| c.id == key.message)
-                        .filter(|i| *i > 0)
-                        .ok_or_else(|| io::Error::other("reply no longer exists"))?;
-                    messages.remove(at);
-                }
-                Change::Status(id, status) => file.thread_mut(id)?.status = status,
-                Change::Reattach(id, range) => {
-                    file.reattach(id, &snapshot.rope, range)?;
-                    rebound = Some(id);
-                }
-            }
-            let baseline = if let Some(path) = path {
-                storage::write(&path, &file, expected)?
-            } else {
-                // Enforce the same validation and size limit before accepting
-                // a post that currently has only session storage.
-                storage::encode(&file)?;
-                None
-            };
-            Ok::<_, io::Error>((file, baseline, rebound, posted))
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { request.run(path.as_deref(), &snapshot.rope) });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             entity
                 .update(cx, |editor, cx| {
                     let previous =
                         std::mem::replace(&mut editor.comments.state, SidecarState::Ready);
-                    match result {
-                        Ok((file, baseline, rebound, posted)) => {
-                            if let Some(id) = removed {
-                                editor.comments.forget_position(id);
+                    match editor.comments.session.finish_write(result) {
+                        Ok((index_changed, posted)) => {
+                            if index_changed {
+                                editor.comments.rebuild_highlights();
                             }
-                            if let (Some(id), Some(key)) = (rebound, provisional) {
-                                for positions in editor
-                                    .comments
-                                    .positions_mut()
-                                    .filter(|p| p.contains_key(&id) || p.contains_key(&key))
-                                {
-                                    let positions = Arc::make_mut(positions);
-                                    positions.remove(&id);
-                                    if let Some(location) = positions.remove(&key) {
-                                        positions.insert(id, location);
-                                    }
-                                }
-                            }
-                            editor
-                                .comments
-                                .install_review(file, baseline, rebound.is_some());
-                            if let (Some((rev, key)), Some(draft)) =
-                                (posted, &mut editor.comments.draft)
+                            if let (Some(key), Some(rev), Some(draft)) =
+                                (posted, draft_revision, &mut editor.comments.draft)
                             {
                                 let was_new = matches!(draft.target, Target::New { .. });
                                 if draft.input.read(cx).revision() == rev {
                                     editor.comments.draft = None;
-                                } else if let Some(saved) = key.get(&editor.comments.file) {
+                                } else if let Some(saved) =
+                                    key.get(editor.comments.session.review())
+                                {
                                     // Continued typing edits the message that just landed.
                                     draft.target = Target::Edit(key);
                                     draft.message.clone_from(saved);
@@ -868,12 +634,7 @@ impl Editor {
                                 }
                             }
                         }
-                        Err(err) => {
-                            if let Some(key) = provisional {
-                                editor.comments.forget_position(key);
-                            }
-                            editor.comment_error(err, cx);
-                        }
+                        Err(err) => editor.comment_error(err, cx),
                     }
                     if let SidecarState::WritingThenSave { save_as } = previous {
                         editor.save_document(save_as, cx);
@@ -887,39 +648,4 @@ impl Editor {
         .detach();
         cx.notify();
     }
-}
-
-#[derive(Clone, Copy)]
-enum Delete {
-    Thread(Uuid),
-    Reply(MessageKey),
-}
-
-enum Change {
-    Post(Target, Comment, u64),
-    Delete(Delete),
-    Status(Uuid, Status),
-    Reattach(Uuid, Range<usize>),
-}
-
-/// Compare bindings on the I/O worker. Replies, resolutions and reordering
-/// neither rescan the Markdown nor replace live positions in an unsaved buffer.
-fn binding_updates(
-    previous: &Review,
-    next: &Review,
-    complete: bool,
-    rope: &Rope,
-) -> (Locations, Vec<Uuid>) {
-    let mut old: HashMap<_, _> = previous.threads.iter().map(|t| (t.id, t)).collect();
-    let mut invalidated = Vec::new();
-    let locations = next.locate_matching(rope, |thread| match old.remove(&thread.id) {
-        Some(t) if t.anchor == thread.anchor && t.detached == thread.detached => !complete,
-        Some(_) => {
-            invalidated.push(thread.id);
-            true
-        }
-        None => true,
-    });
-    invalidated.extend(old.into_keys()); // Removed threads must also leave undo history.
-    (locations, invalidated)
 }
