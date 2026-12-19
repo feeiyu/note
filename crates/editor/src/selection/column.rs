@@ -1,9 +1,9 @@
 //! A mouse rectangle follows screen x coordinates, even across a mix of
 //! proportional text, wrapped lines, and separately laid-out table cells.
 use super::*;
-use crate::layout::TextLayout;
 use crate::multi_cursor::{Endpoints, grapheme_start};
 use crate::surface::PaintedRow;
+use editor_layout::TextLayout;
 use std::collections::BTreeMap;
 
 // Source row, long-line chunk, soft wrap. Unlike screen y this survives scrolling.

@@ -7,7 +7,8 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 | --- | --- |
 | [`note`](../crates/note/src/main.rs) | 应用启动、安装资源、初始化图形平台 |
 | [`workspace`](../crates/workspace/src/workspace.rs) · [`onboarding`](../crates/onboarding) | 窗口、标签、目录、会话；启动引导和欢迎页视图 |
-| [`editor`](../crates/editor/src/lib.rs) | 编辑、选区、输入法、可见区排版和后台任务调度 |
+| [`editor`](../crates/editor/src/lib.rs) | 编辑、选区、输入法、视口和后台任务调度 |
+| [`editor_layout`](../crates/editor_layout/src/lib.rs) | 文本排版、软换行、行内媒体、光标与选区几何、命中测试和滚动高度索引 |
 | [`text_input`](../crates/text_input/src/lib.rs) | 通用单行和多行输入框，管理各自的选区、输入法组合和撤销历史；与正文共享按词移动的修饰键规则 |
 | [`text`](../crates/text) · [`language`](../crates/language) · [`vim`](../crates/vim) | 文本缓冲区与快照、语法与源码映射、Vim 命令和移动规则；不依赖主题 |
 | [`media`](../crates/media/README.md) · [`mermaid`](../crates/mermaid) | 图片与附件、预览缓存和查看器；独立的 Mermaid 布局、SVG 生成与栅格化 |
@@ -20,6 +21,10 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 每个文本标签持有独立的编辑器实例。工作区通过文档接口读取路径、标题和未保存状态，
 通过事件处理打开或关闭标签等请求，不直接操作文档的选区或撤销历史。
 纯文本文件复用编辑器的源码显示和输入，在不启动 Markdown 语法分析的情况下工作。
+`editor` 负责选择可见行和管理滚动条，`PaintedRow` 将源码字节映射到显示文本。
+绘制、鼠标命中和输入法候选框共用 `editor_layout` 的同一份 `TextLayout`；
+`editor_layout` 不依赖 `editor`。
+
 内嵌媒体由编辑器调度；独立图片标签由工作区持有。两者使用同一个受限的图片加载器和查看器，
 区别只在展示位置：独立图片留在文档正文区域，从 Markdown 展开的图片覆盖整个工作区。
 

@@ -1,6 +1,6 @@
 //! A paint-only prompt for the first line of an empty Markdown document.
 use super::*;
-use crate::layout::TextLayout;
+use editor_layout::TextLayout;
 
 #[cfg(test)]
 #[path = "empty_document_hint_tests.rs"]

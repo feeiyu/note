@@ -1,6 +1,7 @@
 //! Source line numbers share the row's font and never participate in its text layout.
 use super::*;
-use crate::{layout::TextLayout, surface::PaintedRow};
+use crate::surface::PaintedRow;
+use editor_layout::TextLayout;
 use language::{Alignment, RichLine};
 
 impl Editor {

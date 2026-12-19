@@ -80,7 +80,7 @@ pub(crate) struct Targets(Rc<RefCell<Vec<Target>>>);
 
 #[derive(Clone)]
 pub(crate) enum BlockContent {
-    Text(Rc<crate::layout::BlockCursorText>),
+    Text(Rc<editor_layout::BlockCursorText>),
     Checkbox(crate::surface::TaskCheckbox, gpui::Rgba),
 }
 
@@ -1212,7 +1212,7 @@ mod tests {
         cx.update(theme::init);
         let (_, visual) = cx.add_window_view(|_, cx| super::super::Editor::empty(cx));
         visual.update(|window, cx| {
-            let layout = crate::layout::TextLayout::new(
+            let layout = editor_layout::TextLayout::new(
                 &language::RichLine {
                     text: "WWWWWW".into(),
                     ..Default::default()
@@ -1253,7 +1253,7 @@ mod tests {
                 (0, false, true),
             ] {
                 for source in ["", "W"] {
-                    let layout = crate::layout::TextLayout::new(
+                    let layout = editor_layout::TextLayout::new(
                         &language::RichLine {
                             text: source.into(),
                             code,

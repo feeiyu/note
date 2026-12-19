@@ -18,6 +18,7 @@ text.workspace = true
 text_input.workspace = true
 note_comments.workspace = true
 language.workspace = true
+editor_layout.workspace = true
 theme.workspace = true
 settings.workspace = true
 ui.workspace = true
@@ -34,10 +35,11 @@ serde.workspace = true
 serde.features = ["rc"]
 serde_json.workspace = true
 serde_json.optional = true
-unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+editor_layout.workspace = true
+editor_layout.features = ["test-support"]
 gpui_platform.workspace = true
 image.workspace = true
 image.features = ["jpeg", "gif", "webp"]

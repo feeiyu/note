@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::TextLayout;
+use editor_layout::{TextLayout, paint_selection_row};
 use gpui::prelude::*;
 use language::{AlertKind, Alignment, Projection, ROW_CHARS, RichLine, TableInfo};
 
@@ -2335,7 +2335,7 @@ impl Editor {
                                     rects[neighbor].first().copied()
                                 }
                             };
-                        crate::selection_background::paint_row(
+                        paint_selection_row(
                             &selection_rects[index],
                             index
                                 .checked_sub(1)
@@ -2353,7 +2353,7 @@ impl Editor {
                             point(item.origin.x.max(text_bounds.left()), text_bounds.top()),
                             text_bounds.bottom_right(),
                         );
-                        crate::selection_background::paint_row(
+                        paint_selection_row(
                             &yank_rects[index],
                             index
                                 .checked_sub(1)
@@ -4435,8 +4435,8 @@ mod tests {
                     let row = &rows[0];
                     let label = row.marker.as_ref().unwrap();
                     let marks: Vec<_> = label
-                        .bullet_quads(row.marker_text_origin(label), None)
-                        .chain(row.layout.bullet_quads(row.origin, None))
+                        .bullet_quads(row.marker_text_origin(label))
+                        .chain(row.layout.bullet_quads(row.origin))
                         .collect();
                     let [disc, ring, square] = marks.as_slice() else {
                         panic!("expected only the three list markers");
@@ -4459,7 +4459,7 @@ mod tests {
                     for row in &rows[1..] {
                         let label = row.marker.as_ref().unwrap();
                         let mark = label
-                            .bullet_quads(row.marker_text_origin(label), None)
+                            .bullet_quads(row.marker_text_origin(label))
                             .next()
                             .unwrap();
                         check_mark(&mark, row);

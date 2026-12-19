@@ -520,7 +520,7 @@ impl Editor {
         let (base, projection) = self.project_position(mapped);
         let local = rope.char_to_byte(mapped).saturating_sub(base);
         let hit = projection.source_to_display(local);
-        let stop = crate::layout::TextLayout::cursor_byte(&projection.rich.text, hit, true);
+        let stop = editor_layout::TextLayout::cursor_byte(&projection.rich.text, hit, true);
         if stop != hit
             && let Some(glyph) = projection.source_range_for_display(stop..hit)
         {

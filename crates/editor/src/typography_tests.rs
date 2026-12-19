@@ -2253,7 +2253,7 @@ fn typography_preserves_scrolled_anchor_folds_and_undo(cx: &mut TestAppContext) 
             editor.top_offset = 8.5;
             editor.caret_reveal = None;
             editor.folded_sections = std::iter::once(2..5).collect();
-            editor.scroll_heights.set(90, 999.);
+            editor.scroll_heights.record(90, 0, 999., 1);
             let revision = editor.buffer.snapshot().revision;
             settings::update(cx, |value| {
                 value.theme_style_override(theme::DARK.name).line_height = Some(48)

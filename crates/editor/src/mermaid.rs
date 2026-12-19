@@ -1,9 +1,9 @@
 //! Editor projection, painting and interaction for cached Mermaid previews.
 use super::*;
-use crate::layout::TextLayout;
 pub(crate) use ::media::{DiagramImage, DiagramView};
 use ::media::{PreviewControls, PreviewOpen};
 use ::mermaid::Diagram;
+use editor_layout::TextLayout;
 use language::{Alignment, RichLine};
 
 // A preview message is a panel, not a fixed number of document text lines.

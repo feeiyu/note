@@ -1,8 +1,8 @@
 //! Local image previews, loaded off the UI thread with bounded decoding/cache.
 use super::*;
 use crate::drawing::DrawingEmbed;
-use crate::layout::TextLayout;
 use ::media::{LoadedImage, PreviewControls, PreviewOpen};
+use editor_layout::TextLayout;
 use language::{Alignment, ImageEmbed, ImageSyntax, RichLine};
 
 enum ImageContent {

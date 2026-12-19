@@ -1,15 +1,20 @@
 //! One layout is the source of truth for painting, soft-wrap navigation,
 //! selection rectangles, mouse hit testing and IME candidate geometry.
 mod bullets;
+mod height_index;
 mod inline_media;
+mod selection_background;
 mod wrap;
 
-#[cfg(test)]
-use super::LINE_HEIGHT;
+pub use height_index::HeightIndex;
+pub use selection_background::paint_selection_row;
+
 use gpui::*;
 use language::{Alignment, RichLine, Style as MarkdownStyle};
 use std::ops::Range;
 use std::sync::Arc;
+
+const LINE_HEIGHT: f32 = settings::DEFAULT_LINE_HEIGHT as f32;
 
 /// Some installations ship DejaVu Sans without its oblique faces. Selecting
 /// Italic then silently resolves to the upright face; use a real italic face
@@ -29,7 +34,9 @@ fn italic_font(mut requested: Font, resolves_distinct: impl Fn(&Font) -> bool) -
     requested
 }
 
-pub(crate) struct TextLayout {
+/// One shaped row. Byte offsets refer to the input `RichLine`, not the
+/// transient text inserted for pending input or predictions.
+pub struct TextLayout {
     shaping_runs: Vec<TextRun>,
     line_height: f32,
     base_font_spec: Font,
@@ -116,7 +123,7 @@ struct VisualLine {
 /// Repaint the original visual line through the cursor's cell. Shaping a
 /// character in isolation can change its fallback face, offset or ligature.
 #[derive(Clone)]
-pub(crate) struct BlockCursorText {
+pub struct BlockCursorText {
     line: Arc<LineLayout>,
     cell_x: Pixels,
     pub origin_adjustment: Pixels,
@@ -126,7 +133,7 @@ pub(crate) struct BlockCursorText {
 }
 
 impl BlockCursorText {
-    pub(crate) fn offset_baseline(mut self, offset: Pixels) -> Self {
+    pub fn offset_baseline(mut self, offset: Pixels) -> Self {
         self.baseline_offset += offset;
         self
     }
@@ -155,7 +162,7 @@ impl BlockCursorText {
 impl TextLayout {
     /// At the far edge of a visual line a bar is an insertion point, but
     /// a block covers the last extended grapheme. Empty lines have one stop.
-    pub(super) fn cursor_byte(text: &str, hit: usize, block: bool) -> usize {
+    pub fn cursor_byte(text: &str, hit: usize, block: bool) -> usize {
         use unicode_segmentation::UnicodeSegmentation;
         if block && hit == text.len() {
             text.grapheme_indices(true)
@@ -191,7 +198,7 @@ impl TextLayout {
 
     /// A non-wrapping UI label with the same hit testing, selection and Vim
     /// glyph geometry as document text.
-    pub(crate) fn label(
+    pub fn label(
         text: &str,
         height: Pixels,
         scale: f32,
@@ -232,7 +239,7 @@ impl TextLayout {
     }
 
     /// Intrinsic width before wrapping, including explicit inline line breaks.
-    pub(crate) fn unwrapped_width(&self) -> Pixels {
+    pub fn unwrapped_width(&self) -> Pixels {
         self.lines
             .iter()
             .map(|line| line.unwrapped_layout.width)
@@ -240,7 +247,7 @@ impl TextLayout {
     }
 
     /// Distance from the layout origin to the first painted baseline.
-    pub(crate) fn first_baseline(&self) -> Pixels {
+    pub fn first_baseline(&self) -> Pixels {
         if let Some(part) = self.prediction().and_then(|p| p.parts.first()) {
             return part.origin.y + part.layout.first_baseline();
         }
@@ -297,7 +304,7 @@ impl TextLayout {
     /// Shape ordinary or pending text once. Pending characters affect display
     /// only; the public positions and selections remain in source coordinates.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn with_pending_input(
+    pub fn with_pending_input(
         rich: &RichLine,
         heading: u8,
         monospace: bool,
@@ -602,8 +609,8 @@ impl TextLayout {
         visuals
     }
 
-    #[cfg(test)]
-    pub(super) fn pending_input_text(&self) -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pending_input_text(&self) -> Option<String> {
         let pending = self.pending_input()?;
         let text = self
             .lines
@@ -619,7 +626,7 @@ impl TextLayout {
     /// Only the first suffix line has a reduced width, subsequent lines regain
     /// the full row width. This keeps wrapping and hit testing in one layout.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn with_prediction(
+    pub fn with_prediction(
         mut self,
         rich: &RichLine,
         byte: usize,
@@ -760,7 +767,7 @@ impl TextLayout {
 
     /// A soft wrap has two screen positions for the same insertion offset.
     /// Keep the trailing edge when that is where the pointer landed.
-    pub(super) fn position_at_wrap(&self, byte: usize, wrap_end: bool) -> Point<Pixels> {
+    pub fn position_at_wrap(&self, byte: usize, wrap_end: bool) -> Point<Pixels> {
         if let Some(prediction) = self.prediction() {
             let part = prediction.part_at(byte);
             return part.origin
@@ -791,12 +798,12 @@ impl TextLayout {
         self.cursor_index_at(point, false)
     }
 
-    pub(super) fn visual_line_at(&self, y: Pixels) -> usize {
+    pub fn visual_line_at(&self, y: Pixels) -> usize {
         ((y / px(self.line_height)).floor().max(0.) as usize)
             .min(self.visuals.len().saturating_sub(1))
     }
 
-    pub(super) fn cursor_index_at(&self, point: Point<Pixels>, block: bool) -> usize {
+    pub fn cursor_index_at(&self, point: Point<Pixels>, block: bool) -> usize {
         if let Some(prediction) = self.prediction() {
             let part = prediction
                 .parts
@@ -1164,7 +1171,8 @@ impl TextLayout {
             return;
         }
         self.paint_inline_media(origin, window);
-        for quad in self.bullet_quads(origin, Some((self.display_range(range.clone()), color))) {
+        let highlight = (self.display_range(range.clone()), color);
+        for quad in self.styled_bullet_quads(origin, Some(highlight)) {
             window.paint_quad(quad);
         }
         // Paint the normal text outside the highlighted rectangles, and the
@@ -1252,7 +1260,7 @@ impl TextLayout {
             return;
         }
         self.paint_inline_media(origin, window);
-        for quad in self.bullet_quads(origin, None) {
+        for quad in self.styled_bullet_quads(origin, None) {
             window.paint_quad(quad);
         }
         let mut origin = origin;
@@ -1282,7 +1290,7 @@ mod tests {
         use language::{Alignment, RichLine};
 
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, cx| {
             let mut typography = settings::Typography {
                 buffer_font_size: 48,
@@ -1342,7 +1350,7 @@ mod tests {
         use unicode_segmentation::UnicodeSegmentation;
 
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, _| {
             let mut shape = |text: &str, width, align| {
                 TextLayout::new(
@@ -1376,12 +1384,21 @@ mod tests {
             let layout = shape(&word, width, Alignment::Left);
             let starts: Vec<_> = word.grapheme_indices(true).map(|(byte, _)| byte).collect();
             assert!(layout.visuals[0].bytes.end > "前 ".len());
-            for visual in &layout.visuals {
-                assert!(starts.contains(&visual.bytes.start));
-                assert_eq!(
-                    layout.index_at(layout.position(visual.bytes.start)),
-                    visual.bytes.start
-                );
+            for (row, visual) in layout.visuals.iter().enumerate() {
+                let byte = visual.bytes.start;
+                assert!(starts.contains(&byte));
+                let leading = layout.position(byte);
+                assert_eq!(layout.index_at(leading), byte);
+                if row > 0 {
+                    // A bar hits the same byte on both sides of the wrap.
+                    // A block at the trailing edge covers the full prior grapheme.
+                    let trailing = layout.position_at_wrap(byte, true);
+                    assert_eq!(layout.visual_line_at(trailing.y), row - 1);
+                    assert_eq!(layout.visual_line_at(leading.y), row);
+                    assert_eq!(layout.index_at(trailing), byte);
+                    let previous = word[..byte].grapheme_indices(true).next_back().unwrap().0;
+                    assert_eq!(layout.cursor_index_at(trailing, true), previous);
+                }
             }
         });
     }
@@ -1478,7 +1495,7 @@ mod tests {
     fn pending_input_reshapes_text_and_preserves_source_coordinates(cx: &mut gpui::TestAppContext) {
         use language::RichLine;
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, cx| {
             for text in ["", "hello", "中文 abcdefghijklmnopqrstuvwxyz"] {
                 let rich = RichLine {
@@ -1504,7 +1521,7 @@ mod tests {
     fn pending_input_maps_selections_and_inline_code_once(cx: &mut gpui::TestAppContext) {
         use language::{RichLine, Span, Style};
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, cx| {
             let rich = |text: &str, end| RichLine {
                 text: text.into(),
@@ -1525,7 +1542,7 @@ mod tests {
         use language::{Alignment, RichLine, Span, Style};
 
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, _| {
             for text in [
                 "`",
@@ -1597,7 +1614,7 @@ mod tests {
         use language::{Alignment, RichLine};
         use std::sync::Arc;
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, cx| {
             let text = "公式：office。AV e\u{301}";
             let mut layout = super::TextLayout::new(
@@ -1661,7 +1678,7 @@ mod tests {
         use std::sync::Arc;
 
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, cx| {
             for (heading, monospace, code) in [
                 (0, false, false),
@@ -1747,7 +1764,7 @@ mod tests {
         use gpui::px;
         use language::{Alignment, RichLine};
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, cx| {
             let rich = RichLine {
                 text: "1+2".into(),
@@ -1808,7 +1825,7 @@ mod tests {
         use gpui::{point, px};
         use language::{Alignment, RichLine};
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, cx| {
             let rich = RichLine {
                 text: "中文😀 aa 1+10 more words after the calculation".into(),
@@ -1894,7 +1911,7 @@ mod tests {
         use gpui::{point, px};
         use language::{Alignment, Projection};
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, cx| {
             let source = "*emphasis* and `inline code`";
             for cursor in [0, source.find("code").unwrap()] {
@@ -1961,7 +1978,7 @@ mod tests {
         use gpui::px;
         use language::Alignment;
         cx.update(theme::init);
-        let (_, visual) = cx.add_window_view(|_, cx| crate::Editor::empty(cx));
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, _| {
             for source in [
                 "***both***",

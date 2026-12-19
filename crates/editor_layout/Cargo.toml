@@ -1,0 +1,23 @@
+[package]
+name = "editor_layout"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+gpui.workspace = true
+language.workspace = true
+media.workspace = true
+settings.workspace = true
+text.workspace = true
+theme.workspace = true
+ui.workspace = true
+unicode-linebreak.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+gpui.workspace = true
+gpui.features = ["test-support"]

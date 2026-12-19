@@ -1,6 +1,6 @@
 use super::*;
-use ::media::{FormulaCache, FormulaView, LoadedImage};
 use language::Projection;
+use media::{FormulaCache, FormulaView, LoadedImage};
 
 pub(super) struct InlineRaster {
     byte: usize,
@@ -20,15 +20,15 @@ struct Ready {
 }
 
 impl TextLayout {
-    #[cfg(test)]
-    pub(crate) fn inline_preview_count(&self) -> usize {
+    #[cfg(feature = "test-support")]
+    pub fn inline_preview_count(&self) -> usize {
         self.rasters.len()
     }
 
     /// Replace the shaped glyphs of each ready expression with one blank
     /// glyph having the image's advance. Keep byte indices in the original
     /// projection so text, images, selection and hit testing wrap together.
-    pub(crate) fn place_inline_media(
+    pub fn place_inline_media(
         &mut self,
         projection: &Projection,
         cache: &mut FormulaCache,
@@ -189,7 +189,7 @@ impl TextLayout {
         })
     }
 
-    pub(crate) fn inline_preview_bounds(
+    pub fn inline_preview_bounds(
         &self,
         origin: Point<Pixels>,
     ) -> impl Iterator<Item = (&Range<usize>, Bounds<Pixels>)> {

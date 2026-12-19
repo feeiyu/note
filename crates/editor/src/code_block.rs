@@ -785,7 +785,7 @@ impl Editor {
         } else {
             &value
         };
-        let layout = crate::layout::TextLayout::label(
+        let layout = editor_layout::TextLayout::label(
             display,
             bounds.size.height,
             self.code_language_scale(),
@@ -2846,7 +2846,7 @@ mod tests {
                             CursorStyle::PointingHand
                         );
                         if language.is_empty() {
-                            let hint = crate::layout::TextLayout::with_typography(
+                            let hint = editor_layout::TextLayout::with_typography(
                                 &language::RichLine {
                                     text: i18n::t!("editor.text_placeholder").into(),
                                     code: true,

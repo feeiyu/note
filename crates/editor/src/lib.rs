@@ -25,7 +25,6 @@ mod input;
 mod input_tests;
 mod insertion;
 mod interaction;
-mod layout;
 mod list;
 #[cfg(test)]
 mod list_tests;
@@ -49,7 +48,6 @@ mod search;
 mod search_layout;
 mod section_numbers;
 mod selection;
-mod selection_background;
 #[cfg(test)]
 mod setext;
 mod shortcuts;
@@ -80,13 +78,15 @@ pub use shortcuts::init_shortcuts;
 pub use text_input::TextInput;
 pub use writing::WritingMode;
 
+use editor_layout::HeightIndex;
 use gpui::*;
 use language::{Analysis, Heading, LanguageWorker, Viewport};
 use navigation::CaretReveal;
 use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 use text::{Buffer, Rope};
 
-pub(crate) const LINE_HEIGHT: f32 = settings::DEFAULT_LINE_HEIGHT as f32;
+#[cfg(test)]
+const LINE_HEIGHT: f32 = settings::DEFAULT_LINE_HEIGHT as f32;
 pub(crate) const GUTTER: f32 = 72.;
 
 /// A file tree drag remains distinct from an OS file drop so only internal
@@ -154,7 +154,7 @@ pub struct Editor {
     top_offset: f32,
     // None when the user controls the viewport independently of the caret.
     caret_reveal: Option<CaretReveal>,
-    scroll_heights: scrollbar::HeightIndex,
+    scroll_heights: HeightIndex,
     layout_width: Option<Pixels>,
     panes: panes::PaneLayout,
     table_horizontal: f32,
@@ -360,7 +360,7 @@ impl Editor {
             column: 0,
             top_offset: 0.,
             caret_reveal: Some(CaretReveal::Navigate),
-            scroll_heights: scrollbar::HeightIndex::default(),
+            scroll_heights: HeightIndex::default(),
             layout_width: None,
             panes: panes::PaneLayout::default(),
             table_horizontal: 0.,

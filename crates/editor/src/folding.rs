@@ -150,7 +150,7 @@ impl Editor {
                     ..Default::default()
                 };
                 label_typography.document.line_height = f32::from(placeholder.size.height) as u8;
-                let label = crate::layout::TextLayout::with_typography(
+                let label = editor_layout::TextLayout::with_typography(
                     &language::RichLine {
                         text: "...".into(),
                         ..Default::default()

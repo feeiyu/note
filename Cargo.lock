@@ -1726,6 +1726,7 @@ dependencies = [
  "chrono",
  "drawing",
  "drawing_ui",
+ "editor_layout",
  "file_paths",
  "gpui",
  "gpui_platform",
@@ -1746,10 +1747,24 @@ dependencies = [
  "text_input",
  "theme",
  "ui",
- "unicode-linebreak",
  "unicode-segmentation",
  "url",
  "vim",
+]
+
+[[package]]
+name = "editor_layout"
+version = "0.0.1"
+dependencies = [
+ "gpui",
+ "language",
+ "media",
+ "settings",
+ "text",
+ "theme",
+ "ui",
+ "unicode-linebreak",
+ "unicode-segmentation",
 ]
 
 [[package]]

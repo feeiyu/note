@@ -1,4 +1,5 @@
 use super::*;
+use editor_layout::TextLayout;
 use language::{
     Projection, TableAction, TableCell, TableInfo, escape_cell_input, table_cells, table_line,
 };
@@ -23,7 +24,7 @@ struct CellKey {
 
 struct CellShape {
     projection: Arc<Projection>,
-    layout: Arc<crate::layout::TextLayout>,
+    layout: Arc<TextLayout>,
     used: u64,
 }
 
@@ -392,11 +393,8 @@ impl Editor {
             .nth(column)
             .map(|(byte, _)| byte)
             .unwrap_or(projection.rich.text.len());
-        let display = crate::layout::TextLayout::cursor_byte(
-            &projection.rich.text,
-            display,
-            !self.vim.accepts_text(),
-        );
+        let display =
+            TextLayout::cursor_byte(&projection.rich.text, display, !self.vim.accepts_text());
         Some(rope.byte_to_char(next.bytes.start + projection.display_to_source(display)))
     }
 
@@ -512,11 +510,7 @@ impl Editor {
         width: Pixels,
         window: &mut Window,
         theme: &theme::Theme,
-    ) -> (
-        Range<usize>,
-        Arc<Projection>,
-        Arc<crate::layout::TextLayout>,
-    ) {
+    ) -> (Range<usize>, Arc<Projection>, Arc<TextLayout>) {
         let (range, text, reveal) = cell.map_or_else(
             || {
                 let end = self.buffer.rope().char_to_byte(self.line_end(row));
@@ -571,7 +565,7 @@ impl Editor {
         visible_start: Option<usize>,
         window: &mut Window,
         theme: &theme::Theme,
-    ) -> (Arc<Projection>, Arc<crate::layout::TextLayout>) {
+    ) -> (Arc<Projection>, Arc<TextLayout>) {
         let definitions = self.prepare_table_cache(theme);
         let editing = visible_start.and_then(|start| self.cell_edit_range(start, key.text.len()));
         let cache = &mut self.table_widths;
@@ -596,7 +590,7 @@ impl Editor {
             .document
             .table_line_height
             .unwrap_or(typography.document.line_height);
-        let mut layout = crate::layout::TextLayout::with_pending_input(
+        let mut layout = TextLayout::with_pending_input(
             &projection.rich,
             0,
             false,

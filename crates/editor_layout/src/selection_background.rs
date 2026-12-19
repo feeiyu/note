@@ -8,7 +8,7 @@ use crate::LINE_HEIGHT;
 /// Include neighboring physical rows when computing corners, but paint only
 /// this row's vertical band. This keeps selection above each row's code/table
 /// background without double-blending the translucent selection color.
-pub(super) fn paint_row(
+pub fn paint_selection_row(
     rects: &[Bounds<Pixels>],
     previous: Option<Bounds<Pixels>>,
     next: Option<Bounds<Pixels>>,

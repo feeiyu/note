@@ -69,11 +69,16 @@ impl Bullet {
 }
 
 impl TextLayout {
-    pub(crate) fn has_bullets(&self) -> bool {
+    pub fn has_bullets(&self) -> bool {
         !self.bullets.is_empty()
     }
 
-    pub(crate) fn bullet_quads(
+    #[cfg(feature = "test-support")]
+    pub fn bullet_quads(&self, origin: Point<Pixels>) -> impl Iterator<Item = PaintQuad> {
+        self.styled_bullet_quads(origin, None)
+    }
+
+    pub(super) fn styled_bullet_quads(
         &self,
         origin: Point<Pixels>,
         highlight: Option<(Range<usize>, Hsla)>,

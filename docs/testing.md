@@ -9,10 +9,12 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked -p note
 ```
 
-仅运行本次补充的交互链路：
+单独验证排版和交互链路：
 
 ```sh
 cargo test --locked -p text_input
+cargo test --locked -p editor_layout
+cargo test --locked -p editor typography_tests
 cargo test --locked -p editor input_tests
 cargo test --locked -p editor interaction::tests
 cargo test --locked -p workspace
@@ -37,7 +39,8 @@ Markdown/Typora 对比样例和回归范围见 [Markdown 渲染回归](markdown-
   绘制后的事件派发以及 `run_until_parked`。
 
 沿用本项目已经启用的 GPUI `test-support`，不引入 Zed workspace 依赖或复制其业务代码。
-测试构造真实的 Editor/Workspace，经过键盘映射、焦点和元素事件处理，
+`editor_layout` 用 `gpui::Empty` 提供排版窗口，独立验证软换行、命中和选区坐标。
+交互测试构造真实的 Editor/Workspace，经过键盘映射、焦点和元素事件处理，
 断言源码、撤销、布局及焦点。鼠标操作使用布局边界或 debug selector，
 而不是屏幕固定坐标。异步 GPUI 任务通过调度器推进，不靠墙钟 sleep。
 
@@ -59,7 +62,7 @@ xdotool、截图定位、保存重试、闪烁等待服务的逻辑不迁入产�
 | `typography_smoke.py`、`interface_smoke.py` | 字体、缩放、布局、IME、设置保存及恢复已有 GPUI 测试，删除重复脚本 | `editor/src/typography_tests.rs`、`text_input/src/lib.rs`、`settings_ui/src/settings_window.rs` |
 | `vim_smoke.py` | 两种文档模式下的 Visual/Normal/Insert、撤销和输入门控已覆盖，删除 | `editor/src/vim.rs::modal_keys_selection_and_input_gating` 等 |
 | `image_navigation_smoke.py` | EOF 图片出入、可见光标、输入和撤销已有覆盖，删除 | `editor/src/images.rs` |
-| `scrollbar_smoke.py` | 闲置隐藏、悬停显示、拖出释放、选区保持、长行滚动和 EOF 已覆盖，删除 | `editor/src/surface.rs` 的 scrollbar/wrapped_single_line/down_at_trailing_preview 测试；`editor/src/scrollbar.rs` |
+| `scrollbar_smoke.py` | 闲置隐藏、悬停显示、拖出释放、选区保持、长行滚动和 EOF 已覆盖，删除 | `editor/src/surface.rs` 的 scrollbar/wrapped_single_line/down_at_trailing_preview 测试；`editor_layout/src/height_index.rs` |
 | `mermaid_inspector_smoke.py` | 模态输入隔离、关闭/重开、焦点、缩放/拖拽已有覆盖，删除 | `editor/src/mermaid_inspector.rs`、`media/src/inspector.rs` |
 | `mermaid_hover_smoke.py` | 预览编辑、离开恢复、控件命中、图片 source mapping 已覆盖，删除 | `editor/src/surface.rs::media_edit_buttons_reveal_source_until_caret_leaves`；`editor/src/mermaid.rs`；`media/src/preview_controls.rs` |
 | `test_ui_smoke.py`、`test_workspace_smoke.py`、`test_scrollbar_smoke.py` | 只测试旧 harness 的重试/定位/指针干扰，不是产品回归；随 harness 删除，不迁移 | — |

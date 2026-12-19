@@ -44,7 +44,7 @@ Ctrl+0/Cmd+0 恢复界面默认值；文档状态与文档排版保持独立。
 | --- | --- | --- | --- |
 | 中 | `scrollbar_visibility` | `editor/src/surface.rs` 根据滚动/悬停/拖动显示，闲置 1 秒隐藏 | 可提供 auto/always/never；即使隐藏也需保留滚轮与键盘滚动，停止不必要的隐藏计时器 |
 | 中 | `auto_close_fences` | `editor/src/lib.rs` 的 `replace_at` 自动补全新输入的 Markdown 代码围栏 | 仅控制自动补全，不改变已有围栏的解析；保持源码模式与粘贴语义，并验证撤销事务 |
-| 后续 | `soft_wrap` | `editor/src/layout.rs` 的 `shape_text` 总是传入可用宽度，导航和滚动都依赖换行结果 | 不只是加一个布尔值：关闭换行还需要普通正文水平滚动、长行边界和选择/IME坐标测试 |
+| 后续 | `soft_wrap` | `editor_layout/src/lib.rs` 的 `shape_text` 总是传入可用宽度，导航和滚动都依赖换行结果 | 不只是加一个布尔值：关闭换行还需要普通正文水平滚动、长行边界和选择/IME坐标测试 |
 
 剩余候选应逐组接入，避免设置页显示了值而部分布局仍使用旧常量。
 
