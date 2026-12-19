@@ -12,7 +12,11 @@ pub(super) struct ExternalState {
 
 impl Editor {
     pub fn path_operation_ready(&self) -> bool {
-        !self.loading && !self.saving && !self.external.path_operation && !self.comments.writing()
+        self.pending_lines.is_none()
+            && !self.loading
+            && !self.saving
+            && !self.external.path_operation
+            && !self.comments.writing()
     }
 
     pub fn lock_path_operation(&mut self, cx: &mut Context<Self>) {
@@ -81,6 +85,7 @@ impl Editor {
             cx.notify();
             return;
         }
+        self.finish_lines(cx);
         if self.buffer.rope() == buffer.rope() {
             self.external.baseline = Some(buffer.rope().clone());
             self.saved_revision = self.buffer.snapshot().revision;
@@ -102,6 +107,7 @@ impl Editor {
         if let Some(buffer) = self.external.pending.take() {
             self.external.baseline = Some(buffer.rope().clone());
             if reload {
+                self.finish_lines(cx);
                 self.install_external_buffer(buffer, cx);
             } else {
                 self.status = i18n::t!("status.keep_local").into();

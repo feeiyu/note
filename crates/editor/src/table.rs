@@ -475,15 +475,11 @@ impl Editor {
         let rope = self.buffer.rope();
         let mut range = cell.bytes.clone();
         let slot = rope.byte_to_char(cell.slot.start)..=rope.byte_to_char(cell.slot.end);
-        let additional = self.additional_cursors();
-        let first = additional.partition_point(|c| c.endpoints.head < *slot.start());
         // Keep secondary carets visible when their cells are all padding
         // (e.g. between `gl c` and the first character of replacement text).
         for position in [caret, self.anchor].into_iter().chain(
-            additional[first..]
-                .iter()
-                .map(|c| c.endpoints.head)
-                .take_while(|head| *head <= *slot.end()),
+            self.secondary_on_row(rope.char_to_line(*slot.start()), *slot.start(), *slot.end())
+                .map(|c| c.head),
         ) {
             if slot.contains(&position) {
                 let byte = rope.char_to_byte(position);

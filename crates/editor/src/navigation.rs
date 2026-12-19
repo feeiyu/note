@@ -90,7 +90,7 @@ impl Editor {
         record: bool,
         cx: &mut Context<Self>,
     ) {
-        self.navigation.pending = None;
+        self.begin_navigation(cx);
         if self.loading {
             self.navigation.pending = Some(history::Pending::Search { line, columns });
             return;

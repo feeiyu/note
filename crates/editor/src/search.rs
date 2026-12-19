@@ -636,6 +636,7 @@ impl Editor {
     }
 
     pub fn open_search(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_lines(cx);
         self.clear_multi_cursor();
         self.cancel_vim_search(cx);
         self.search.vim_results = false;
@@ -662,6 +663,7 @@ impl Editor {
     }
 
     pub fn navigate_search(&mut self, previous: bool, cx: &mut Context<Self>) {
+        self.finish_lines(cx);
         self.search_navigate(previous, false, cx);
     }
 

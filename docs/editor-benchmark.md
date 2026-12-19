@@ -167,6 +167,8 @@ cargo fmt --all -- --check
 
 ### 万行多光标
 
+逐行插入、Esc、移动和删除见 [Vim 多光标性能分析](vim-multicursor-performance.md)，覆盖千行、万行和十万行。
+
 ```sh
 xvfb-run -a cargo test --locked -p editor \
   --config profile.test.package.editor.opt-level=3 \

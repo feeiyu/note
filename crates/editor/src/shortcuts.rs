@@ -128,6 +128,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.finish_lines(cx);
         use EditorShortcut::*;
         if *action == FormatToolbar {
             self.toggle_format_toolbar(window, cx);

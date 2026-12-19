@@ -88,6 +88,7 @@ usvg = { version = "=0.47.0", default-features = false, features = ["text", "sys
 uuid = { version = "1", features = ["v4", "serde"] }
 x11rb = "0.13.2"
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
+zstd = { version = "0.13", default-features = false }
 
 tree-sitter = "0.25"
 tree-sitter-md = "0.5.3"

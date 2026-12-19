@@ -138,6 +138,7 @@ pub struct Editor {
     pub(crate) cursor: usize,
     navigation: history::Navigation,
     multi_cursor: multi_cursor::MultiCursor,
+    pending_lines: Option<multi_cursor::lines::Pending>,
     vim: vim::Vim,
     vim_session: vim_edit::Session,
     vim_yank: Option<vim_yank::Highlight>,
@@ -345,6 +346,7 @@ impl Editor {
             cursor: 0,
             navigation: Default::default(),
             multi_cursor: multi_cursor::MultiCursor::default(),
+            pending_lines: None,
             vim,
             vim_session: vim_edit::Session::default(),
             vim_yank: None,
@@ -480,7 +482,8 @@ impl Editor {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.buffer.snapshot().revision != self.saved_revision
+        self.pending_lines.is_some()
+            || self.buffer.snapshot().revision != self.saved_revision
             || self.external.missing
             || self.has_untitled_comments()
     }
@@ -510,8 +513,11 @@ impl Editor {
     /// An immutable copy of the current document, including unsaved edits.
     /// Do not expose the empty placeholder while the file is still opening.
     pub fn markdown_snapshot(&self) -> Option<text::Snapshot> {
-        (self.is_markdown() && !self.loading && self.embedded.is_none())
-            .then(|| self.buffer.snapshot())
+        (self.is_markdown()
+            && !self.loading
+            && self.pending_lines.is_none()
+            && self.embedded.is_none())
+        .then(|| self.buffer.snapshot())
     }
 
     pub fn is_source_mode(&self) -> bool {
@@ -766,6 +772,10 @@ impl Editor {
         self.replace_at_recording(range, text, cursor, vim_edit::InputKind::Edit, cx);
     }
 
+    fn can_edit_document(&self) -> bool {
+        !self.loading && !self.waiting_for_first_analysis && self.mermaid_inspector.is_none()
+    }
+
     fn replace_at_recording(
         &mut self,
         range: Range<usize>,
@@ -774,7 +784,7 @@ impl Editor {
         input_kind: vim_edit::InputKind,
         cx: &mut Context<Self>,
     ) {
-        if self.loading || self.waiting_for_first_analysis || self.mermaid_inspector.is_some() {
+        if !self.can_edit_document() {
             return;
         }
         let range = self.language_clip(range);
@@ -930,16 +940,23 @@ impl Editor {
             }
             self.mermaid.rebase(edit);
         }
-        if let Some(edit) = edits
-            .iter()
-            .find(|edit| edit.start_position.row == self.top)
+        // Batch edits are in descending source order. Restrict display
+        // work to the cached viewport, even for document-wide edits.
+        let row_index = |row| edits.partition_point(|edit| edit.start_position.row >= row);
+        if let Some(edit) = edits.get(row_index(self.top + 1))
+            && edit.start_position.row == self.top
         {
-            // Validated ASCII bodies make byte and character columns equal.
-            let start = edit.start_position.column;
-            let end = edit.old_end_position.column;
+            // The viewport is scalar-indexed, whereas parser points use UTF-8.
+            let base = before.rope.line_to_char(self.top);
+            let start = before.rope.byte_to_char(edit.start_byte) - base;
+            let end = before.rope.byte_to_char(edit.old_end_byte) - base;
             if self.column > start {
                 self.column = if self.column >= end {
-                    edit.new_end_position.column + self.column - end
+                    let new_end = after
+                        .rope
+                        .line(self.top)
+                        .byte_to_char(edit.new_end_position.column);
+                    new_end + self.column - end
                 } else {
                     start
                 };
@@ -947,7 +964,9 @@ impl Editor {
         }
         if let Some(analysis) = &mut self.analysis {
             if analysis.display_revision == before.revision {
-                analysis.refresh_plain_text(&after, edits);
+                let rows = &analysis.viewport.lines;
+                analysis
+                    .refresh_plain_text(&after, &edits[row_index(rows.end)..row_index(rows.start)]);
             } else {
                 self.analysis = None;
             }
@@ -957,7 +976,16 @@ impl Editor {
         }
     }
 
+    fn compact_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(pack) = self.buffer.compact_history() {
+            cx.background_executor()
+                .spawn(async move { pack() })
+                .detach();
+        }
+    }
+
     fn finish_document_edit(&mut self, edits: &[text::InputEdit], cx: &mut Context<Self>) {
+        self.compact_history(cx);
         self.pending_select_all = None;
         self.transfers.rebase(edits);
         // All editor-facing invalidations are for the final document. During
@@ -1304,6 +1332,7 @@ impl Editor {
     }
 
     fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.finish_lines(cx);
         let source = self.path.clone();
         self.saving = true;
         self.status = i18n::t!("status.saving").into();

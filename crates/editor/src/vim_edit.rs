@@ -77,7 +77,7 @@ enum SelectionShape {
 pub(super) struct Session {
     recording: Option<Change>,
     last: Option<Change>,
-    replaying: bool,
+    pub(super) replaying: bool,
     pub(super) replace_steps: Vec<Vec<CursorEdit>>,
 }
 
@@ -135,7 +135,7 @@ impl Editor {
         let selection = self.vim.is_visual().then(|| {
             if let Some(block) = self.visual_block() {
                 return SelectionShape::Block {
-                    rows: self.additional_cursors().len() + 1,
+                    rows: self.explicit_cursors().len() + 1,
                     columns: block.rect.width(),
                 };
             }

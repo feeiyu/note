@@ -9,3 +9,4 @@ ropey.workspace = true
 tree-sitter.workspace = true
 tempfile.workspace = true
 unicode-segmentation.workspace = true
+zstd.workspace = true

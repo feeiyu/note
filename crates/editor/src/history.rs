@@ -143,8 +143,13 @@ impl Editor {
         !self.loading && point.cursor(self.buffer.rope()) == self.cursor
     }
 
-    pub fn navigate_to(&mut self, point: NavigationPoint, cx: &mut Context<Self>) {
+    pub(super) fn begin_navigation(&mut self, cx: &mut Context<Self>) {
+        self.finish_lines(cx);
         self.navigation.pending = None;
+    }
+
+    pub fn navigate_to(&mut self, point: NavigationPoint, cx: &mut Context<Self>) {
+        self.begin_navigation(cx);
         if self.loading {
             self.navigation.pending = Some(Pending::History(point));
             return;

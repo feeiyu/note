@@ -228,6 +228,7 @@ impl Editor {
     }
 
     pub(super) fn execute_vim_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.finish_lines(cx);
         match command {
             Command::SelectOccurrences { action, count } => {
                 let default =
@@ -343,9 +344,13 @@ impl Editor {
             self.install_cursor_endpoints(vec![first]);
             self.reveal_cursor();
         }
-        if changes && !matches!(self.vim.mode(), Some(Mode::Insert | Mode::Replace)) {
+        if self.pending_lines.is_none()
+            && changes
+            && !matches!(self.vim.mode(), Some(Mode::Insert | Mode::Replace))
+        {
             self.finish_vim_change();
         }
+        self.compact_history(cx);
     }
 }
 

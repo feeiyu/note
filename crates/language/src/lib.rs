@@ -398,6 +398,33 @@ impl LanguageWorker {
             .cloned()
     }
 
+    /// One tree lookup for a run of independently verified plain text lines.
+    /// Byte ranges require an exact parse, not just preserved row geometry.
+    pub fn contains_prose(&self, snapshot: &Snapshot, bytes: Range<usize>) -> bool {
+        let Some(syntax) = self.geometry(snapshot.revision) else {
+            return false;
+        };
+        if syntax.revision != snapshot.revision
+            || bytes.is_empty()
+            || syntax
+                .structure
+                .formulae()
+                .at(snapshot.rope.byte_to_line(bytes.start))
+                .is_some()
+        {
+            return false;
+        }
+        let Some(node) = syntax
+            .tree
+            .root_node()
+            .descendant_for_byte_range(bytes.start, bytes.end - 1)
+        else {
+            return false;
+        };
+        std::iter::successors(Some(node), |node| node.parent())
+            .any(display_math::is_top_level_paragraph)
+    }
+
     pub fn indexed_edit_context(&self, snapshot: &Snapshot, row: usize) -> Option<BlockContext> {
         let syntax = self.geometry(snapshot.revision)?;
         let mut block = syntax.block(snapshot, row);

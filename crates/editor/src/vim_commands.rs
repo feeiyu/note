@@ -222,6 +222,9 @@ impl Editor {
         count: usize,
         cx: &mut Context<Self>,
     ) {
+        if self.move_lines(motion, count, cx) {
+            return;
+        }
         let visible = !self.source_mode && self.code_language.is_none();
         if let Some(mut block) = self.visual_block().cloned() {
             block.move_by(self, motion, count);
@@ -421,6 +424,13 @@ impl Editor {
         let rope = self.buffer.rope();
         match action {
             EditAction::Operator { operator, target } => {
+                if operator == Operator::Delete
+                    && matches!(target, Target::Characters { backward: false })
+                    && self.vim.mode() == Some(Mode::Normal)
+                    && self.edit_lines("", 0, count, true, cx)
+                {
+                    return;
+                }
                 let targets = self
                     .cursor_endpoints()
                     .map(|e| {
@@ -556,9 +566,7 @@ impl Editor {
             return;
         }
         let linewise = kind.map(|kind| kind == LINE_REGISTER);
-        let additional = self.additional_cursors();
-        let primary_rank =
-            additional.partition_point(|entry| entry.range.start < self.selection().start);
+        let (primary_rank, cursor_count) = self.cursor_rank_and_count();
         let rope = self.buffer.rope();
         let visual = self.vim.is_visual();
         let visual_line = self.vim.mode() == Some(Mode::VisualLine);
@@ -567,7 +575,7 @@ impl Editor {
             .zip(self.cursor_ranges())
             .enumerate()
             .map(|(i, (e, range))| {
-                let value = if parts.len() == additional.len() + 1
+                let value = if parts.len() == cursor_count
                     || (block_register && !parts.is_empty() && self.visual_block().is_some())
                 {
                     let rank = if i == 0 {

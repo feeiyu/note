@@ -404,6 +404,7 @@ impl Editor {
     }
 
     pub fn execute(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.finish_lines(cx);
         if !self.supports_command(command) {
             return;
         }

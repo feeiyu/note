@@ -120,16 +120,24 @@ impl Object {
                 });
             }
             Self::Paragraph => {
-                let blank = |row| rope.line(row).chars().all(char::is_whitespace);
-                let mut first = rope.char_to_line(cursor);
-                let mut last = first;
-                let initial_blank = blank(first);
-                while first > 0 && blank(first - 1) == initial_blank {
+                let row = rope.char_to_line(cursor);
+                let mut first = row;
+                let mut last = row;
+                let initial_blank = rope.line(row).chars().all(char::is_whitespace);
+                let mut before = rope.lines_at(row);
+                while let Some(line) = before.prev() {
+                    if line.chars().all(char::is_whitespace) != initial_blank {
+                        break;
+                    }
                     first -= 1;
                 }
-                while last + 1 < rope.len_lines() && blank(last + 1) == initial_blank {
+                for line in rope.lines_at(row + 1) {
+                    if line.chars().all(char::is_whitespace) != initial_blank {
+                        break;
+                    }
                     last += 1;
                 }
+                let blank = |row| rope.line(row).chars().all(char::is_whitespace);
                 for _ in 1..count {
                     while last + 1 < rope.len_lines() && blank(last + 1) {
                         last += 1;

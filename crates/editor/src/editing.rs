@@ -3,6 +3,10 @@ use crate::multi_cursor::CursorEdit;
 use crate::vim_edit::InputKind;
 use language::{BlockContext, BlockPrefix, Projection, Span, line_window, newline_edit};
 
+pub(super) fn plain_ascii(ch: char) -> bool {
+    ch == ' ' || ch.is_ascii_alphanumeric()
+}
+
 pub(super) struct PlainEditBody {
     pub row: usize,
     pub range: Range<usize>,
@@ -121,12 +125,7 @@ impl Editor {
                 owned = body;
                 &owned
             };
-            if !body.contains(&edit.range)
-                || !edit
-                    .text
-                    .bytes()
-                    .all(|b| b == b' ' || b.is_ascii_alphanumeric())
-            {
+            if !body.contains(&edit.range) || !edit.text.chars().all(plain_ascii) {
                 return false;
             }
             let body = &body.range;

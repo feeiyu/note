@@ -61,10 +61,13 @@ impl Editor {
     // preview can also represent the caret on a hidden source line.
     fn focused_bands(&self, rows: &[PaintedRow]) -> Vec<Range<Pixels>> {
         let rope = self.buffer.rope();
-        let selections: Vec<_> = self
-            .cursor_ranges()
-            .map(|range| rope.char_to_line(range.start)..=rope.char_to_line(range.end))
-            .collect();
+        let selections: Vec<_> = if let Some(rows) = self.caret_rows() {
+            std::iter::once(rows.start..=rows.end - 1).collect()
+        } else {
+            self.cursor_ranges()
+                .map(|range| rope.char_to_line(range.start)..=rope.char_to_line(range.end))
+                .collect()
+        };
         let mut bands = Vec::new();
         for group in rows.chunk_by(|a, b| a.row == b.row) {
             let first = &group[0];

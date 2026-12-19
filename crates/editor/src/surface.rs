@@ -1885,21 +1885,16 @@ impl Editor {
                 (None, viewport, size(px(2.), px(line_height)), None),
                 |(bounds, clip, text)| (Some(bounds.origin), clip, bounds.size, text),
             );
-        let additional = self.additional_cursors();
         let mut carets = Vec::new();
-        if !additional.is_empty() && self.visual_block().is_none() {
+        if self.has_multi_cursor() && self.visual_block().is_none() {
             for (index, item) in painted.iter().enumerate().rev() {
                 if !item.shows_text_caret(block) || item.language.is_some() {
                     continue;
                 }
                 let start = rope.byte_to_char(item.source_byte);
                 let end = rope.byte_to_char(item.source_end);
-                let first = additional.partition_point(|cursor| cursor.endpoints.head < start);
-                for entry in additional[first..]
-                    .iter()
-                    .take_while(|cursor| cursor.endpoints.head <= end)
-                {
-                    let byte = rope.char_to_byte(entry.endpoints.head);
+                for entry in self.secondary_on_row(item.row, start, end) {
+                    let byte = rope.char_to_byte(entry.head);
                     if !item.contains(byte)
                         || (byte == item.source_end
                             && painted[index + 1..].iter().any(|row| row.contains(byte)))
@@ -1911,8 +1906,8 @@ impl Editor {
                         continue;
                     };
                     carets.push(crate::cursor::Caret {
-                        id: entry.endpoints.id,
-                        head: entry.endpoints.head,
+                        id: entry.id,
+                        head: entry.head,
                         bounds,
                         clip,
                         block_content,
@@ -1955,6 +1950,8 @@ impl Editor {
             .iter()
             .map(|item| yank_bytes.map_or_else(Vec::new, |bytes| item.selection_background(bytes)))
             .collect();
+        // Compact carets never contain rules or nonempty selections.
+        let additional = self.explicit_cursors();
         let additional_marks = self.additional_marks();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (index, item) in painted.iter().enumerate() {
@@ -2591,6 +2588,7 @@ impl Editor {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_lines(cx);
         if self.property_draft.take().is_some() {
             cx.notify();
         }

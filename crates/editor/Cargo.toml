@@ -9,6 +9,7 @@ test-support = []
 benchmarks = ["test-support", "dep:serde_json"]
 
 [dependencies]
+async-channel.workspace = true
 file_paths.workspace = true
 percent-encoding.workspace = true
 url.workspace = true

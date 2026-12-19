@@ -1,5 +1,10 @@
 //! Persistent UTF-8 text storage. UI positions use Unicode scalar indices;
 //! Tree-sitter uses bytes and the platform input method uses UTF-16.
+mod archive;
+use archive::Slot;
+mod batch;
+mod spans;
+pub use batch::PreparedBatch;
 pub use ropey::Rope;
 use std::{io, ops::Range, path::Path};
 pub use tree_sitter::InputEdit;
@@ -15,40 +20,24 @@ pub struct Snapshot {
 
 pub struct Buffer {
     snapshot: Snapshot,
-    undo: Vec<HistoryEntry>,
-    redo: Vec<HistoryEntry>,
+    undo: Vec<Slot>,
+    redo: Vec<Slot>,
     grouping: bool,
     group_started: bool,
 }
 
+#[derive(Clone)]
 struct HistoryEntry {
     target: Snapshot,
     change: HistoryChange,
     selection: Option<SelectionState>,
 }
 
+#[derive(Clone)]
 pub struct HistoryChange {
     pub merged: InputEdit,
     // Empty for a one-edit transaction; otherwise in application order.
-    spans: Vec<EditSpan>,
-}
-
-impl HistoryChange {
-    pub fn spans(&self) -> impl Clone + Iterator<Item = EditSpan> + '_ {
-        self.spans
-            .is_empty()
-            .then(|| EditSpan::from(&self.merged))
-            .into_iter()
-            .chain(self.spans.iter().copied())
-    }
-
-    fn invert(&mut self) {
-        self.merged = inverse(&self.merged);
-        self.spans.reverse();
-        for span in &mut self.spans {
-            std::mem::swap(&mut span.old_end_byte, &mut span.new_end_byte);
-        }
-    }
+    spans: Vec<spans::Batch>,
 }
 
 /// The byte mapping alone suffices for source anchors; history does not need
@@ -127,7 +116,7 @@ impl Buffer {
     pub fn history_target_revision(&self, redo: bool) -> Option<u64> {
         (if redo { &self.redo } else { &self.undo })
             .last()
-            .map(|entry| entry.target.revision)
+            .map(Slot::revision)
     }
 
     pub fn rope(&self) -> &Rope {
@@ -173,6 +162,35 @@ impl Buffer {
         edits: impl IntoIterator<Item = (Range<usize>, &'a str)>,
         selection: Option<SelectionState>,
     ) -> Vec<InputEdit> {
+        let edits: Vec<_> = edits.into_iter().collect();
+        // Keep path copying for sparse edits. Rebuilding a large quiet gap
+        // between distant cursors would defeat structural sharing.
+        if edits.len() >= 256 {
+            let rope = self.rope();
+            let start = rope.char_to_byte(edits.last().unwrap().0.start);
+            let end = rope.char_to_byte(edits[0].0.end);
+            if end.saturating_sub(start) <= edits.len() * 256 {
+                // Equal byte and scalar lengths prove the entire interval
+                // is ASCII, even when the prefix contains non-ASCII text.
+                let first = edits.last().unwrap().0.start;
+                let ascii = end - start == edits[0].0.end - first;
+                let byte = |ch| {
+                    if ascii {
+                        start - first + ch
+                    } else {
+                        rope.char_to_byte(ch)
+                    }
+                };
+                let batch = self.snapshot.prepare_batch(
+                    edits
+                        .iter()
+                        .rev()
+                        .map(|(r, s)| (byte(r.start)..byte(r.end), *s)),
+                    |_, _| {},
+                );
+                return self.commit_batch(batch, selection).unwrap();
+            }
+        }
         let before = self.history_snapshot();
         let mut previous_start = self.rope().len_chars();
         let changes: Vec<_> = edits
@@ -187,6 +205,11 @@ impl Buffer {
             self.record_edit(before, merged, &changes, selection);
         }
         changes
+    }
+
+    /// Grouped edits only store the first pre-edit selection.
+    pub fn needs_history_selection(&self) -> bool {
+        !self.group_started
     }
 
     fn history_snapshot(&self) -> Option<Snapshot> {
@@ -226,12 +249,14 @@ impl Buffer {
     ) {
         self.redo.clear();
         if self.grouping && self.group_started {
-            let entry = self.undo.last_mut().expect("active history group");
+            let Some(Slot::Live(entry)) = self.undo.last_mut() else {
+                unreachable!("active history group")
+            };
             let previous = entry.change.merged;
             if entry.change.spans.is_empty() {
-                entry.change.spans.push(EditSpan::from(&previous));
+                entry.change.append(std::slice::from_ref(&previous));
             }
-            entry.change.spans.extend(edits.iter().map(EditSpan::from));
+            entry.change.append(edits);
             let start = previous.start_byte.min(merged.start_byte);
             let old_end =
                 previous.old_end_byte + merged.old_end_byte.saturating_sub(previous.new_end_byte);
@@ -246,18 +271,18 @@ impl Buffer {
                 new_end_position: point(&self.snapshot.rope, new_end),
             };
         } else {
-            self.undo.push(HistoryEntry {
+            let mut change = HistoryChange {
+                merged,
+                spans: Vec::new(),
+            };
+            if edits.len() > 1 {
+                change.append(edits);
+            }
+            self.undo.push(Slot::Live(HistoryEntry {
                 target: before.expect("first edit in history entry has a snapshot"),
-                change: HistoryChange {
-                    merged,
-                    spans: if edits.len() > 1 {
-                        edits.iter().map(EditSpan::from).collect()
-                    } else {
-                        Vec::new()
-                    },
-                },
+                change,
                 selection,
-            });
+            }));
             self.group_started = self.grouping;
         }
         if self.undo.len() > HISTORY_LIMIT {
@@ -349,19 +374,16 @@ impl Buffer {
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        let mut entry = from.pop()?;
+        let mut entry = from.pop()?.take();
         let next = Snapshot {
             rope: entry.target.rope,
             revision: self.snapshot.revision + 1,
         };
         entry.target = std::mem::replace(&mut self.snapshot, next);
         entry.change.invert();
-        let result = HistoryChange {
-            merged: entry.change.merged,
-            spans: entry.change.spans.clone(),
-        };
+        let result = entry.change.clone();
         let previous = std::mem::replace(&mut entry.selection, selection);
-        to.push(entry);
+        to.push(Slot::Live(entry));
         Some((result, previous))
     }
 }

@@ -36,6 +36,79 @@ impl Editor {
         }
     }
 
+    fn apply_input(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        composing: bool,
+        selection: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.vim.accepts_text()
+            || self.context_menu.is_some()
+            || self.mermaid_inspector.is_some()
+        {
+            return;
+        }
+        if !composing
+            && range.is_none()
+            && let Some(queue) = self.line_input_queue(text)
+        {
+            queue.push_str(text);
+            return;
+        }
+        self.finish_lines(cx);
+        if composing && (self.loading || self.in_media_preview(self.cursor)) {
+            return;
+        }
+        let text = self.input_text(text);
+        let text = text.as_ref();
+        let range = range.map(|range| self.utf16_to_chars(range));
+        if self.replace_input_for_cursors(range.clone(), text, composing, selection.clone(), cx) {
+            return;
+        }
+        let typed = range.is_none() && self.marked.is_none();
+        let mut range = range
+            .or(self.marked.clone())
+            .unwrap_or_else(|| self.selection());
+        if range.is_empty()
+            && self.marked.is_none()
+            && !matches!(
+                self.vim.mode(),
+                Some(vim::Mode::Insert | vim::Mode::Replace)
+            )
+        {
+            let position = self.rendered_caret(range.start);
+            range = position..position;
+        }
+        if !composing {
+            if typed
+                && text == " "
+                && range == (self.cursor..self.cursor)
+                && self.exit_empty_quote(true, cx)
+            {
+                return;
+            }
+            if !typed || !self.autoclose_input(range.clone(), text, cx) {
+                self.replace_user(range, text, cx);
+            }
+            return;
+        }
+        let range = self.language_clip(range);
+        let cursor = range.start + text.chars().count();
+        let start = self.replace_input_at(range, text, cursor, cx);
+        let inserted = Rope::from_str(text);
+        self.marked = (!text.is_empty()).then_some(start..start + inserted.len_chars());
+        if let Some(selection) = selection {
+            self.anchor =
+                start + inserted.utf16_cu_to_char(selection.start.min(inserted.len_utf16_cu()));
+            self.cursor =
+                start + inserted.utf16_cu_to_char(selection.end.min(inserted.len_utf16_cu()));
+        }
+        self.reveal_cursor();
+        self.request_analysis(false);
+    }
+
     fn utf16_to_chars(&self, range: Range<usize>) -> Range<usize> {
         let rope = self.buffer.rope();
         let len = rope.len_utf16_cu();
@@ -54,6 +127,15 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
+        if self.pending_lines.is_some()
+            && (key.modifiers.control
+                || key.modifiers.platform
+                || key.modifiers.alt
+                || key.key.len() != 1
+                || self.line_input_queue(&key.key).is_none())
+        {
+            self.finish_lines(cx);
+        }
         if self.embedded.is_some() {
             let command = key.modifiers.control || key.modifiers.platform;
             // File commands belong to the drawing host. Do not let the
@@ -428,42 +510,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.vim.accepts_text()
-            || self.context_menu.is_some()
-            || self.mermaid_inspector.is_some()
-        {
-            return;
-        }
-        let text = self.input_text(text);
-        let text = text.as_ref();
-        let range = range.map(|range| self.utf16_to_chars(range));
-        if self.replace_input_for_cursors(range.clone(), text, false, None, cx) {
-            return;
-        }
-        let typed = range.is_none() && self.marked.is_none();
-        let mut range = range
-            .or(self.marked.clone())
-            .unwrap_or_else(|| self.selection());
-        if range.is_empty()
-            && self.marked.is_none()
-            && !matches!(
-                self.vim.mode(),
-                Some(vim::Mode::Insert | vim::Mode::Replace)
-            )
-        {
-            let position = self.rendered_caret(range.start);
-            range = position..position;
-        }
-        if typed
-            && text == " "
-            && range == (self.cursor..self.cursor)
-            && self.exit_empty_quote(true, cx)
-        {
-            return;
-        }
-        if !typed || !self.autoclose_input(range.clone(), text, cx) {
-            self.replace_user(range, text, cx);
-        }
+        self.apply_input(range, text, false, None, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -474,46 +521,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.vim.accepts_text()
-            || self.loading
-            || self.context_menu.is_some()
-            || self.mermaid_inspector.is_some()
-            || self.in_media_preview(self.cursor)
-        {
-            return;
-        }
-        let text = self.input_text(text);
-        let text = text.as_ref();
-        let range = range.map(|range| self.utf16_to_chars(range));
-        if self.replace_input_for_cursors(range.clone(), text, true, selection.clone(), cx) {
-            return;
-        }
-        let mut range = range
-            .or(self.marked.clone())
-            .unwrap_or_else(|| self.selection());
-        if range.is_empty()
-            && self.marked.is_none()
-            && !matches!(
-                self.vim.mode(),
-                Some(vim::Mode::Insert | vim::Mode::Replace)
-            )
-        {
-            let position = self.rendered_caret(range.start);
-            range = position..position;
-        }
-        let range = self.language_clip(range);
-        let cursor = range.start + text.chars().count();
-        let start = self.replace_input_at(range, text, cursor, cx);
-        let inserted = Rope::from_str(text);
-        self.marked = (!text.is_empty()).then_some(start..start + inserted.len_chars());
-        if let Some(selection) = selection {
-            self.anchor =
-                start + inserted.utf16_cu_to_char(selection.start.min(inserted.len_utf16_cu()));
-            self.cursor =
-                start + inserted.utf16_cu_to_char(selection.end.min(inserted.len_utf16_cu()));
-        }
-        self.reveal_cursor();
-        self.request_analysis(false);
+        self.apply_input(range, text, true, selection, cx);
     }
 
     fn bounds_for_range(

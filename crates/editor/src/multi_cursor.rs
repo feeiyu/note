@@ -1,11 +1,25 @@
 //! Additional selections use half-open source character ranges, even in Vim
 //! Visual mode. The primary endpoints still own scrolling and platform input.
+pub(super) mod lines;
+
 use super::*;
+use crate::vim_edit::{BLOCK_REGISTER, CHAR_REGISTER, LINE_REGISTER, RegisterParts};
 use ::vim::{InsertPosition, Mode, Occurrences, Operator, normal_position};
+
+enum CursorSet {
+    Explicit(Vec<Cursor>),
+    Compact(lines::Lines),
+}
+
+impl Default for CursorSet {
+    fn default() -> Self {
+        Self::Explicit(Vec::new())
+    }
+}
 
 #[derive(Default)]
 pub(super) struct MultiCursor {
-    additional: Vec<Cursor>,
+    cursors: CursorSet,
     block: Option<(crate::vim_block::BlockSelection, Range<usize>)>,
     primary_goal: Option<usize>,
     primary_id: u64,
@@ -179,9 +193,67 @@ fn literal_matches<'a>(
     })
 }
 
+#[derive(Default)]
+struct RegisterText {
+    text: String,
+    ranges: Vec<Range<usize>>,
+}
+
+impl RegisterText {
+    // A single selection may span several Rope chunks.
+    fn push<'a>(
+        &mut self,
+        index: usize,
+        chunks: impl IntoIterator<Item = &'a str>,
+        kind: Option<&str>,
+    ) {
+        if kind.is_none() || self.ranges.len() == index {
+            if index > 0 && (kind != Some(LINE_REGISTER) || !self.text.ends_with('\n')) {
+                self.text.push('\n');
+            }
+            if kind.is_some() {
+                self.ranges.push(self.text.len()..self.text.len());
+            }
+        }
+        self.text.extend(chunks);
+        if let Some(range) = self.ranges.last_mut() {
+            range.end = self.text.len();
+        }
+    }
+
+    fn finish(self, kind: Option<&str>) -> ClipboardItem {
+        let Self { text, ranges } = self;
+        match kind {
+            None => ClipboardItem::new_string(text),
+            Some(kind) if ranges.len() == 1 && kind != BLOCK_REGISTER => {
+                ClipboardItem::new_string_with_metadata(text, kind.into())
+            }
+            Some(kind) => ClipboardItem::new_string_with_json_metadata(
+                text,
+                RegisterParts {
+                    kind: kind.into(),
+                    ranges,
+                },
+            ),
+        }
+    }
+}
+
+fn cursor_selection(
+    primary: (usize, usize),
+    others: impl Iterator<Item = Cursor>,
+) -> text::SelectionState {
+    text::SelectionState::Multiple {
+        primary,
+        additional: others
+            .map(|cursor| (cursor.endpoints.head, cursor.endpoints.anchor))
+            .collect(),
+    }
+}
+
 impl Editor {
     pub(super) fn has_multi_cursor(&self) -> bool {
-        !self.multi_cursor.additional.is_empty()
+        self.compact_lines().is_some() || !self.explicit_cursors().is_empty()
     }
 
     pub(super) fn clear_multi_cursor(&mut self) {
@@ -216,16 +288,25 @@ impl Editor {
         self.multi_cursor.primary_goal = None;
     }
 
-    pub(super) fn additional_cursors(&self) -> &[Cursor] {
-        &self.multi_cursor.additional
+    pub(super) fn explicit_cursors(&self) -> &[Cursor] {
+        match &self.multi_cursor.cursors {
+            CursorSet::Explicit(cursors) => cursors,
+            CursorSet::Compact(_) => &[],
+        }
+    }
+
+    fn additional_cursors(&self) -> impl Iterator<Item = Cursor> + '_ {
+        self.explicit_cursors().iter().cloned().chain(
+            self.compact_lines()
+                .into_iter()
+                .flat_map(|lines| lines.additional(self.multi_cursor.primary_goal)),
+        )
     }
 
     #[cfg(test)]
     fn additional_selections(&self) -> Vec<Range<usize>> {
-        self.multi_cursor
-            .additional
-            .iter()
-            .map(|cursor| cursor.range.clone())
+        self.additional_cursors()
+            .map(|cursor| cursor.range)
             .collect()
     }
 
@@ -234,12 +315,8 @@ impl Editor {
     }
 
     pub(super) fn cursor_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        std::iter::once(self.selection()).chain(
-            self.multi_cursor
-                .additional
-                .iter()
-                .map(|cursor| cursor.range.clone()),
-        )
+        std::iter::once(self.selection())
+            .chain(self.additional_cursors().map(|cursor| cursor.range))
     }
 
     pub(super) fn cursor_endpoints(&self) -> impl Iterator<Item = Endpoints> + '_ {
@@ -249,12 +326,7 @@ impl Editor {
             head: self.cursor,
             goal: self.multi_cursor.primary_goal,
         })
-        .chain(
-            self.multi_cursor
-                .additional
-                .iter()
-                .map(|cursor| cursor.endpoints),
-        )
+        .chain(self.additional_cursors().map(|cursor| cursor.endpoints))
     }
 
     pub(super) fn visual_block(&self) -> Option<&crate::vim_block::BlockSelection> {
@@ -306,60 +378,56 @@ impl Editor {
         self.install_cursors(cursors);
     }
 
-    fn install_cursors(&mut self, cursors: Vec<Cursor>) {
+    fn install_cursors(&mut self, mut cursors: Vec<Cursor>) {
         self.multi_cursor.block = None;
         self.multi_cursor.epoch = self.multi_cursor.epoch.wrapping_add(1);
-        let rope = self.buffer.rope();
-        let mode = self.vim.mode();
-        let mut cursors: Vec<_> = cursors
-            .into_iter()
-            .enumerate()
-            .map(|(index, mut cursor)| {
-                if cursor.endpoints.id == 0 {
-                    self.multi_cursor.next_id = self.multi_cursor.next_id.max(1) + 1;
-                    cursor.endpoints.id = self.multi_cursor.next_id;
-                }
-                (cursor, index == 0)
-            })
-            .collect();
-        cursors.sort_unstable_by_key(|(cursor, _)| (cursor.range.start, cursor.range.end));
-        let mut merged: Vec<(Cursor, bool)> = Vec::with_capacity(cursors.len());
-        for (cursor, primary) in cursors {
-            if let Some((last, last_primary)) = merged.last_mut()
-                && overlaps(&last.range, &cursor.range)
-            {
-                let keep = if primary { &cursor } else { &*last };
-                let range = last.range.start..last.range.end.max(cursor.range.end);
-                last.endpoints = if keep.range == range {
-                    keep.endpoints
-                } else {
-                    Endpoints {
-                        id: keep.endpoints.id,
-                        ..Endpoints::from_range(
-                            rope,
-                            range.clone(),
-                            mode,
-                            keep.endpoints.head < keep.endpoints.anchor,
-                        )
-                    }
+        for cursor in &mut cursors {
+            if cursor.endpoints.id == 0 {
+                self.multi_cursor.next_id = self.multi_cursor.next_id.max(1) + 1;
+                cursor.endpoints.id = self.multi_cursor.next_id;
+            }
+        }
+        let Some(first) = cursors.first() else {
+            self.multi_cursor.cursors = CursorSet::default();
+            return;
+        };
+        let primary = first.endpoints.id;
+        // For coincident secondaries keep the older ID, matching boundary
+        // merges in the compact set. Merge in place without two scratch vectors.
+        cursors.sort_unstable_by_key(|c| (c.range.start, c.range.end, c.endpoints.id));
+        cursors.dedup_by(|next, prev| {
+            if !overlaps(&prev.range, &next.range) {
+                return false;
+            }
+            let range = prev.range.start..prev.range.end.max(next.range.end);
+            if next.endpoints.id == primary {
+                std::mem::swap(next, prev);
+            }
+            if prev.range != range {
+                let reversed = prev.endpoints.head < prev.endpoints.anchor;
+                prev.endpoints = Endpoints {
+                    id: prev.endpoints.id,
+                    ..Endpoints::from_range(
+                        self.buffer.rope(),
+                        range.clone(),
+                        self.vim.mode(),
+                        reversed,
+                    )
                 };
-                last.range = range;
-                *last_primary |= primary;
-            } else {
-                merged.push((cursor, primary));
+                prev.range = range;
             }
-        }
-        self.multi_cursor.additional.clear();
-        for (cursor, primary) in merged {
-            if primary {
-                self.multi_cursor.primary_id = cursor.endpoints.id;
-                self.anchor = cursor.endpoints.anchor;
-                self.cursor = cursor.endpoints.head;
-                self.multi_cursor.primary_goal = cursor.endpoints.goal;
-            } else {
-                self.multi_cursor.additional.push(cursor);
-            }
-        }
+            true
+        });
+        let rank = cursors
+            .iter()
+            .position(|c| c.endpoints.id == primary)
+            .unwrap();
+        let head = cursors.remove(rank).endpoints;
+        self.multi_cursor.primary_id = primary;
+        self.anchor = head.anchor;
+        self.cursor = head.head;
+        self.multi_cursor.primary_goal = head.goal;
+        self.multi_cursor.cursors = CursorSet::Explicit(cursors);
     }
 
     pub(super) fn cursor_set_changed(&mut self, reveal: bool, cx: &mut Context<Self>) {
@@ -381,15 +449,7 @@ impl Editor {
 
     pub(super) fn cursor_history(&self) -> text::SelectionState {
         if self.has_multi_cursor() && self.visual_block().is_none() {
-            text::SelectionState::Multiple {
-                primary: (self.cursor, self.anchor),
-                additional: self
-                    .multi_cursor
-                    .additional
-                    .iter()
-                    .map(|entry| (entry.endpoints.head, entry.endpoints.anchor))
-                    .collect(),
-            }
+            cursor_selection((self.cursor, self.anchor), self.additional_cursors())
         } else {
             text::SelectionState::Single(self.cursor, self.anchor)
         }
@@ -492,12 +552,19 @@ impl Editor {
                 block.offset(&snapshot, block.rect.anchor),
                 block.offset(&snapshot, block.rect.head),
             );
-            self.multi_cursor.additional.clear();
+            self.multi_cursor.cursors = CursorSet::default();
         }
         if mode == Some(Mode::Normal) {
             self.finish_inline_edit();
         }
         self.vim.set_mode(mode);
+        if escape
+            && previous == Some(Mode::Insert)
+            && mode == Some(Mode::Normal)
+            && self.escape_lines(cx)
+        {
+            return;
+        }
         let rope = self.buffer.rope();
         let endpoints = self
             .cursor_endpoints()
@@ -536,6 +603,9 @@ impl Editor {
     }
 
     pub(super) fn insert_at_cursors(&mut self, position: InsertPosition, cx: &mut Context<Self>) {
+        if self.reenter_lines(position, cx) {
+            return;
+        }
         let endpoints = self
             .cursor_endpoints()
             .zip(self.cursor_ranges())
@@ -613,11 +683,9 @@ impl Editor {
     }
 
     fn can_add_cursors(&self) -> bool {
-        !self.loading
-            && !self.waiting_for_first_analysis
+        self.can_edit_document()
             && self.code_language.is_none()
             && self.marked.is_none()
-            && self.mermaid_inspector.is_none()
             && self.vim.mode() != Some(Mode::Replace)
     }
 
@@ -907,6 +975,9 @@ impl Editor {
         if !self.can_add_cursors() {
             return;
         }
+        if self.begin_lines(edge, cx) {
+            return;
+        }
         let rope = self.buffer.rope();
         let mut rows: Vec<_> = self
             .cursor_endpoints()
@@ -961,6 +1032,10 @@ impl Editor {
     }
 
     pub(super) fn move_cursors_horizontally(&mut self, forward: bool, cx: &mut Context<Self>) {
+        use ::vim::Motion::{Left, Right};
+        if self.move_lines(if forward { Right } else { Left }, 1, cx) {
+            return;
+        }
         let endpoints = self
             .cursor_endpoints()
             .zip(self.cursor_ranges())
@@ -985,6 +1060,9 @@ impl Editor {
     }
 
     pub(super) fn delete_at_cursors(&mut self, backward: bool, word: bool, cx: &mut Context<Self>) {
+        if !word && self.edit_lines("", usize::from(backward), usize::from(!backward), false, cx) {
+            return;
+        }
         let edits: Vec<_> = self
             .cursor_ranges()
             .map(|range| self.plan_cursor_deletion(range, backward, word))
@@ -998,7 +1076,7 @@ impl Editor {
     }
 
     pub(super) fn copy_cursors(&self, cx: &mut Context<Self>) {
-        let register = self.visual_block().map(|_| super::vim_edit::BLOCK_REGISTER);
+        let register = self.visual_block().map(|_| BLOCK_REGISTER);
         self.copy_cursor_ranges(self.cursor_ranges().collect(), register, cx);
     }
 
@@ -1008,7 +1086,7 @@ impl Editor {
         register: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let block = register == Some(super::vim_edit::BLOCK_REGISTER);
+        let block = register == Some(BLOCK_REGISTER);
         if !block {
             ranges.retain(|r| !r.is_empty());
         }
@@ -1016,34 +1094,11 @@ impl Editor {
         if ranges.is_empty() {
             return;
         }
-        let linewise = register == Some(super::vim_edit::LINE_REGISTER);
-        let mut text = String::new();
-        let mut parts = Vec::new();
-        for (i, range) in ranges.into_iter().enumerate() {
-            if i > 0 && (!linewise || !text.ends_with('\n')) {
-                text.push('\n');
-            }
-            let start = text.len();
-            text.extend(self.buffer.rope().slice(range).chars());
-            if register.is_some() {
-                parts.push(start..text.len());
-            }
+        let mut output = RegisterText::default();
+        for (index, range) in ranges.into_iter().enumerate() {
+            output.push(index, self.buffer.rope().slice(range).chunks(), register);
         }
-        cx.write_to_clipboard(if let Some(register) = register {
-            if parts.len() > 1 || block {
-                ClipboardItem::new_string_with_json_metadata(
-                    text,
-                    super::vim_edit::RegisterParts {
-                        kind: register.into(),
-                        ranges: parts,
-                    },
-                )
-            } else {
-                ClipboardItem::new_string_with_metadata(text, register.into())
-            }
-        } else {
-            ClipboardItem::new_string(text)
-        });
+        cx.write_to_clipboard(output.finish(register));
     }
 
     /// Apply parallel replacements to the original coordinates, right to
@@ -1124,10 +1179,13 @@ impl Editor {
         endpoints: Option<Vec<Endpoints>>,
         cx: &mut Context<Self>,
     ) -> Option<(Range<usize>, Vec<Range<usize>>)> {
-        if self.loading || self.waiting_for_first_analysis || self.mermaid_inspector.is_some() {
+        if !self.can_edit_document() {
             return None;
         }
-        let mut history_selection = Some(self.cursor_history());
+        let mut history_selection = self
+            .buffer
+            .needs_history_selection()
+            .then(|| self.cursor_history());
         let mut ordered: Vec<_> = ordered
             .into_iter()
             .zip(
@@ -1245,12 +1303,10 @@ impl Editor {
             self.autoclose.1.clear();
         }
         let edits = if stable {
-            let edits = self.buffer.replace_batch(
+            self.buffer.replace_batch(
                 changes.map(|edit| (edit.range.clone(), edit.text.as_str())),
                 history_selection.take(),
-            );
-            self.rebase_stable_text_batch(&initial, &edits);
-            edits
+            )
         } else {
             let edits = changes
                 .map(|edit| {
@@ -1277,23 +1333,43 @@ impl Editor {
         if self.vim.mode() != mode {
             self.vim.set_mode(mode);
         }
-        self.install_edited_cursor_endpoints(heads);
+        self.finish_cursor_edits(
+            &initial,
+            &edits,
+            stable,
+            |e| e.install_edited_cursor_endpoints(heads),
+            cx,
+        );
+        Some((primary, additional))
+    }
+
+    fn finish_cursor_edits(
+        &mut self,
+        before: &text::Snapshot,
+        edits: &[text::InputEdit],
+        stable: bool,
+        install: impl FnOnce(&mut Self),
+        cx: &mut Context<Self>,
+    ) {
+        if stable {
+            self.rebase_stable_text_batch(before, edits);
+        }
+        install(self);
         self.multi_cursor.wordwise = false;
         self.multi_cursor.column = None;
         self.multi_cursor.marked.clear();
         self.marked = None;
         self.context_menu = None;
         self.table_hover = None;
-        self.update_pending_fence(&initial, if stable { &[] } else { &edits });
+        self.update_pending_fence(before, if stable { &[] } else { edits });
         self.autoclose.0 = self.buffer.snapshot().revision;
         self.rebase_navigation(edits.iter().map(text::EditSpan::from));
         self.rebase_comments(
-            initial.revision,
+            before.revision,
             edits.iter().map(text::EditSpan::from),
             None,
         );
-        self.finish_document_edit(&edits, cx);
-        Some((primary, additional))
+        self.finish_document_edit(edits, cx);
     }
 
     // The platform addresses only the primary selection/marked string. An
@@ -1307,6 +1383,12 @@ impl Editor {
         selection: Option<Range<usize>>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !composing
+            && range.as_ref().is_none_or(|r| r == &self.selection())
+            && self.edit_lines(value, 0, 0, false, cx)
+        {
+            return true;
+        }
         let replace = self.vim.mode() == Some(Mode::Replace);
         if replace
             && range.is_none()

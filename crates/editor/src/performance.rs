@@ -599,7 +599,7 @@ mod tests {
                     let start = Instant::now();
                     e.execute_vim_command(Command::SelectOccurrences { action: Occurrences::All, count: None }, cx);
                     let select = start.elapsed();
-                    assert_eq!(e.additional_cursors().len() + 1, count);
+                    assert_eq!(e.explicit_cursors().len() + 1, count);
                     e.execute_vim_command(Command::Insert(InsertPosition::Cursor), cx);
                     let typing: Vec<_> = (0..3).map(|_| {
                         let start = Instant::now();
@@ -640,7 +640,7 @@ mod tests {
                             assert!(e.cursor_endpoints().next().unwrap().head > before);
                             if name != "j" {
                                 let shift = if name == "l" { 1 } else { "needle ".len() };
-                                assert_eq!(e.additional_cursors().len() + 1, count);
+                                assert_eq!(e.explicit_cursors().len() + 1, count);
                                 assert!(e.cursor_endpoints().zip(&endpoints)
                                     .all(|(after, before)| after.head == before.head + shift));
                             }
@@ -656,3 +656,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "performance_vim.rs"]
+mod vim_bench;

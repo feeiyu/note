@@ -610,3 +610,87 @@ fn restoring_images_uses_disk_paths_without_losing_older_text_drafts(cx: &mut Te
     });
     visual.update(|window, _| window.remove_window());
 }
+
+#[gpui::test]
+fn closing_multicursor_document_releases_editor(cx: &mut TestAppContext) {
+    // Opt in to repeated 100k-row runs and RSS samples in an isolated process.
+    let large = std::env::var_os("NOTE_CLOSE_MEMORY").is_some();
+    let sample = |stage: &str| {
+        if large && let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+            for line in status
+                .lines()
+                .filter(|s| s.starts_with("VmRSS:") || s.starts_with("RssAnon:"))
+            {
+                println!("close_mem {stage} {line}");
+            }
+        }
+    };
+    let directory = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        settings::init_at(directory.path().join("settings.json"), cx);
+        settings::update(cx, |s| s.vim_mode = true);
+    });
+    let path = directory.path().join("large.md");
+    let rows = if large { 100_000 } else { 256 };
+    let line = "fdsdfsafdsafafsafdsaffdsafsafdsaffdsafsafdsaffdsafsafdsafssssfdsfsfsffdsad  ";
+    std::fs::write(&path, vec![line; rows].join("\n")).unwrap();
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(Vec::new(), window, cx));
+    visual.simulate_resize(size(px(1000.), px(760.)));
+    sample("empty");
+    for _ in 0..if large { 3 } else { 1 } {
+        workspace.update_in(visual, |w, window, cx| {
+            w.open_path(path.clone(), window, cx)
+        });
+        visual.run_until_parked();
+        let editor = workspace.read_with(visual, |w, _| w.tabs[0].editor.text().unwrap().clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        editor.update(visual, |e, cx| e.restore_view(0, 0, false, cx));
+        while !editor.update_in(visual, |e, window, cx| {
+            e.bounds_for_range(0..0, Default::default(), window, cx)
+                .is_some()
+        }) {
+            assert!(Instant::now() < deadline, "waiting for editor");
+            std::thread::sleep(Duration::from_millis(5));
+            visual.executor().advance_clock(Duration::from_millis(40));
+            visual.run_until_parked();
+        }
+        let weak = editor.downgrade();
+        drop(editor);
+        sample("opened");
+        visual.simulate_keystrokes("escape v i p g shift-a");
+        let rounds = if large { 12 } else { 2 };
+        for i in 0..rounds {
+            if i != 0 {
+                visual.simulate_keystrokes(if i % 2 == 1 { "shift-i" } else { "shift-a" });
+            }
+            visual.simulate_keystrokes("z z z z z z escape");
+            visual.run_until_parked();
+        }
+        workspace.read_with(visual, |w, cx| {
+            let editor = w.tabs[0].editor.text().unwrap().read(cx);
+            assert_eq!(
+                editor.markdown_snapshot().unwrap().rope.len_bytes(),
+                (line.len() + 1 + 6 * rounds) * rows - 1
+            );
+        });
+        sample("edited");
+        visual.simulate_keystrokes("escape");
+        workspace.update_in(visual, |w, window, cx| w.close_tab(w.active, window, cx));
+        visual.simulate_prompt_answer(i18n::t!("files.discard"));
+        visual.run_until_parked();
+        workspace.read_with(visual, |w, _| assert!(w.tabs.is_empty()));
+        sample("closed");
+        assert!(weak.upgrade().is_none(), "closed editor retained");
+        if large {
+            // Allow both the native parser and the GPUI timer to finish.
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(100));
+                visual.executor().advance_clock(Duration::from_millis(100));
+                visual.run_until_parked();
+            }
+            sample("settled");
+        }
+    }
+}

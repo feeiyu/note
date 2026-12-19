@@ -970,7 +970,7 @@ mod tests {
             let target = e.cursor_targets.focused(window).unwrap();
             assert!(target.position.is_some());
             assert!(target.additional.is_empty());
-            let [wrapped, _] = e.additional_cursors() else {
+            let [wrapped, _] = e.explicit_cursors() else {
                 panic!("expected both offscreen matches to be selected");
             };
             let wrapped = wrapped.endpoints;
@@ -1021,7 +1021,7 @@ mod tests {
             assert_eq!(target.additional.len(), 1);
             assert_eq!(
                 target.additional[0].id,
-                e.additional_cursors()[1].endpoints.id
+                e.explicit_cursors()[1].endpoints.id
             );
             assert_eq!(e.cursor_endpoints().count(), 3);
         });

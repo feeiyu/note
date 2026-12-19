@@ -125,7 +125,7 @@ impl Editor {
 
     /// A newly opened tab may still be loading; never resolve against an old outline or disk copy.
     pub fn reveal_link_heading(&mut self, heading: String, record: bool, cx: &mut Context<Self>) {
-        self.navigation.pending = None;
+        self.begin_navigation(cx);
         if self.loading || self.outline_revision != Some(self.buffer.snapshot().revision) {
             self.navigation.pending = Some(history::Pending::Heading { heading, record });
             return;
