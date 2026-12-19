@@ -186,11 +186,11 @@ GPUI 测试调度器可在同一测试线程运行后台任务。上述提交时
 
 ### 基线的同步开销
 
-1. **选段和创建光标。** [Paragraph](../crates/vim/src/operation.rs#L122) 逐行判空。[insert_on_selected_lines](../crates/editor/src/multi_cursor.rs#L970) 展开所有行，逐行求首个非空白位置、映射到显示位置并校验可编辑性。[install_cursors](../crates/editor/src/multi_cursor.rs#L381) 还要分配 ID、排序、合并并重建数组。普通单段的行本来已连续有序。
-2. **移动。** [Insert 左右键](../crates/editor/src/multi_cursor.rs#L1034) 对每个光标调用 [visual_step_from](../crates/editor/src/editing.rs#L936)，投影行、从显示文本构造临时 Rope、算字素边界，再校验目标。[Normal h/l](../crates/editor/src/vim_commands.rs#L122) 已有 ASCII 快速路径，但每次命令新建的 MotionRows 仍要逐行读正文和块上下文。一行一个光标时，同一行的复用机会很少。
-3. **Esc 和 x。** [模式转换](../crates/editor/src/multi_cursor.rs#L528) 对每个光标回退字素，再执行 [vim_normal_at](../crates/editor/src/multi_cursor.rs#L502)。普通行会在 rendered_caret 内投影，随后再投影以检查块光标落点。[x 的范围计算](../crates/editor/src/vim_commands.rs#L504) 先按显示字素投影，接着[复制寄存器、计划删除](../crates/editor/src/vim_commands.rs#L314)，提交后又逐个校正 Normal 落点。第二次 Esc 先清空额外光标，后续只处理主光标。
-4. **输入和退格。** [退格计划](../crates/editor/src/editing.rs#L1118) 即使匹配普通正文，也要检查块上下文。[编辑事务](../crates/editor/src/multi_cursor.rs#L1174) 保存选区历史、整理修改、计算新位置。本例的字母输入满足稳定批次条件，但 [replace_batch](../crates/text/src/lib.rs#L160) 在基线中逐个调用 replace_text，分别换算字符、字节和行列坐标并修改 Rope。十万光标输入一个字符就是十万次插入。另有需要跟踪原选区的分支会重复线性扫描 changes，本例普通插入不走该分支。
-5. **语法和绘制。** [语法请求](../crates/language/src/lib.rs#L307) 超过 256 个增量会转为后台重建。前台仍会通过 [markdown_edit_context](../crates/editor/src/editing.rs#L163) 查询索引，缺失时按 128 行窗口同步补算。相反，[光标绘制](../crates/editor/src/surface.rs#L1888) 已按绘制行二分定位额外光标，十万光标组生成光标后只画了 15 个行项。
+1. **选段和创建光标。** [Paragraph](../crates/vim/src/operation.rs#L122) 逐行判空。[insert_on_selected_lines](../crates/editor/src/multi_cursor.rs#L983) 展开所有行，逐行求首个非空白位置、映射到显示位置并校验可编辑性。[install_cursors](../crates/editor/src/multi_cursor.rs#L393) 还要分配 ID、排序、合并并重建数组。普通单段的行本来已连续有序。
+2. **移动。** [Insert 左右键](../crates/editor/src/multi_cursor/motion.rs#L15) 对每个光标调用 [visual_step_from](../crates/editor/src/editing.rs#L837)，投影行、从显示文本构造临时 Rope、算字素边界，再校验目标。[Normal h/l](../crates/editor/src/vim_commands.rs#L122) 已有 ASCII 快速路径，但每次命令新建的 MotionRows 仍要逐行读正文和块上下文。一行一个光标时，同一行的复用机会很少。
+3. **Esc 和 x。** [模式转换](../crates/editor/src/multi_cursor.rs#L541) 对每个光标回退字素，再执行 [vim_normal_at](../crates/editor/src/multi_cursor.rs#L515)。普通行会在 rendered_caret 内投影，随后再投影以检查块光标落点。[x 的范围计算](../crates/editor/src/vim_commands.rs#L504) 先按显示字素投影，接着[复制寄存器、计划删除](../crates/editor/src/vim_commands.rs#L314)，提交后又逐个校正 Normal 落点。第二次 Esc 先清空额外光标，后续只处理主光标。
+4. **输入和退格。** [退格计划](../crates/editor/src/editing.rs#L1019) 即使匹配普通正文，也要检查块上下文。[编辑事务](../crates/editor/src/multi_cursor.rs#L1159) 保存选区历史、整理修改、计算新位置。本例的字母输入满足稳定批次条件，但 [replace_batch](../crates/text/src/lib.rs#L160) 在基线中逐个调用 replace_text，分别换算字符、字节和行列坐标并修改 Rope。十万光标输入一个字符就是十万次插入。另有需要跟踪原选区的分支会重复线性扫描 changes，本例普通插入不走该分支。
+5. **语法和绘制。** [语法请求](../crates/language/src/lib.rs#L311) 超过 256 个增量会转为后台重建。前台仍会通过 [markdown_edit_context](../crates/editor/src/editing.rs#L125) 查询索引，缺失时按 128 行窗口同步补算。相反，[光标绘制](../crates/editor/src/surface.rs#L1888) 已按绘制行二分定位额外光标，十万光标组生成光标后只画了 15 个行项。
 
 ### 优化前 CPU 采样
 

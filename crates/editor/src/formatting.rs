@@ -1,83 +1,12 @@
 //! Menu formatting uses one replacement for the affected lines, so each action
 //! is a single undo step in both source and rendered modes.
 use super::*;
-use language::BlockPrefix;
-
-#[derive(Clone, Copy)]
-pub enum Paragraph {
-    Unordered,
-    Ordered,
-    Task,
-    Heading(usize),
-    Body,
-    Quote,
-}
-
-fn paragraph_line(source: &str, style: Paragraph, number: usize) -> String {
-    let prefix = BlockPrefix::parse(source);
-    let start = prefix
-        .list
-        .as_ref()
-        .map(|list| list.range.start)
-        .or_else(|| prefix.heading.as_ref().map(|range| range.start))
-        .unwrap_or(prefix.content_start);
-    let marker = match style {
-        Paragraph::Unordered => "- ".to_owned(),
-        Paragraph::Ordered => format!("{number}. "),
-        Paragraph::Task => {
-            if prefix.task.as_ref().is_some_and(|(_, checked)| *checked) {
-                "- [x] ".to_owned()
-            } else {
-                "- [ ] ".to_owned()
-            }
-        }
-        Paragraph::Heading(level) => format!("{} ", "#".repeat(level.clamp(1, 6))),
-        Paragraph::Body => return source[prefix.content_start..].to_owned(),
-        Paragraph::Quote => {
-            return if prefix.quote_markers.is_empty() {
-                format!("> {source}")
-            } else {
-                source.to_owned()
-            };
-        }
-    };
-    format!(
-        "{}{marker}{}",
-        &source[..start],
-        &source[prefix.content_start..]
-    )
-}
+pub use language::Paragraph;
 
 impl Editor {
     pub(crate) fn paragraph_is_active(&self, style: Paragraph) -> bool {
         let row = self.buffer.rope().char_to_line(self.cursor);
-        let line = self.buffer.rope().line(row).to_string();
-        let prefix = BlockPrefix::parse(&line);
-        match style {
-            Paragraph::Heading(level) => prefix.heading.as_ref().is_some_and(|range| {
-                line[range.clone()]
-                    .bytes()
-                    .take_while(|byte| *byte == b'#')
-                    .count()
-                    == level
-            }),
-            Paragraph::Unordered => {
-                prefix
-                    .list
-                    .as_ref()
-                    .is_some_and(|list| list.number.is_none())
-                    && prefix.task.is_none()
-            }
-            Paragraph::Ordered => prefix
-                .list
-                .as_ref()
-                .is_some_and(|list| list.number.is_some()),
-            Paragraph::Task => prefix.task.is_some(),
-            Paragraph::Quote => !prefix.quote_markers.is_empty(),
-            Paragraph::Body => {
-                prefix.heading.is_none() && prefix.list.is_none() && prefix.quote_markers.is_empty()
-            }
-        }
+        style.is_active(&std::borrow::Cow::from(self.buffer.rope().line(row)))
     }
 
     fn format_lines(
@@ -95,11 +24,8 @@ impl Editor {
             selection.end - 1
         });
         let start = rope.line_to_char(first);
-        let end = if last + 1 < rope.len_lines() {
-            rope.line_to_char(last + 1)
-        } else {
-            rope.len_chars()
-        };
+        let end = rope.line_to_char(last + 1);
+        let bytes = rope.char_to_byte(selection.start)..rope.char_to_byte(selection.end);
         let snapshot = self.buffer.snapshot();
         let mut replacement = String::new();
         let mut number = 0;
@@ -109,7 +35,7 @@ impl Editor {
             if block.unverified {
                 return;
             }
-            let line = rope.line(row).to_string();
+            let line = std::borrow::Cow::from(rope.line(row));
             if self.hides_block_separator(row, &block) {
                 replacement.push_str(&line);
                 continue;
@@ -120,24 +46,12 @@ impl Editor {
                 continue;
             }
             let body = line.trim_end_matches(['\r', '\n']);
-            let offset = rope.line_to_char(row);
-            let from = selection
-                .start
-                .saturating_sub(offset)
-                .min(body.chars().count());
-            let to = selection
-                .end
-                .saturating_sub(offset)
-                .min(body.chars().count());
-            let byte_at = |index| {
-                body.char_indices()
-                    .nth(index)
-                    .map_or(body.len(), |(byte, _)| byte)
-            };
             let range = if selection.is_empty() {
                 0..body.len()
             } else {
-                byte_at(from)..byte_at(to)
+                let offset = rope.line_to_byte(row);
+                let column = |byte: usize| byte.saturating_sub(offset).min(body.len());
+                column(bytes.start)..column(bytes.end)
             };
             replacement.push_str(&transform(body, range, number));
             replacement.push_str(&line[body.len()..]);
@@ -164,7 +78,7 @@ impl Editor {
     }
 
     pub(crate) fn format_paragraph(&mut self, style: Paragraph, cx: &mut Context<Self>) {
-        self.format_lines(cx, |line, _, number| paragraph_line(line, style, number));
+        self.format_lines(cx, |line, _, number| style.format_line(line, number));
     }
 
     pub(crate) fn clear_format(&mut self, cx: &mut Context<Self>) {
@@ -176,27 +90,8 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, paragraph_line};
+    use super::Paragraph;
     use crate::Editor;
-
-    #[test]
-    fn paragraph_conversions_preserve_content_and_container() {
-        assert_eq!(
-            paragraph_line("> - [x] 中文", Paragraph::Heading(6), 1),
-            "> ###### 中文"
-        );
-        assert_eq!(paragraph_line("## 中文", Paragraph::Ordered, 2), "2. 中文");
-        assert_eq!(
-            paragraph_line("- [x] 中文", Paragraph::Task, 1),
-            "- [x] 中文"
-        );
-        assert_eq!(
-            paragraph_line("> - [x] ## 中文", Paragraph::Body, 1),
-            "中文"
-        );
-        assert_eq!(paragraph_line("- 中文", Paragraph::Quote, 1), "> - 中文");
-        assert_eq!(paragraph_line("> 中文", Paragraph::Quote, 1), "> 中文");
-    }
 
     #[gpui::test]
     fn clear_and_strike_commands_are_undoable(cx: &mut gpui::TestAppContext) {

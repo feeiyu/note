@@ -7,10 +7,11 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 | --- | --- |
 | [`note`](../crates/note/src/main.rs) | 应用启动、安装资源、初始化图形平台 |
 | [`workspace`](../crates/workspace/src/workspace.rs) · [`onboarding`](../crates/onboarding) | 窗口、标签、目录、会话；启动引导和欢迎页视图 |
-| [`editor`](../crates/editor/src/lib.rs) | 编辑、选区、输入法、视口和后台任务调度 |
+| [`editor`](../crates/editor/src/lib.rs) | 输入意图、编辑事务与撤销、选区、输入法、视口和后台任务调度 |
 | [`editor_layout`](../crates/editor_layout/src/lib.rs) | 文本排版、软换行、行内媒体、光标与选区几何、命中测试和滚动高度索引 |
 | [`text_input`](../crates/text_input/src/lib.rs) | 通用单行和多行输入框，管理各自的选区、输入法组合和撤销历史；与正文共享按词移动的修饰键规则 |
-| [`text`](../crates/text) · [`language`](../crates/language) · [`vim`](../crates/vim) | 文本缓冲区与快照、语法与源码映射、Vim 命令和移动规则；不依赖主题 |
+| [`language`](../crates/language) | Markdown 语法、源码映射、编辑规则与标题锚点；不依赖 GPUI、编辑器、Vim 或设置 |
+| [`text`](../crates/text) · [`vim`](../crates/vim) | 文本缓冲区与快照、Vim 命令和移动规则；不依赖主题 |
 | [`media`](../crates/media/README.md) · [`mermaid`](../crates/mermaid) | 图片与附件、预览缓存和查看器；独立的 Mermaid 布局、SVG 生成与栅格化 |
 | [`image_hosting`](../crates/image_hosting/src/lib.rs) | 图床服务接口、图片传输计划、下载到本地、链接检查、发布副本；复用 `media` 的受限读取、解码和附件写入，不依赖编辑器或工作区 |
 | [`pdf_export`](../crates/pdf_export) | 将 Markdown 快照与本地资源交给受限的内置 Typst 模板排版，原子写入 PDF；不使用窗口可见区或命令行程序 |
@@ -24,6 +25,12 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 `editor` 负责选择可见行和管理滚动条，`PaintedRow` 将源码字节映射到显示文本。
 绘制、鼠标命中和输入法候选框共用 `editor_layout` 的同一份 `TextLayout`；
 `editor_layout` 不依赖 `editor`。
+
+[`editor` 的输入处理](../crates/editor/src/editing.rs)按文档版本获取块上下文，优先复用分析结果，
+缺失时共用有界解析窗口。[Markdown 编辑规则](../crates/language/src/markdown_edit.rs)基于同一份快照和
+按需查询的相邻块规划换行、续行与合并；[列表缩进](../crates/language/src/list_edit.rs)也先验证项目范围。
+`LineEdit` 的范围相对输入源码、光标相对替换文本，两者都以 UTF-8 字节计。
+`editor` 将计划转换为缓冲区字符位置，负责多光标合并和撤销分组；平台输入法接口另用 UTF-16。
 
 内嵌媒体由编辑器调度；独立图片标签由工作区持有。两者使用同一个受限的图片加载器和查看器，
 区别只在展示位置：独立图片留在文档正文区域，从 Markdown 展开的图片覆盖整个工作区。

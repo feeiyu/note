@@ -106,6 +106,15 @@ pub(super) struct CursorEdit {
 }
 
 impl CursorEdit {
+    /// A language plan is in UTF-8 bytes relative to its input. Document
+    /// transactions and cursor tracking use absolute Rope character offsets.
+    pub(super) fn from_byte_edit(rope: &Rope, base: usize, edit: language::LineEdit) -> Self {
+        let range =
+            rope.byte_to_char(base + edit.range.start)..rope.byte_to_char(base + edit.range.end);
+        let caret = edit.text[..edit.caret].chars().count();
+        Self::with_caret(range, edit.text, caret)
+    }
+
     pub fn replace(range: Range<usize>, text: String) -> Self {
         let caret = text.chars().count();
         Self::with_caret(range, text, caret)

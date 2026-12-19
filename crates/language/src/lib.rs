@@ -1,4 +1,4 @@
-//! Markdown parsing and fenced-language highlighting, independent of GPUI.
+//! Markdown parsing, editing and fenced-language highlighting, independent of GPUI.
 //!
 //! One worker owns syntax trees. Its mailbox coalesces viewport requests and
 //! retains at most 256 edits. Overflow falls back to a fresh background parse.
@@ -14,6 +14,8 @@ mod compact;
 mod definitions;
 mod display_math;
 mod embedded;
+mod formatting;
+pub use formatting::{Paragraph, heading_line, inline_marker_edit};
 pub mod front_matter;
 mod highlight;
 mod image;
@@ -28,6 +30,8 @@ mod structure;
 use structure::{EffectiveStructure, Scope};
 mod list_edit;
 pub use list_edit::{ListIndent, code_block_indent, list_indent};
+mod markdown_edit;
+pub use markdown_edit::MarkdownLine;
 mod table;
 mod typing;
 pub use image::{ImageEmbed, ImageReference, ImageSyntax, image_references};
@@ -37,7 +41,7 @@ pub use table::{
     Alignment, TableAction, TableCell, TableEdit, TableInfo, escape_cell_input, table_cells,
     table_from_header, table_from_tsv, table_line,
 };
-pub use typing::{closing_pair, code_newline_edit, should_autoclose};
+pub use typing::{closing_pair, code_newline_edit, should_autoclose, starts_task_marker};
 mod blocks;
 pub use blocks::{
     AlertKind, BlockContext, BlockPrefix, FenceMarker, FenceRole, LineEdit, newline_edit,

@@ -189,6 +189,11 @@ Vim Visual 模式可逐步选中公式和其后的文字；鼠标拖过公式中
 
 ## 实现与兼容边界
 
+普通输入和 Vim 开行共用[段落、引用与列表规则](../crates/language/src/markdown_edit.rs)。
+[格式转换与标题锚点](../crates/language/src/formatting.rs)只处理源码或已生成的大纲；
+[编辑器](../crates/editor/src/markdown_link.rs)等待大纲版本与当前文档一致后才定位标题，
+并负责区分文档路径和外部链接。
+
 [`language` 的行内投影](../crates/language/src/projection.rs)将显示内容映射回原始
 UTF-8 字节位置；编辑器的命中测试、光标、选区和输入法位置使用同一套排版与映射。
 软换行只影响显示，不改变源文件的换行符。光标动画只影响绘制，不改变插入点或输入法坐标；

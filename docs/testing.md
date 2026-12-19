@@ -12,6 +12,7 @@ cargo build --locked -p note
 单独验证排版和交互链路：
 
 ```sh
+cargo test --locked -p language
 cargo test --locked -p text_input
 cargo test --locked -p editor_layout
 cargo test --locked -p editor typography_tests
@@ -53,7 +54,7 @@ xdotool、截图定位、保存重试、闪烁等待服务的逻辑不迁入产�
 
 | 原脚本 | 判断与处理 | Rust 覆盖位置 |
 | --- | --- | --- |
-| `ui_smoke.py` | 标题、源码模式、围栏已有覆盖；补齐各类列表/引用续行、空嵌套列表退出及快捷键保存/撤销后再保存，删除脚本 | `editor/src/editing.rs`；`input_tests.rs` 的列表/引用测试及 `save_shortcut_persists_edits_and_undo_without_polling` |
+| `ui_smoke.py` | 标题、源码模式、围栏已有覆盖；补齐各类列表/引用续行、空嵌套列表退出及快捷键保存/撤销后再保存，删除脚本 | `language/src/markdown_edit/tests.rs`、`language/src/list_edit.rs`；`editor/src/editing.rs`、`editor/src/list_tests.rs`、`editor/src/input_tests.rs` 的键盘、输入法坐标与撤销测试 |
 | `search_smoke.py` | 算法测试不能替代输入路由；新增完整替换/撤销/重做、重开查询、无匹配后输入及焦点隔离链路，删除脚本 | `editor/src/input_tests.rs::search_replace_keyboard_routing_and_focus_isolation`；`editor/src/search.rs` |
 | `wrap_table_smoke.py` | 保留有价值的键盘、命中和编辑操作；已有四方向离表测试不重复迁移 | `editor/src/input_tests.rs` 的换行、表格快捷键及建表测试；`editor/src/table.rs`；`editor/src/surface.rs` |
 | `workspace_smoke.py` | 事件订阅与独立撤销、非活动脏标签关闭保护值得补充；重复路径及 Enter 锚点已有测试 | `workspace/src/workspace.rs::tabs_keep_independent_edits_undo_and_inactive_close_protection`；`editor/src/navigation.rs` |

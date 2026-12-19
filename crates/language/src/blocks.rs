@@ -84,7 +84,7 @@ impl ListItemPrefix<'_> {
     }
 }
 
-fn markdown_columns(byte: u8) -> usize {
+pub(super) fn markdown_columns(byte: u8) -> usize {
     if byte == b'\t' { 4 } else { 1 }
 }
 
@@ -412,14 +412,35 @@ impl BlockContext {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineEdit {
+    /// UTF-8 byte range relative to the input source, not the replacement.
     pub range: Range<usize>,
     pub text: String,
     /// Caret byte offset within inserted text (paired fences stop in the body).
     pub caret: usize,
 }
 
+impl LineEdit {
+    pub(crate) fn replace(range: Range<usize>, text: String) -> Self {
+        Self {
+            range,
+            caret: text.len(),
+            text,
+        }
+    }
+}
+
 pub fn newline_edit(source: &str, cursor: usize, context: &BlockContext, eol: &str) -> LineEdit {
-    let mut prefix = BlockPrefix::parse(source).in_quote(source, context.quote_depth);
+    newline_with_prefix(source, BlockPrefix::parse(source), cursor, context, eol)
+}
+
+pub(super) fn newline_with_prefix(
+    source: &str,
+    prefix: BlockPrefix,
+    cursor: usize,
+    context: &BlockContext,
+    eol: &str,
+) -> LineEdit {
+    let mut prefix = prefix.in_quote(source, context.quote_depth);
     if context.in_fence && context.closed_fence {
         prefix.quote_markers.truncate(context.quote_depth);
     }

@@ -6,6 +6,65 @@ pub struct ListIndent {
     pub columns: isize,
 }
 
+impl ListIndent {
+    /// Apply a proven structural indent to a single source line. `parent`
+    /// is the first row's prefix, not the possibly deeper child prefix.
+    pub fn structural_edit(
+        &self,
+        parent: &BlockPrefix,
+        row: usize,
+        line: &str,
+    ) -> Option<LineEdit> {
+        if line.trim().is_empty() {
+            return None;
+        }
+        let child = BlockPrefix::parse(line);
+        let at = child
+            .quote_markers
+            .iter()
+            .take(parent.quote_markers.len())
+            .next_back()
+            .map_or(0, |range| range.end);
+        let width = self.columns.unsigned_abs();
+        let mut removed = 0;
+        let padding = if self.columns < 0 {
+            // Structural Tabs are four Markdown columns, independent of the
+            // user's code tab stops. Restore any overshoot as spaces.
+            let mut columns = 0;
+            for byte in line[at..].bytes() {
+                if columns >= width || !matches!(byte, b' ' | b'\t') {
+                    break;
+                }
+                removed += 1;
+                columns += blocks::markdown_columns(byte);
+            }
+            columns.saturating_sub(width)
+        } else if let Some(marker) = &parent.list
+            && row > self.rows.start
+            && child.indent <= parent.indent
+            && child.list.is_none()
+        {
+            // Lazy continuation text must reach its owner's content column.
+            width + marker.range.end.saturating_sub(at + child.indent)
+        } else {
+            width
+        };
+        Some(LineEdit::replace(at..at + removed, " ".repeat(padding)))
+    }
+}
+
+impl BlockContext {
+    /// Indented Markdown code is marked `in_fence` too, but its leading
+    /// whitespace is syntax, not an editable code indent.
+    pub fn code_indent_start(&self, snapshot: &Snapshot, row: usize) -> Option<usize> {
+        if !self.closed_fence || self.fence_lines.is_none() || self.fence.is_some() {
+            return None;
+        }
+        let source = line_window(snapshot, row, 0);
+        Some(BlockPrefix::parse(&source).code_body_start(&source, self))
+    }
+}
+
 fn code_block_indent_with_tree(
     snapshot: &Snapshot,
     rows: Range<usize>,
@@ -62,6 +121,27 @@ pub fn code_block_indent(snapshot: &Snapshot, rows: Range<usize>) -> Option<List
 }
 
 impl LanguageWorker {
+    /// Extend a structural plan only over adjacent items that can move by
+    /// the same amount. A short result leaves fallback policy to the host.
+    pub fn list_indent_for_rows(
+        &self,
+        snapshot: &Snapshot,
+        rows: Range<usize>,
+        outdent: bool,
+    ) -> Option<ListIndent> {
+        let mut plan = self.list_indent(snapshot, rows.start, outdent)?;
+        while plan.columns != 0 && plan.rows.end < rows.end {
+            let Some(next) = self
+                .list_indent(snapshot, plan.rows.end, outdent)
+                .filter(|next| next.columns == plan.columns && next.rows.end > plan.rows.end)
+            else {
+                break;
+            };
+            plan.rows.end = next.rows.end;
+        }
+        Some(plan)
+    }
+
     pub fn code_block_indent(&self, snapshot: &Snapshot, rows: Range<usize>) -> Option<ListIndent> {
         if let Some(syntax) = self.geometry(snapshot.revision)
             && syntax.revision == snapshot.revision
@@ -219,6 +299,21 @@ fn list_indent_with_syntax(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structural_indent_keeps_outer_quotes_and_restores_partial_tabs() {
+        let parent = BlockPrefix::parse("> 1. 原文");
+        let mut plan = ListIndent {
+            rows: 0..3,
+            columns: 2,
+        };
+        let lazy = plan.structural_edit(&parent, 1, "> 续行\r\n").unwrap();
+        assert_eq!(lazy, LineEdit::replace(2..2, "     ".to_owned()));
+        assert!(plan.structural_edit(&parent, 2, "   \r\n").is_none());
+        plan.columns = -2;
+        let tab = plan.structural_edit(&parent, 1, "> \t正文").unwrap();
+        assert_eq!(tab, LineEdit::replace(2..3, "  ".to_owned()));
+    }
 
     #[test]
     fn code_blocks_use_the_nearest_eligible_list_level() {

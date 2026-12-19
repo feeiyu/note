@@ -50,22 +50,13 @@ impl Editor {
             && !self.source_mode
             && self.input_formula_at(&snapshot, start).is_none()
             && let Some(worker) = &self.worker
-            && let Some(mut plan) = worker.list_indent(&snapshot, start, outdent)
+            && let Some(mut plan) = worker.list_indent_for_rows(&snapshot, start..last + 1, outdent)
         {
             if plan.columns == 0 && (outdent || plan.rows.is_empty()) {
                 return;
             }
             // Use item extents to validate the selection, but forward Tab
             // only edits explicitly targeted rows, not unselected descendants.
-            while plan.rows.end <= last {
-                let Some(next) = worker
-                    .list_indent(&snapshot, plan.rows.end, outdent)
-                    .filter(|next| next.columns == plan.columns && next.rows.end > plan.rows.end)
-                else {
-                    break;
-                };
-                plan.rows.end = next.rows.end;
-            }
             if plan.columns != 0 && plan.rows.end > last {
                 if !outdent {
                     plan.rows.end = last + 1;
@@ -125,24 +116,15 @@ impl Editor {
             let plan = (!self.source_mode
                 && self.code_language.is_none()
                 && self.input_formula_at(&snapshot, first).is_none())
-            .then(|| self.worker.as_ref()?.list_indent(&snapshot, first, outdent))
+            .then(|| {
+                self.worker
+                    .as_ref()?
+                    .list_indent_for_rows(&snapshot, first..last + 1, outdent)
+            })
             .flatten();
-            if let Some(mut plan) = plan {
+            if let Some(plan) = plan {
                 if plan.rows.is_empty() {
                     continue;
-                }
-                while plan.columns != 0 && plan.rows.end <= last {
-                    let Some(next) = self
-                        .worker
-                        .as_ref()
-                        .and_then(|worker| worker.list_indent(&snapshot, plan.rows.end, outdent))
-                        .filter(|next| {
-                            next.columns == plan.columns && next.rows.end > plan.rows.end
-                        })
-                    else {
-                        break;
-                    };
-                    plan.rows.end = next.rows.end;
                 }
                 if plan.columns != 0 && plan.rows.end > last {
                     plans.push(plan);
@@ -164,9 +146,13 @@ impl Editor {
         let mut edits = Vec::new();
         let mut covered = std::collections::BTreeSet::new();
         for plan in plans {
-            for edit in self.structural_indent_edits(&snapshot, &plan) {
-                let row = snapshot.rope.char_to_line(edit.range.start);
-                if (outdent || selected_rows.contains(&row)) && covered.insert(row) {
+            let parent = BlockPrefix::parse(&language::line_window(&snapshot, plan.rows.start, 0));
+            for row in plan.rows.clone() {
+                if (outdent || selected_rows.contains(&row))
+                    && !covered.contains(&row)
+                    && let Some(edit) = Self::structural_indent_edit(&snapshot, &plan, &parent, row)
+                {
+                    covered.insert(row);
                     edits.push(edit);
                 }
             }
@@ -193,76 +179,27 @@ impl Editor {
         self.apply_edits_tracking(edits, false, self.vim.mode(), Some(endpoints), cx);
     }
 
-    fn structural_indent_edits(
-        &self,
+    fn structural_indent_edit(
         snapshot: &text::Snapshot,
         plan: &language::ListIndent,
-    ) -> Vec<crate::multi_cursor::CursorEdit> {
-        use crate::multi_cursor::CursorEdit;
-        let prefix = BlockPrefix::parse(&language::line_window(snapshot, plan.rows.start, 0));
-        let outdent = plan.columns < 0;
-        let width = plan.columns.unsigned_abs();
-        let mut edits = Vec::new();
-        for row in plan.rows.clone() {
-            let line = snapshot.rope.line(row).to_string();
-            if line.trim().is_empty() {
-                continue;
-            }
-            let child = BlockPrefix::parse(&line);
-            let at = child
-                .quote_markers
-                .iter()
-                .take(prefix.quote_markers.len())
-                .next_back()
-                .map_or(0, |range| range.end);
-            let mut removed = 0;
-            let mut columns = 0;
-            if outdent {
-                for byte in line[at..].bytes() {
-                    if columns >= width || !matches!(byte, b' ' | b'\t') {
-                        break;
-                    }
-                    removed += 1;
-                    columns += if byte == b'\t' { 4 } else { 1 };
-                }
-            }
-            let lazy = if !outdent
-                && row > plan.rows.start
-                && child.indent <= prefix.indent
-                && child.list.is_none()
-            {
-                prefix.list.as_ref().map_or(0, |marker| {
-                    marker.range.end.saturating_sub(at + child.indent)
-                })
-            } else {
-                0
-            };
-            let padding = if outdent {
-                columns.saturating_sub(width)
-            } else {
-                width + lazy
-            };
-            let position = snapshot.rope.line_to_char(row) + line[..at].chars().count();
-            edits.push(CursorEdit::replace(
-                position..position + removed,
-                " ".repeat(padding),
-            ));
-        }
-        edits
+        parent: &BlockPrefix,
+        row: usize,
+    ) -> Option<crate::multi_cursor::CursorEdit> {
+        let rope = &snapshot.rope;
+        let edit = plan.structural_edit(parent, row, &std::borrow::Cow::from(rope.line(row)))?;
+        Some(crate::multi_cursor::CursorEdit::from_byte_edit(
+            rope,
+            rope.line_to_byte(row),
+            edit,
+        ))
     }
 
     /// Only code body indentation is editable here; Markdown container prefixes
     /// and fence delimiters keep their structural whitespace in both view modes.
     pub(super) fn code_indent_start(&self, row: usize) -> Option<usize> {
         let snapshot = self.buffer.snapshot();
-        let block = self.edit_block_context(&snapshot, row);
-        // Indented Markdown code is also marked `in_fence` by the parser.
-        // Its leading spaces are syntax, not a configurable code indent.
-        if !block.closed_fence || block.fence_lines.is_none() || block.fence.is_some() {
-            return None;
-        }
-        let source = language::line_window(&snapshot, row, 0);
-        Some(BlockPrefix::parse(&source).code_body_start(&source, &block))
+        self.edit_block_context(&snapshot, row)
+            .code_indent_start(&snapshot, row)
     }
 
     fn apply_indent(
@@ -272,103 +209,74 @@ impl Editor {
         structural: bool,
         cx: &mut Context<Self>,
     ) {
-        if structural && self.selected_code_block().is_none() {
-            let edits = self.structural_indent_edits(snapshot, &plan);
+        let row = plan.rows.start;
+        let prefix = if structural && !self.source_mode {
+            BlockPrefix::parse(&language::line_window(snapshot, row, 0))
+        } else {
+            BlockPrefix::default()
+        };
+        let selected_block = self.selected_code_block().is_some();
+        if structural && !selected_block {
+            let edits = plan
+                .rows
+                .clone()
+                .filter_map(|row| Self::structural_indent_edit(snapshot, &plan, &prefix, row))
+                .collect();
             let endpoints = self.cursor_endpoints().collect();
             self.apply_edits_tracking(edits, false, self.vim.mode(), Some(endpoints), cx);
             return;
         }
-        let row = plan.rows.start;
         let end = plan.rows.end;
         let outdent = plan.columns < 0;
         let width = plan.columns.unsigned_abs();
-        let prefix = BlockPrefix::parse(&language::line_window(snapshot, row, 0));
         let selection = self.selection();
-        let selected_block = self.selected_code_block().is_some();
-        let keep_start = !structural || selected_block;
         let mut code_unit = None;
-        let quote_depth = if self.source_mode {
-            0
-        } else if structural {
-            prefix.quote_markers.len()
-        } else {
-            usize::MAX
-        };
         let mut replacement = String::new();
         let mut cursor = self.cursor;
         let mut anchor = self.anchor;
         for current in row..end {
-            let line = snapshot.rope.line(current).to_string();
-            if line.trim().is_empty() && (structural || !outdent) {
-                replacement.push_str(&line);
-                continue;
-            }
-            let child = BlockPrefix::parse(&line);
-            let code_start = if !structural && !selected_block {
-                self.code_indent_start(current)
-            } else {
-                None
-            };
-            let at = code_start.unwrap_or_else(|| {
-                child
-                    .quote_markers
-                    .iter()
-                    .take(quote_depth)
-                    .next_back()
-                    .map_or(0, |range| range.end)
-            });
-            let mut removed = 0;
-            let mut columns = 0;
-            if outdent && structural {
-                // Markdown structural indentation counts each Tab as four
-                // columns and restores any overshoot as spaces below.
-                for byte in line[at..].bytes() {
-                    if columns >= width || !matches!(byte, b' ' | b'\t') {
-                        break;
-                    }
-                    removed += 1;
-                    columns += if byte == b'\t' { 4 } else { 1 };
-                }
-            } else if outdent {
-                removed = text::indent_prefix_bytes(&line[at..], width, width);
-            }
-            // Lazy continuation text belongs at the item's content column,
-            // even when the original Markdown omitted all leading spaces.
-            let lazy_padding = if !outdent
-                && structural
-                && let Some(marker) = &prefix.list
-                && current > row
-                && child.indent <= prefix.indent
-                && child.list.is_none()
-            {
-                marker.range.end.saturating_sub(at + child.indent)
-            } else {
-                0
-            };
-            let padding = if outdent {
-                if structural {
-                    columns.saturating_sub(width)
-                } else {
-                    0
-                }
-            } else {
-                width + lazy_padding
-            };
+            let line = std::borrow::Cow::from(snapshot.rope.line(current));
             let spaces;
-            let insertion = if !outdent && code_start.is_some() {
-                code_unit
-                    .get_or_insert_with(|| settings::get(cx).code_indent_style.unit(width))
-                    .as_str()
+            let (at, removed, insertion) = if structural {
+                let Some(edit) = plan.structural_edit(&prefix, current, &line) else {
+                    replacement.push_str(&line);
+                    continue;
+                };
+                spaces = edit.text;
+                (edit.range.start, edit.range.len(), spaces.as_str())
             } else {
-                spaces = " ".repeat(padding);
-                spaces.as_str()
+                if !outdent && line.trim().is_empty() {
+                    replacement.push_str(&line);
+                    continue;
+                }
+                let code_start = if selected_block {
+                    None
+                } else {
+                    self.code_indent_start(current)
+                };
+                let at = code_start.unwrap_or_else(|| {
+                    if self.source_mode {
+                        0
+                    } else {
+                        BlockPrefix::parse(&line).quote_prefix(&line).len()
+                    }
+                });
+                if outdent {
+                    (at, text::indent_prefix_bytes(&line[at..], width, width), "")
+                } else if code_start.is_some() {
+                    let unit = code_unit
+                        .get_or_insert_with(|| settings::get(cx).code_indent_style.unit(width));
+                    (at, 0, unit.as_str())
+                } else {
+                    spaces = " ".repeat(width);
+                    (at, 0, spaces.as_str())
+                }
             };
             let inserted = insertion.len();
             let position = snapshot.rope.line_to_char(current) + line[..at].chars().count();
             for (original, mapped) in [(self.cursor, &mut cursor), (self.anchor, &mut anchor)] {
                 if original >= position {
-                    let added = if keep_start
-                        && !selection.is_empty()
+                    let added = if !selection.is_empty()
                         && original == selection.start
                         && original == position
                     {

@@ -1176,6 +1176,16 @@ impl Projection {
         }))
     }
 
+    /// Delete one displayed grapheme, returning bytes within this source
+    /// projection. None leaves the host at a cell, block or window edge.
+    pub fn grapheme_deletion(&self, at: usize, backward: bool) -> Option<Range<usize>> {
+        let current = self.source_to_display(at);
+        let text = text::Rope::from_str(&self.rich.text);
+        let next = text::grapheme_boundary(&text, text.byte_to_char(current), !backward);
+        let next = text.char_to_byte(next);
+        self.source_range_for_display(current.min(next)..current.max(next))
+    }
+
     /// Left affinity at a formatting boundary preserves the current style
     /// while typing at the end of a bold/link/code run.
     pub fn display_to_source(&self, byte: usize) -> usize {

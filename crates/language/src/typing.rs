@@ -12,6 +12,16 @@ pub fn closing_pair(ch: char) -> Option<char> {
     }
 }
 
+/// A literal `[` at a list body's start may become a task checkbox.
+/// Auto-inserting `]` would immediately hide the brackets in rich text.
+pub fn starts_task_marker(before: &str, ch: char) -> bool {
+    if ch != '[' {
+        return false;
+    }
+    let prefix = BlockPrefix::parse(before);
+    prefix.list.is_some() && prefix.content_start == before.len()
+}
+
 pub fn should_autoclose(before: &str, next: Option<char>, ch: char) -> bool {
     if before.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1 {
         return false;
@@ -166,6 +176,9 @@ mod tests {
 
     #[test]
     fn pairs_respect_words_escapes_and_existing_quotes() {
+        assert!(starts_task_marker("> - ", '['));
+        assert!(!starts_task_marker("> - task ", '['));
+        assert!(!starts_task_marker("> - ", '('));
         assert!(should_autoclose("", None, '"'));
         assert!(should_autoclose("call", Some(')'), '('));
         for (before, next, ch) in [

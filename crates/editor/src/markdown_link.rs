@@ -1,7 +1,6 @@
 //! Navigation targets in rendered Markdown. Local files never go to the OS URL opener.
 use super::*;
 use percent_encoding::percent_decode_str;
-use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, PartialEq)]
@@ -67,42 +66,6 @@ impl Target {
     }
 }
 
-/// Assign unique anchors in outline order, using rendered titles rather than Markdown markup.
-fn heading_line(headings: &[Heading], anchor: &str) -> Option<usize> {
-    let mut used = HashMap::<String, usize>::new();
-    for heading in headings {
-        let base: String = heading
-            .title
-            .trim()
-            .to_lowercase()
-            .chars()
-            .filter_map(|c| {
-                if c.is_whitespace() {
-                    Some('-')
-                } else {
-                    (c.is_alphanumeric() || matches!(c, '-' | '_')).then_some(c)
-                }
-            })
-            .collect();
-        let mut id = base.clone();
-        if let Some(mut n) = used.get(&base).copied() {
-            loop {
-                n += 1;
-                id = format!("{base}-{n}");
-                if !used.contains_key(&id) {
-                    break;
-                }
-            }
-            used.insert(base, n);
-        }
-        if id == anchor {
-            return Some(heading.line);
-        }
-        used.insert(id, 0);
-    }
-    None
-}
-
 impl Editor {
     pub(super) fn follow_link(&mut self, target: Target, cx: &mut Context<Self>) {
         match target {
@@ -130,7 +93,7 @@ impl Editor {
             self.navigation.pending = Some(history::Pending::Heading { heading, record });
             return;
         }
-        if let Some(row) = heading_line(&self.outline, &heading) {
+        if let Some(row) = language::heading_line(&self.outline, &heading) {
             self.code_language = None;
             self.pending_scroll = None;
             self.reveal_heading_row(row, record, cx);
@@ -143,7 +106,27 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Heading, Target, heading_line};
+    use super::Target;
+
+    #[gpui::test]
+    fn link_waits_for_a_current_outline_and_uses_rendered_titles(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "# **安装** Guide\n\n# 安装 Guide";
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |_| {});
+        editor.update(visual, |editor, cx| {
+            let snapshot = editor.buffer.snapshot();
+            let tree = language::parse(&mut language::markdown_parser(), &snapshot, None);
+            editor.outline = language::collect_outline(&tree, &snapshot).into();
+            editor.outline_revision = None;
+            editor.follow_link(Target::parse("#安装-Guide-1").unwrap(), cx);
+            assert!(editor.navigation.pending.is_some());
+            assert_eq!(snapshot.rope.char_to_line(editor.cursor), 0);
+            editor.outline_revision = Some(snapshot.revision);
+            editor.apply_pending_navigation(cx);
+            assert!(editor.navigation.pending.is_none());
+            assert_eq!(snapshot.rope.char_to_line(editor.cursor), 2);
+        });
+    }
 
     #[test]
     fn local_targets_decode_path_and_fragment_separately() {
@@ -174,25 +157,5 @@ mod tests {
         ] {
             assert_eq!(Target::parse(unsupported), None, "{unsupported}");
         }
-    }
-
-    #[test]
-    fn anchors_remain_unique_when_titles_already_have_suffixes() {
-        let headings: Vec<_> = ["A!", "A-1", "A", "A-1", "安装 Guide"]
-            .into_iter()
-            .enumerate()
-            .map(|(line, title)| Heading {
-                line,
-                title: title.into(),
-                ..Default::default()
-            })
-            .collect();
-        for (line, anchor) in ["a", "a-1", "a-2", "a-1-1", "安装-guide"]
-            .into_iter()
-            .enumerate()
-        {
-            assert_eq!(heading_line(&headings, anchor), Some(line));
-        }
-        assert_eq!(heading_line(&headings, "none"), None);
     }
 }

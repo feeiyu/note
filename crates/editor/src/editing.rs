@@ -1,7 +1,7 @@
 use super::*;
 use crate::multi_cursor::CursorEdit;
 use crate::vim_edit::InputKind;
-use language::{BlockContext, BlockPrefix, Projection, Span, line_window, newline_edit};
+use language::{BlockContext, BlockPrefix, MarkdownLine, Projection, Span, line_window};
 
 pub(super) fn plain_ascii(ch: char) -> bool {
     ch == ' ' || ch.is_ascii_alphanumeric()
@@ -22,44 +22,6 @@ pub(super) struct EditContextWindow {
     revision: u64,
     start: usize,
     rows: Vec<BlockContext>,
-}
-
-fn quote_continuation<'a>(
-    snapshot: &text::Snapshot,
-    source: &'a str,
-    context: &BlockContext,
-) -> std::borrow::Cow<'a, str> {
-    let Some(level) = context.quote_depth.checked_sub(1) else {
-        return "".into();
-    };
-    let prefix = BlockPrefix::parse(source);
-    if let Some(marker) = prefix.quote_markers.get(level) {
-        return source[..marker.end].into();
-    }
-    let Some(row) = context.flow.quote_start else {
-        return "".into();
-    };
-    // A lazy continuation may omit the `>`; the new paragraph cannot.
-    let mut opening = line_window(snapshot, row, 0);
-    let prefix = BlockPrefix::parse(&opening);
-    opening.truncate(
-        prefix
-            .quote_markers
-            .get(level)
-            .map_or(0, |marker| marker.end),
-    );
-    opening.into()
-}
-
-fn starts_block_after_prose(
-    snapshot: &text::Snapshot,
-    row: usize,
-    block: &BlockContext,
-    quote_depth: usize,
-) -> bool {
-    !block.unverified
-        && block.flow.before.follows_paragraph(quote_depth)
-        && !language::is_container_blank(snapshot, row, quote_depth)
 }
 
 impl Editor {
@@ -248,12 +210,7 @@ impl Editor {
         };
         let row = rope.char_to_line(range.start);
         let prefix = rope.slice(rope.line_to_char(row)..range.start).to_string();
-        // Completing a task marker hides its source bracket in rich mode.
-        // Keep that structural Markdown input literal.
-        if ch == '['
-            && BlockPrefix::parse(&prefix).list.is_some()
-            && prefix[BlockPrefix::parse(&prefix).content_start..].is_empty()
-        {
+        if language::starts_task_marker(&prefix, ch) {
             return false;
         }
         if range.is_empty()
@@ -645,62 +602,19 @@ impl Editor {
 
     /// An adjacent pair of fences paints a virtual body on the opening row.
     /// Its first insertion belongs before the closing fence, not in the info string.
-    pub(super) fn empty_code_body(
-        &self,
-        range: &Range<usize>,
-    ) -> Option<(usize, String, &'static str)> {
+    pub(super) fn empty_code_body(&self, range: &Range<usize>) -> Option<CursorEdit> {
         if self.source_mode || self.code_language.is_some() || !range.is_empty() {
             return None;
         }
-        let row = self.buffer.rope().char_to_line(range.start);
-        let block = self.edit_block_context(&self.buffer.snapshot(), row);
-        self.virtual_fence_body(row, &block)
-    }
-
-    fn virtual_fence_body(
-        &self,
-        row: usize,
-        block: &BlockContext,
-    ) -> Option<(usize, String, &'static str)> {
-        if !block.closed_fence
-            || block.fence != Some(language::FenceRole::Open)
-            || block
-                .fence_lines
-                .as_ref()
-                .is_none_or(|lines| lines.len() != 2)
-        {
-            return None;
-        }
-        let source = self.buffer.rope().line(row).to_string();
-        let prefix = BlockPrefix::parse(&source);
-        let end = prefix.quote_markers.last().map_or(0, |marker| marker.end);
-        let mut container = source[..end].to_owned();
-        let columns = BlockPrefix::parse(&container).indent;
-        container.push_str(&" ".repeat(block.fence_indent.saturating_sub(columns)));
-        let eol = if source.ends_with("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        Some((self.buffer.rope().line_to_char(row + 1), container, eol))
-    }
-
-    /// Markdown permits unindented blank lines inside a list's fenced code.
-    /// Before they gain content, restore the container spaces hidden by layout.
-    fn blank_code_padding(&self, row: usize, block: &BlockContext) -> Option<(usize, String)> {
-        let rope = self.buffer.rope();
-        if !block.closed_fence || !block.in_fence || block.fence.is_some() {
-            return None;
-        }
-        let source = rope.line(row).to_string();
-        let source = source.trim_end_matches(['\r', '\n']);
-        let prefix = BlockPrefix::parse(source);
-        if prefix.content_start != source.len() || prefix.indent >= block.fence_indent {
-            return None;
-        }
-        Some((
-            self.line_end(row),
-            " ".repeat(block.fence_indent - prefix.indent),
+        let snapshot = self.buffer.snapshot();
+        let rope = &snapshot.rope;
+        let row = rope.char_to_line(range.start);
+        let block = self.edit_block_context(&snapshot, row);
+        let edit = block.empty_fence_body(&snapshot, row)?;
+        Some(CursorEdit::from_byte_edit(
+            rope,
+            rope.line_to_byte(row),
+            edit,
         ))
     }
 
@@ -774,36 +688,23 @@ impl Editor {
             && (range.start == rule.start || range.start == rule.end)
         {
             let rope = &snapshot.rope;
-            let container = rope.slice(rope.line_to_char(row)..rule.start);
-            let newline = format!("{text}{container}");
+            let base = rope.line_to_byte(row);
             let before = range.start == rule.start;
-            let adjacent = if before {
-                row.checked_sub(1)
-            } else {
-                (row + 1 < rope.len_lines()).then_some(row + 1)
-            };
-            let outer_gap = usize::from(adjacent.is_some_and(|row| {
-                !language::is_container_blank(&snapshot, row, block.quote_depth)
-            }));
-            let offset = newline.chars().count() * if before { outer_gap } else { 2 };
-            return Some((
-                CursorEdit::with_caret(range.clone(), newline.repeat(2 + outer_gap), offset),
-                range.start + offset,
-            ));
+            let bytes = rope.char_to_byte(rule.start) - base..rope.char_to_byte(rule.end) - base;
+            let edit = block.rule_break(&snapshot, row, bytes, before, text);
+            let edit = CursorEdit::from_byte_edit(rope, base, edit);
+            let cursor = range.start + edit.caret;
+            return Some((edit, cursor));
         }
-        let (at, prefix, suffix) = self.virtual_fence_body(row, &block).or_else(|| {
-            self.blank_code_padding(row, &block)
-                .map(|(at, prefix)| (at, prefix, ""))
-        })?;
-        let prefix_len = prefix.chars().count();
-        Some((
-            CursorEdit::with_caret(
-                at..at,
-                format!("{prefix}{text}{suffix}"),
-                prefix_len + caret,
-            ),
-            at + prefix_len,
-        ))
+        let mut plan = block
+            .empty_fence_body(&snapshot, row)
+            .or_else(|| block.blank_code_padding(&snapshot, row))?;
+        plan.text.insert_str(plan.caret, text);
+        let mut edit =
+            CursorEdit::from_byte_edit(&snapshot.rope, snapshot.rope.line_to_byte(row), plan);
+        let payload = edit.range.start + edit.caret;
+        edit.caret += caret;
+        Some((edit, payload))
     }
 
     pub(crate) fn replace_user(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
@@ -1237,13 +1138,8 @@ impl Editor {
                 Some(rope.line_to_char(lines.start)..rope.line_to_char(lines.end));
             return edit;
         }
-        let current = projection.source_to_display(rope.char_to_byte(at).saturating_sub(start));
-        let text = Rope::from_str(&projection.rich.text);
-        let next = text::grapheme_boundary(&text, text.byte_to_char(current), !backward);
-        let next = text.char_to_byte(next);
-        if let Some(bytes) =
-            projection.source_range_for_display(current.min(next)..current.max(next))
-        {
+        let at_byte = rope.char_to_byte(at);
+        if let Some(bytes) = projection.grapheme_deletion(at_byte.saturating_sub(start), backward) {
             return planned(
                 rope.byte_to_char(start + bytes.start)..rope.byte_to_char(start + bytes.end),
             );
@@ -1251,50 +1147,15 @@ impl Editor {
         if in_cell {
             return raw(range); // Never eat a separator at the edge of a cell.
         }
-        if let Some(item) = context.list_item
-            && (!backward || at == edge)
-            && let Some(join) = self.list_continuation_join(&snapshot, row, item, backward)
-        {
-            return raw(join);
-        }
-        // Join two paragraphs across their hidden delimiter, but never
-        // consume a list marker or jump across a quote boundary.
-        let has_prefix = start == rope.line_to_byte(row) && projection.prefix_end > 0;
-        let at_quote_body = context.quote_depth > 0 && at == edge;
-        let neighbors = if backward && (!has_prefix || at_quote_body) {
-            row.checked_sub(2).map(|previous| (previous, row))
-        } else if !backward && row + 2 < rope.len_lines() {
-            Some((row, row + 2))
-        } else {
-            None
-        };
-        if context.flow.paragraph
-            && let Some((left, right)) = neighbors
-            && self.hidden_block_separator(&snapshot, left + 1)
-        {
-            let other = self.edit_block_context(&snapshot, if backward { left } else { right });
-            if other.flow.paragraph
-                && other.flow.quote_start == context.flow.quote_start
-                && other.quote_depth == context.quote_depth
-            {
-                let end = if !backward {
-                    let source = line_window(&snapshot, right, 0);
-                    let prefix = BlockPrefix::parse(&source).quote_prefix(&source);
-                    rope.line_to_char(right) + prefix.chars().count()
-                } else if at_quote_body {
-                    rope.byte_to_char(start + projection.prefix_end)
-                } else {
-                    row_start
-                };
-                return raw(self.line_end(left)..end);
-            }
-        }
-        if backward && has_prefix {
-            let source = line_window(&snapshot, row, 0);
-            let prefix = BlockPrefix::parse(&source);
-            let marker_start = prefix.list.as_ref().map_or(0, |marker| marker.range.start);
-            raw(rope.byte_to_char(start + marker_start)
-                ..rope.byte_to_char(start + projection.prefix_end))
+        if let Some(bytes) = projection.edge_deletion(
+            &snapshot,
+            start,
+            at_byte,
+            backward,
+            |row| self.edit_block_context(&snapshot, row),
+            |row| self.hidden_block_separator(&snapshot, row),
+        ) {
+            raw(rope.byte_to_char(bytes.start)..rope.byte_to_char(bytes.end))
         } else if backward && row > 0 {
             raw(self.line_end(row - 1)..row_start)
         } else if !backward && row + 1 < rope.len_lines() {
@@ -1309,42 +1170,6 @@ impl Editor {
         } else {
             raw(range)
         }
-    }
-
-    fn list_continuation_join(
-        &self,
-        snapshot: &text::Snapshot,
-        row: usize,
-        item: usize,
-        backward: bool,
-    ) -> Option<Range<usize>> {
-        let neighbor = |row: usize| {
-            let row = if backward {
-                row.checked_sub(1)?
-            } else {
-                row + 1
-            };
-            (row >= item && row < snapshot.rope.len_lines()).then_some(row)
-        };
-        let mut other = neighbor(row)?;
-        let mut block = self.edit_block_context(snapshot, other);
-        if block.list_item.is_none()
-            && language::is_container_blank(snapshot, other, block.quote_depth)
-        {
-            other = neighbor(other)?;
-            block = self.edit_block_context(snapshot, other);
-        }
-        if block.list_item != Some(item)
-            || block.unverified
-            || block.in_fence
-            || block.table.is_some()
-        {
-            return None;
-        }
-        let (left, right) = (row.min(other), row.max(other));
-        let source = line_window(snapshot, right, 0);
-        let prefix = BlockPrefix::parse(&source);
-        Some(self.line_end(left)..snapshot.rope.line_to_char(right) + prefix.content_start)
     }
 
     /// Down at the last visual line of a trailing code block creates its
@@ -1405,154 +1230,25 @@ impl Editor {
     }
 
     pub(super) fn plan_soft_break(&self, range: Range<usize>) -> CursorEdit {
-        let snapshot = self.buffer.snapshot();
-        let start = range.start;
-        let eol = self.vim_eol_at(start);
-        let mut text = eol.to_owned();
-        if self.uses_block_spacing() {
-            let row = snapshot.rope.char_to_line(start);
-            let context = self.edit_block_context(&snapshot, row);
-            if let Some(edit) = self.list_break_edit(&snapshot, row, &context, range.clone(), false)
-            {
-                return edit;
-            }
-            let source = line_window(&snapshot, row, 0);
-            let prefix = quote_continuation(&snapshot, &source, &context);
-            if range.is_empty()
-                || snapshot.rope.char_to_byte(start) - snapshot.rope.line_to_byte(row)
-                    >= prefix.len()
-            {
-                text.push_str(&prefix);
-            }
-            if matches!(self.vim.mode(), None | Some(vim::Mode::Insert))
-                && range.is_empty()
-                && start == self.line_end(row)
-            {
-                if let Some(split) =
-                    self.plan_split_before_next_prose_line(&snapshot, row, &context)
-                {
-                    return split;
-                }
-                return self.plan_open_prose_line(&snapshot, row, &context, start, text);
-            }
-        }
-        CursorEdit::replace(range, text)
-    }
-
-    /// Split at the caret, or at the source line end for Vim `o`. Ordinary
-    /// Enter on a continuation starts a sibling of its owning item instead.
-    pub(super) fn list_break_edit(
-        &self,
-        snapshot: &text::Snapshot,
-        row: usize,
-        block: &BlockContext,
-        range: Range<usize>,
-        sibling: bool,
-    ) -> Option<CursorEdit> {
-        let item = block.list_item?;
-        if block.unverified || block.in_fence || block.table.is_some() || (sibling && item == row) {
-            return None;
-        }
-        let source = line_window(snapshot, row, 0);
-        let prefix = BlockPrefix::parse(&source);
-        let start = snapshot.rope.line_to_char(row);
-        let column = snapshot.rope.char_to_byte(range.start) - snapshot.rope.line_to_byte(row);
-        if column < prefix.content_start {
-            return None;
-        }
-        let owner = line_window(snapshot, item, 0);
-        let owner_prefix = BlockPrefix::parse(&owner).list_item(&owner)?;
-        let indent = owner_prefix.continuation();
         let eol = self.vim_eol_at(range.start);
-        let empty = item != row
-            && range.is_empty()
-            && column == source.len()
-            && prefix.blank_quote_depth(&source).is_some();
-        let next = if sibling {
-            owner_prefix.sibling()
-        } else {
-            indent
-        };
-        if empty {
-            // An empty continuation becomes either a sibling or a paragraph
-            // break in the same item; do not strand its structural spaces.
-            if sibling {
-                return Some(CursorEdit::replace(start..range.end, next));
-            }
-            let quote = prefix.quote_prefix(&source);
-            return Some(CursorEdit::replace(
-                start + quote.len()..range.end,
-                format!("{eol}{next}"),
-            ));
+        if !self.uses_block_spacing() {
+            return CursorEdit::replace(range, eol.to_owned());
         }
-        Some(CursorEdit::replace(range, format!("{eol}{next}")))
-    }
-
-    pub(super) fn plan_split_before_next_prose_line(
-        &self,
-        snapshot: &text::Snapshot,
-        row: usize,
-        context: &BlockContext,
-    ) -> Option<CursorEdit> {
-        let ordinary_prose = |block: &BlockContext| {
-            block.flow.paragraph
-                && block.quote_depth == 0
-                && block.list_depth == 0
-                && block.table.is_none()
-                && !block.in_fence
-                && !block.unverified
-        };
-        let next = row + 1;
-        let can_split = ordinary_prose(context)
-            && next < snapshot.rope.len_lines()
-            && !language::is_blank_row(snapshot, row)
-            && !language::is_blank_row(snapshot, next)
-            && {
-                let next = self.edit_block_context(snapshot, next);
-                ordinary_prose(&next) && next.flow.before == language::RowBoundary::None
-            };
-        can_split.then(|| {
-            // Insert on the following line's side of the existing ending,
-            // so the caret naturally ends up beyond the separator.
-            let at = snapshot.rope.line_to_char(next);
-            let ending = snapshot.rope.slice(self.line_end(row)..at).to_string();
-            CursorEdit::replace(at..at, ending)
-        })
-    }
-
-    /// An editable row must not replace the separator before the next block.
-    /// Before an adjacent block or an existing leading spare blank, one
-    /// newline alone would leave the newly opened row hidden.
-    pub(super) fn plan_open_prose_line(
-        &self,
-        snapshot: &text::Snapshot,
-        row: usize,
-        context: &BlockContext,
-        at: usize,
-        newline: String,
-    ) -> CursorEdit {
-        let caret = newline.chars().count();
-        let next = row + 1;
-        let needs_separator = context.flow.paragraph
-            && !context.in_fence
-            && context.list_depth == 0
-            && !context.unverified
-            && next < snapshot.rope.len_lines()
-            && !language::is_container_blank(snapshot, row, context.quote_depth)
-            && {
-                let block = self.edit_block_context(snapshot, next);
-                let prose_line = !block.unverified
-                    && block.flow.paragraph
-                    && block.flow.before == language::RowBoundary::None
-                    && block.flow.quote_start == context.flow.quote_start;
-                prose_line || starts_block_after_prose(snapshot, next, &block, context.quote_depth)
-            };
-        let text = if needs_separator {
-            newline.repeat(2)
-        } else {
-            newline
-        };
-        CursorEdit::with_caret(at..at, text, caret)
+        let snapshot = self.buffer.snapshot();
+        let rope = &snapshot.rope;
+        let row = rope.char_to_line(range.start);
+        let base = rope.line_to_byte(row);
+        let bytes = rope.char_to_byte(range.start) - base..rope.char_to_byte(range.end) - base;
+        let open_line = self.paragraph_break_on_enter()
+            && range.is_empty()
+            && range.start == self.line_end(row);
+        let edit = MarkdownLine::new(&snapshot, row, eol).soft_break(
+            &self.edit_block_context(&snapshot, row),
+            bytes,
+            open_line,
+            |row| self.edit_block_context(&snapshot, row),
+        );
+        CursorEdit::from_byte_edit(rope, base, edit)
     }
 
     /// An empty quote paragraph exits just one level. If Enter created it,
@@ -1568,56 +1264,23 @@ impl Editor {
         }
         let snapshot = self.buffer.snapshot();
         let row = snapshot.rope.char_to_line(self.cursor);
-        let source = line_window(&snapshot, row, 0);
         if self.cursor != self.line_end(row)
             || snapshot.rope.line(row).len_chars() > language::ROW_CHARS
-            || !source.contains('>')
+            || !snapshot.rope.line(row).bytes().any(|b| b == b'>')
         {
             return false;
         }
         let context = self.edit_block_context(&snapshot, row);
-        let prefix = BlockPrefix::parse(&source).in_quote(&source, context.quote_depth);
-        let Some(marker) = prefix.quote_markers.last() else {
+        let line = MarkdownLine::new(&snapshot, row, self.vim_eol());
+        let Some((first, edit)) = line.exit_empty_quote(&context, only_draft, |row| {
+            self.hidden_block_separator(&snapshot, row)
+        }) else {
             return false;
         };
-        if prefix.blank_quote_depth(&source).is_none() {
-            return false;
-        }
-        let depth = prefix.quote_markers.len();
-        let Some(opening) = context.flow.quote_start else {
-            return false;
-        };
-        if context.in_fence
-            || context.unverified
-            || context.list_item.is_some()
-            || context.quote_depth != depth
-        {
-            return false;
-        }
-        let parent = &source[..marker.start];
-        let start = snapshot.rope.line_to_char(row) + parent.chars().count();
-        let eol = self.vim_eol_at(start);
-        let (start, text) = if row > opening
-            && language::is_container_blank(&snapshot, row - 1, depth)
-            && self.hidden_block_separator(&snapshot, row - 1)
-        {
-            let previous = line_window(&snapshot, row - 1, 0);
-            let prefix = BlockPrefix::parse(&previous).in_quote(&previous, depth);
-            let marker = &prefix.quote_markers[depth - 1];
-            (
-                snapshot.rope.line_to_char(row - 1) + previous[..marker.start].chars().count(),
-                format!("{eol}{parent}"),
-            )
-        } else if only_draft {
-            return false;
-        } else if row > opening {
-            // With no delimiter to reuse, insert one so the next typed text
-            // cannot be read as a lazy continuation of the quote.
-            (start, format!("{eol}{parent}"))
-        } else {
-            (start, String::new())
-        };
-        self.replace_at(start..self.cursor, &text, start + text.chars().count(), cx);
+        let edit =
+            CursorEdit::from_byte_edit(&snapshot.rope, snapshot.rope.line_to_byte(first), edit);
+        let caret = edit.range.start + edit.caret;
+        self.replace_at(edit.range, &edit.text, caret, cx);
         true
     }
 
@@ -1641,16 +1304,13 @@ impl Editor {
             let eol = self.vim_eol_at(selection.start);
             if self.paragraph_break_on_enter() && first == last {
                 let context = self.edit_block_context(&snapshot, first);
-                if context.flow.paragraph {
-                    let source = line_window(&snapshot, first, 0);
-                    let prefix = quote_continuation(&snapshot, &source, &context);
-                    if snapshot.rope.char_to_byte(selection.start)
-                        - snapshot.rope.line_to_byte(first)
-                        >= prefix.len()
-                    {
-                        self.insert_text(&format!("{eol}{prefix}").repeat(2), cx);
-                        return;
-                    }
+                let column =
+                    snapshot.rope.char_to_byte(selection.start) - snapshot.rope.line_to_byte(first);
+                if let Some(text) = MarkdownLine::new(&snapshot, first, eol)
+                    .selected_paragraph_break(&context, column)
+                {
+                    self.insert_text(&text, cx);
+                    return;
                 }
             }
             self.insert_text(eol, cx);
@@ -1672,61 +1332,27 @@ impl Editor {
         }
         let snapshot = self.buffer.snapshot();
         let paragraph_on_enter = self.paragraph_break_on_enter();
+        let line = MarkdownLine::new(&snapshot, row, self.vim_eol());
+        let start = snapshot.rope.line_to_byte(row);
         if paragraph_on_enter
-            && let Some(edit) = self.list_break_edit(
-                &snapshot,
-                row,
+            && let Some(edit) = line.split(
                 &projection.rich.block,
-                self.selection(),
-                true,
+                snapshot.rope.char_to_byte(self.cursor) - start,
+                self.cursor == self.line_end(row),
+                |row| self.edit_block_context(&snapshot, row),
             )
         {
+            let edit = CursorEdit::from_byte_edit(&snapshot.rope, start, edit);
             self.replace(edit.range, &edit.text, cx);
             return;
         }
-        if paragraph_on_enter
-            && self.cursor == self.line_end(row)
-            && let Some(split) =
-                self.plan_split_before_next_prose_line(&snapshot, row, &projection.rich.block)
-        {
-            self.replace(split.range, &split.text, cx);
-            return;
-        }
-        let top_level_heading = projection.heading > 0
-            && projection.bullet.is_none()
-            && projection.rich.block.list_depth == 0
-            && projection.rich.block.quote_depth == 0
-            && projection.rich.block.setext_underline_row.is_none();
         if !self.source_mode
             && projection.heading > 0
             && !projection.rich.text.is_empty()
             && self.cursor == self.visual_edge(row, false)
         {
-            // Enter before the first visible character inserts a paragraph
-            // before the heading, rather than splitting its hidden prefix.
             let start = self.buffer.rope().line_to_char(row);
-            let eol = if self.buffer.rope().line(row).to_string().ends_with("\r\n") {
-                "\r\n"
-            } else {
-                "\n"
-            };
-            let lines = if self.uses_block_spacing()
-                && top_level_heading
-                && matches!(
-                    projection.rich.block.flow.before,
-                    language::RowBoundary::BlockGap { .. }
-                ) {
-                // Without an existing separator, three blank rows are
-                // needed for a paragraph with its own gap on both sides.
-                2 + usize::from(
-                    projection.rich.block.flow.before.follows_paragraph(0)
-                        && row > 0
-                        && !language::is_blank_row(&snapshot, row - 1),
-                )
-            } else {
-                1
-            };
-            let text = eol.repeat(lines);
+            let text = line.before_heading(&projection, self.uses_block_spacing());
             self.replace_at(start..start, &text, self.cursor + text.chars().count(), cx);
             return;
         }
@@ -1735,15 +1361,9 @@ impl Editor {
             && context.fence == Some(language::FenceRole::Open)
             && context.closed_fence
         {
-            if let Some((position, container, eol)) =
-                self.empty_code_body(&(self.cursor..self.cursor))
-            {
-                self.replace_at(
-                    position..position,
-                    &format!("{container}{eol}"),
-                    position + container.chars().count(),
-                    cx,
-                );
+            if let Some(edit) = self.empty_code_body(&(self.cursor..self.cursor)) {
+                let caret = edit.range.start + edit.caret;
+                self.replace_at(edit.range, &edit.text, caret, cx);
                 self.reveal_cursor();
                 cx.notify();
                 return;
@@ -1758,8 +1378,7 @@ impl Editor {
             self.cursor = self.line_end(row);
             self.anchor = self.cursor;
         }
-        let source = line_window(&snapshot, row, 0);
-        let start = snapshot.rope.line_to_byte(row);
+        let source = line.source();
         let cursor = snapshot.rope.char_to_byte(self.cursor) - start;
         // An unterminated final item inherits the preceding line's EOL.
         let eol_row = if row > 0 && row + 1 == snapshot.rope.len_lines() {
@@ -1767,8 +1386,8 @@ impl Editor {
         } else {
             row
         };
-        let line = snapshot.rope.line(eol_row);
-        let eol = if line.len_chars() >= 2 && line.char(line.len_chars() - 2) == '\r' {
+        let ending = snapshot.rope.line(eol_row);
+        let eol = if ending.len_chars() >= 2 && ending.char(ending.len_chars() - 2) == '\r' {
             "\r\n"
         } else {
             "\n"
@@ -1777,7 +1396,7 @@ impl Editor {
             self.replace(self.selection(), eol, cx);
             return;
         }
-        if self.formula_newline(&snapshot, row, &source, cursor, eol, cx) {
+        if self.formula_newline(&snapshot, row, source, cursor, eol, cx) {
             return;
         }
         let context = if self.pending_fence == Some(snapshot.rope.line_to_char(row)) {
@@ -1800,167 +1419,50 @@ impl Editor {
             context
         };
         let code_edit = if context.in_fence && context.fence.is_none() {
-            let info = context
-                .fence_lines
-                .as_ref()
-                .map(|lines| {
-                    let opening = line_window(&snapshot, lines.start, 0);
-                    language::FenceMarker::parse(&opening)
-                        .map(|fence| opening[fence.info].to_string())
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default();
-            // Never parse a truncated body as though it started outside a
-            // multiline string. Oversized/unproven blocks use plain indentation.
-            let body = context.fence_lines.as_ref().and_then(|lines| {
-                if !context.closed_fence || row <= lines.start || row + 1 >= lines.end {
-                    return None;
-                }
-                let begin = snapshot.rope.line_to_byte(lines.start + 1);
-                let end = snapshot.rope.line_to_byte(lines.end - 1);
-                (end.saturating_sub(begin) <= language::MAX_INDENT_BYTES).then(|| {
-                    let mut body = String::new();
-                    for previous in lines.start + 1..row {
-                        let line = snapshot.rope.line(previous).to_string();
-                        let prefix = BlockPrefix::parse(&line);
-                        let skip = context
-                            .quote_depth
-                            .checked_sub(1)
-                            .and_then(|i| prefix.quote_markers.get(i))
-                            .map_or(0, |r| r.end);
-                        body.push_str(&line[skip..]);
-                    }
-                    let offset = body.len();
-                    body.push_str(&source);
-                    // Include the remaining body for reliable recovery of
-                    // incomplete statements and multiline literals.
-                    let current_end = snapshot.rope.line_to_byte(row) + source.len();
-                    let next = snapshot.rope.line_to_byte(row + 1);
-                    body.push_str(&snapshot.rope.byte_slice(current_end..next).to_string());
-                    for following in row + 1..lines.end - 1 {
-                        let line = snapshot.rope.line(following).to_string();
-                        let prefix = BlockPrefix::parse(&line);
-                        let skip = context
-                            .quote_depth
-                            .checked_sub(1)
-                            .and_then(|i| prefix.quote_markers.get(i))
-                            .map_or(0, |r| r.end);
-                        body.push_str(&line[skip..]);
-                    }
-                    (body, offset)
-                })
-            });
-            let syntax_info = if body.is_some() { &info } else { "" };
-            let (body, offset) = body.unwrap_or_else(|| (source.clone(), 0));
             let settings = settings::get(cx);
             let width = usize::from(settings.tab_size);
-            let mut edit = language::code_newline_edit(
-                &body,
-                offset + cursor,
-                syntax_info,
-                context.quote_depth,
+            Some(line.code_newline(
+                &context,
+                cursor,
                 width,
                 &settings.code_indent_style.unit(width),
                 eol,
-            );
-            edit.range.start -= offset;
-            edit.range.end -= offset;
-            Some(edit)
+            ))
         } else {
             None
         };
         let mut edit = code_edit
             .or_else(|| {
                 if !self.source_mode && !context.in_fence && cursor == source.len() {
-                    language::table_from_header(&source, eol)
+                    language::table_from_header(source, eol)
                 } else {
                     None
                 }
             })
             .or_else(|| {
                 paragraph_on_enter
-                    .then(|| self.plan_paragraph_newline(&snapshot, row, &context, cursor))
+                    .then(|| {
+                        line.paragraph_newline(&context, cursor, |row| {
+                            self.edit_block_context(&snapshot, row)
+                        })
+                    })
                     .flatten()
             })
-            .unwrap_or_else(|| newline_edit(&source, cursor, &context, eol));
-        let range = snapshot.rope.byte_to_char(start + edit.range.start)
-            ..snapshot.rope.byte_to_char(start + edit.range.end);
-        let caret = range.start + edit.text[..edit.caret].chars().count();
+            .unwrap_or_else(|| line.newline(cursor, &context, eol));
         if context.fence == Some(language::FenceRole::Open)
             && !context.closed_fence
-            && range.end == snapshot.rope.len_chars()
+            && start + edit.range.end == snapshot.rope.len_bytes()
         {
             edit.text.push_str(eol);
         }
-        self.replace_at(range, &edit.text, caret, cx);
+        let edit = CursorEdit::from_byte_edit(&snapshot.rope, start, edit);
+        let caret = edit.range.start + edit.caret;
+        self.replace_at(edit.range, &edit.text, caret, cx);
         if paragraph_on_enter {
             self.advance_past_line_separator(cx);
         }
         self.reveal_cursor();
         self.request_analysis(false);
-    }
-
-    /// Shared paragraph separators for Enter and Vim's open-line commands.
-    /// Positions and caret are UTF-8 bytes, like `language::newline_edit`.
-    pub(super) fn plan_paragraph_newline(
-        &self,
-        snapshot: &text::Snapshot,
-        row: usize,
-        context: &BlockContext,
-        cursor: usize,
-    ) -> Option<language::LineEdit> {
-        let source = line_window(snapshot, row, 0);
-        let block_prefix = BlockPrefix::parse(&source);
-        let top_level_heading = (context.heading > 0 || block_prefix.heading.is_some())
-            && block_prefix.list.is_none()
-            && context.list_depth == 0
-            && context.quote_depth == 0
-            && context.setext_underline_row.is_none();
-        let after_prose_newline = row > 0
-            && context.flow.before == language::RowBoundary::None
-            && language::is_blank_row(snapshot, row)
-            && !language::is_blank_row(snapshot, row - 1)
-            && {
-                let previous = self.edit_block_context(snapshot, row - 1);
-                previous.flow.paragraph && previous.quote_depth == 0
-            };
-        if context.in_fence
-            || !((context.flow.paragraph && block_prefix.alert.is_none())
-                || after_prose_newline
-                || (top_level_heading && cursor == source.len()))
-        {
-            return None;
-        }
-        let prefix = quote_continuation(snapshot, &source, context);
-        let reuse_final_line = (context.flow.paragraph || top_level_heading)
-            && cursor == source.len()
-            && !source.trim().is_empty()
-            && row + 2 == snapshot.rope.len_lines()
-            && (snapshot.rope.line(row + 1).len_chars() == 0
-                || language::is_container_blank(snapshot, row + 1, context.quote_depth));
-        let end = if reuse_final_line {
-            snapshot.rope.len_bytes() - snapshot.rope.line_to_byte(row)
-        } else {
-            cursor
-        };
-        let before_caret = if after_prose_newline { 1 } else { 2 };
-        let separator_after = cursor == source.len()
-            && context.flow.paragraph
-            && context.list_depth == 0
-            && row + 1 < snapshot.rope.len_lines()
-            && starts_block_after_prose(
-                snapshot,
-                row + 1,
-                &self.edit_block_context(snapshot, row + 1),
-                context.quote_depth,
-            );
-        let eol = self.vim_eol_at(snapshot.rope.line_to_char(row));
-        let newline = format!("{eol}{prefix}");
-        Some(language::LineEdit {
-            range: cursor..end,
-            caret: newline.len() * before_caret,
-            text: newline.repeat(before_caret + usize::from(separator_after)),
-        })
     }
 
     fn paragraph_break_on_enter(&self) -> bool {
@@ -1988,18 +1490,9 @@ impl Editor {
 
     /// The caret offset marks the start of the content inside the replacement.
     pub(super) fn inline_marker_edit(&self, range: &Range<usize>, marker: &str) -> CursorEdit {
-        let marker_len = marker.chars().count();
         let rope = self.buffer.rope();
-        let text = rope.slice(range.clone()).to_string();
-        if range.start >= marker_len
-            && range.end + marker_len <= rope.len_chars()
-            && rope.slice(range.start - marker_len..range.start) == marker
-            && rope.slice(range.end..range.end + marker_len) == marker
-        {
-            CursorEdit::with_caret(range.start - marker_len..range.end + marker_len, text, 0)
-        } else {
-            CursorEdit::with_caret(range.clone(), format!("{marker}{text}{marker}"), marker_len)
-        }
+        let bytes = rope.char_to_byte(range.start)..rope.char_to_byte(range.end);
+        CursorEdit::from_byte_edit(rope, 0, language::inline_marker_edit(rope, bytes, marker))
     }
 
     pub(super) fn apply_inline_marker_edit(

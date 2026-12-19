@@ -921,6 +921,38 @@ fn a_quote_soft_break_and_space_stay_in_the_same_paragraph(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn quote_breaks_track_unicode_carets_and_undo_one_command_at_a_time(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    cx.update(theme::init);
+    let prefix = "前🦀\r\n\r\n> 甲e\u{301}👩‍💻";
+    let source = format!("{prefix}乙");
+    let (editor, visual) = focused_editor(cx, &source, |e| {
+        e.cursor = prefix.chars().count();
+        e.anchor = e.cursor;
+    });
+    let split = format!("{prefix}\r\n> \r\n> ");
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            assert_eq!(e.buffer.rope().to_string(), format!("{split}乙"));
+            assert_eq!(e.cursor, split.chars().count());
+            let utf16 = split.encode_utf16().count();
+            assert_eq!(
+                e.selected_text_range(false, window, cx).unwrap().range,
+                utf16..utf16
+            );
+        });
+    });
+    visual.simulate_keystrokes("backspace");
+    assert_eq!(text(&editor, visual), source);
+    visual.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, visual), format!("{split}乙"));
+    visual.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, visual), source);
+    editor.read_with(visual, |e, _| assert_eq!(e.cursor, prefix.chars().count()));
+}
+
+#[gpui::test]
 fn a_quote_paragraph_break_joins_without_putting_markers_in_the_text(cx: &mut TestAppContext) {
     cx.update(theme::init);
     for (source, keys, joined) in [
