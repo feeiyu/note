@@ -770,7 +770,7 @@ mod tests {
             theme::init(cx);
             settings::init_at(dir.path().join("settings.json"), cx);
             settings::update(cx, |s| {
-                let style = s.theme_style_override(theme::LIGHT.name);
+                let style = s.theme_style_override(theme::LIGHT_NAME);
                 style.formula_margin = Some(27);
                 style.paragraph_margin = Some(4);
             });

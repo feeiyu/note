@@ -37,6 +37,7 @@ pub enum Intent {
     OpenRecent(PathBuf),
     OpenSettings,
     Language(settings::Language),
+    ThemeFamily(&'static str),
     Appearance(settings::Appearance),
     CardLayout(bool),
     VimMode(bool),

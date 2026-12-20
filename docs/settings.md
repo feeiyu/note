@@ -23,7 +23,7 @@ Controls follow the setting's type:
 | Control | Interaction |
 | --- | --- |
 | Switch | Click to toggle default WYSIWYG mode, Vim, cursor effects, card layout, or table borders; Space/Enter also toggles a focused switch |
-| Dropdown | Theme uses flat menu rows with a checkmark on the current choice |
+| Dropdown | The checked option keeps its selected background while other options use a separate hover color. Adjacent highlights have a two-unit gap without reducing the clickable area. |
 | Font picker | Search installed fonts by name (case-insensitive), preview each name in its font, and select with the mouse or Up/Down + Enter; Esc dismisses the picker |
 | Number | Click the value to edit in place without changing the row layout, press Enter or click outside to save, or Esc to cancel. The −/+ buttons step through supported values without exceeding bounds. Invalid values are not saved. Optional line heights also accept `继承正文` |
 | Text | Click to edit, Enter or click outside to save, Esc to cancel; used for the update proxy, Vim Insert escape sequence, and prediction color |
@@ -32,7 +32,8 @@ Controls follow the setting's type:
 | --- | --- | --- |
 | `auto_update` | `true` | **Appearance → Automatic updates**. Check and download in the background on Stable and Preview. Installing always requires clicking the title bar button. Manual checks still work when disabled. |
 | `proxy` | `""` | **Network → Update proxy**. Used for both manual and background checks and their package downloads, starting with the next check. Leave blank to keep environment proxy discovery. Examples: `http://127.0.0.1:7890`, `socks5h://localhost:1080`. A bare `host:port` uses HTTP. Supports HTTP, HTTPS, SOCKS4/4a and SOCKS5/5h; `NO_PROXY` exclusions still apply. For HTTP or HTTPS proxy authentication, use `http://username:password@host:port` or `https://username:password@host:port`. Percent-encode reserved characters in credentials (e.g. `@` as `%40`). Credentials are stored in plain text in `settings.json`. |
-| `theme` | `"light"` | `"dark"` (One Dark), `"light"` (One Light), or `"system"`; applies immediately to all windows. The legacy `"github_markdown"` value also selects One Light |
+| `theme_family` | `"One"` | `"One"`, `"Ayu"`, `"Gruvbox"` or a [local theme](themes.md#添加自定义主题) name. Each file in `themes/` beside `settings.json` supplies both light and dark palettes. Restart to discover new or edited files. |
+| `theme` | `"light"` | `"dark"`, `"light"` or `"system"` within the selected family. The legacy `"github_markdown"` value is an alias for `"light"`. |
 | `ui_font_family` | `".SystemUIFont"` | UI font for custom title bars, tabs, sidebars, menus, search fields and dialogs; installed-font picker and system fallback |
 | `ui_font_size` | `13` | Integer 10–24 logical pixels at 100% UI scale. Controls and spacing grow with the font |
 | `ui_scale` | `100` | Percentage: 75, 100, 125, 150, 175 or 200. Applies immediately to UI layout, text, icons and hit regions |
@@ -325,7 +326,8 @@ Preview uses `note-preview` and Dev (the default for source builds) uses `note-d
 
 ```json
 {
-  "theme": "github_markdown",
+  "theme_family": "One",
+  "theme": "light",
   "ui_font_family": ".SystemUIFont",
   "ui_font_size": 13,
   "ui_scale": 100,
@@ -402,7 +404,9 @@ document. It shows the panel buttons, current line/column, total line count,
 and Vim mode only when enabled. Indexing, file size, wrap-mode descriptions and
 mode-switch hints are no longer displayed there.
 
-Choose the theme under **Settings → Appearance → Theme**. Failed settings changes
+Choose **Theme** and **Theme mode** independently under **Settings → Appearance**.
+Click **Open themes folder** to create and open the current version's folder, or hover to see its path.
+Add your custom theme JSON file there and restart Note to select it. Failed settings changes
 show an error rather than taking effect. Invalid files are not overwritten; correct the file
 and retry the change. Unknown JSON fields are preserved. External file edits
 are loaded at startup and reread before each UI update; there is no live file

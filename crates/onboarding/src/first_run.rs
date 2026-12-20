@@ -7,6 +7,7 @@ pub(super) fn render(cx: &App, handler: &Handler, presentation: Presentation) ->
     let theme = theme::theme(cx);
     let preferences = settings::get(cx);
     let appearance = preferences.theme;
+    let [one, ayu, gruvbox] = theme::builtin_names();
     page("onboarding-page", theme).child(
         div()
             .min_h_full()
@@ -42,6 +43,27 @@ pub(super) fn render(cx: &App, handler: &Handler, presentation: Presentation) ->
                     .justify_between()
                     .gap_3()
                     .child(t!("common.theme"))
+                    .child(selector(
+                        "onboarding-family-selector",
+                        [
+                            ("onboarding-one", one, one),
+                            ("onboarding-ayu", ayu, ayu),
+                            ("onboarding-gruvbox", gruvbox, gruvbox),
+                        ],
+                        preferences.theme_family.as_str(),
+                        Intent::ThemeFamily,
+                        handler,
+                        theme,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(t!("settings.theme_mode"))
                     .child(selector(
                         "onboarding-theme-selector",
                         [
@@ -157,10 +179,10 @@ pub(super) fn render(cx: &App, handler: &Handler, presentation: Presentation) ->
 
 /// Keep appearance and language choices visually identical, including focus
 /// feedback and separators, without changing their independent settings.
-fn selector<T: Copy + PartialEq, const N: usize>(
+fn selector<T: Copy + PartialEq<S>, S: Copy, const N: usize>(
     id: &'static str,
     options: [(&'static str, &'static str, T); N],
-    selected: T,
+    selected: S,
     intent: fn(T) -> Intent,
     handler: &Handler,
     theme: theme::Theme,
@@ -192,7 +214,7 @@ fn selector<T: Copy + PartialEq, const N: usize>(
                         .focus_visible(move |style| {
                             style.bg(rgb(theme.hover)).border_color(rgb(theme.accent))
                         })
-                        .when(selected == value, |button| {
+                        .when(value == selected, |button| {
                             button.bg(rgb(theme.button)).text_color(rgb(theme.accent))
                         })
                 }),

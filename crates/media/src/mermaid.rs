@@ -330,7 +330,7 @@ mod tests {
             let (source, _) = block.split_once("```").unwrap();
             for theme in [&theme::LIGHT, &theme::DARK] {
                 let raster = ::mermaid::render(source, super::diagram_palette(theme))
-                    .unwrap_or_else(|e| panic!("{}: {source}: {e}", theme.name));
+                    .unwrap_or_else(|e| panic!("dark={}: {source}: {e}", theme.is_dark));
                 assert!(
                     raster.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
                     "{source}"

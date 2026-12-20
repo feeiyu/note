@@ -286,13 +286,10 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .cursor_pointer()
-                                                .when(menu.selected == Some(index), |row| {
-                                                    row.bg(rgb(theme.menu_selected))
-                                                })
-                                                .hover(move |style| {
-                                                    style.bg(rgb(theme.menu_selected))
-                                                })
+                                                .map(ui::menu_item(
+                                                    &theme,
+                                                    menu.selected == Some(index),
+                                                ))
                                                 .child(i18n::t!(label))
                                                 .child(
                                                     div()

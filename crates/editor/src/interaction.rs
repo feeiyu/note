@@ -790,13 +790,8 @@ impl Editor {
                                 .gap_2()
                                 .text_size(ui::u(12.))
                                 .overflow_hidden()
-                                .cursor_pointer()
-                                .bg(rgb(if selected == index {
-                                    theme.menu_selected
-                                } else {
-                                    theme.menu
-                                }))
-                                .hover(move |style| style.bg(rgb(theme.menu_selected)))
+                                .when(selected == index, |row| row.bg(rgb(theme.menu_selected)))
+                                .map(ui::menu_item(&theme, checked))
                                 .child(match action {
                                     MenuAction::Command(Command::Heading(level)) => div()
                                         .w(ui::u(16.))

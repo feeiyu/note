@@ -1073,10 +1073,7 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .gap(ui::u(8.))
-                                                .cursor_pointer()
-                                                .hover(move |style| {
-                                                    style.bg(rgb(theme.menu_selected))
-                                                })
+                                                .map(ui::menu_item(&theme, false))
                                                 .child(
                                                     div()
                                                         .size(ui::u(16.))

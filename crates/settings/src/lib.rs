@@ -221,6 +221,7 @@ pub struct Settings {
     pub auto_update: bool,
     pub proxy: ProxySetting,
     pub theme: Appearance,
+    pub theme_family: String,
     pub theme_overrides: theme::ThemeOverrides,
     pub source_mode: bool,
     pub preview_edit: PreviewEditing,
@@ -281,6 +282,7 @@ impl Default for Settings {
             auto_update: true,
             proxy: ProxySetting::default(),
             theme: Appearance::default(),
+            theme_family: "One".into(),
             theme_overrides: Default::default(),
             source_mode: false,
             preview_edit: PreviewEditing::default(),
@@ -636,9 +638,13 @@ impl Typography {
 }
 
 impl Settings {
-    pub fn theme_style(&self, name: &str) -> theme::DocumentStyle {
-        let base = theme::by_name(name).unwrap_or(&theme::DARK);
-        theme::overridden(base, &self.theme_overrides).markdown
+    fn apply_theme(&self, cx: &mut App) {
+        theme::configure(
+            &self.theme_family,
+            self.theme.into(),
+            &self.theme_overrides,
+            cx,
+        );
     }
 
     pub fn theme_style_override(&mut self, name: &str) -> &mut theme::DocumentStyleOverride {
@@ -796,6 +802,16 @@ pub fn config_path() -> Option<PathBuf> {
     base.map(|base| base.join(release_channel::DIRECTORY).join("settings.json"))
 }
 
+/// Use the same location for startup discovery and the settings window, even
+/// when the application was initialized with an explicit settings path.
+pub fn themes_directory(cx: &App) -> Option<PathBuf> {
+    theme_folder_for(cx.try_global::<SettingsStore>()?.path.as_deref()?)
+}
+
+fn theme_folder_for(settings_path: &Path) -> Option<PathBuf> {
+    Some(settings_path.parent()?.join("themes"))
+}
+
 fn load(path: &Path) -> Result<Settings, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
@@ -827,7 +843,7 @@ fn migrate_theme_names(json: &mut serde_json::Value) {
     }
 }
 
-/// Old global spacing applies to both built-ins. Explicit named overrides win.
+/// Old global spacing applies to the original One pair. Explicit named overrides win.
 /// Migration is in-memory until the next successful atomic settings save.
 fn migrate_theme_spacing(json: &mut serde_json::Value) -> Result<(), String> {
     let Some(root) = json.as_object_mut() else {
@@ -856,7 +872,7 @@ fn migrate_theme_spacing(json: &mut serde_json::Value) -> Result<(), String> {
         .or_insert_with(|| serde_json::json!({}))
         .as_object_mut()
         .ok_or_else(|| i18n::t!("validation.object", key = "theme_overrides"))?;
-    for name in [theme::DARK.name, theme::LIGHT.name] {
+    for name in [theme::DARK_NAME, theme::LIGHT_NAME] {
         let theme = overrides
             .entry(name)
             .or_insert_with(|| serde_json::json!({}))
@@ -930,8 +946,9 @@ fn initialize(path: Option<PathBuf>, cx: &mut App) {
         Ok(value) => (value, None),
         Err(error) => (Settings::default(), Some(error)),
     };
-    theme::set_mode(value.theme.into(), cx);
-    theme::set_overrides(value.theme_overrides.clone(), cx);
+    let directory = path.as_deref().and_then(theme_folder_for);
+    theme::load_families(directory.as_deref(), cx);
+    value.apply_theme(cx);
     i18n::set_language(value.language);
     cx.set_global(SettingsStore { value, path, error });
     shortcuts::sync(cx);
@@ -971,8 +988,12 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
         });
     match result {
         Ok(value) => {
-            theme::set_mode(value.theme.into(), cx);
-            theme::set_overrides(value.theme_overrides.clone(), cx);
+            if value.theme != store.value.theme
+                || value.theme_family != store.value.theme_family
+                || value.theme_overrides != store.value.theme_overrides
+            {
+                value.apply_theme(cx);
+            }
             i18n::set_language(value.language);
             let store = cx.global_mut::<SettingsStore>();
             store.value = value;
@@ -1197,7 +1218,11 @@ mod tests {
             .unwrap();
             let value = load(&path).unwrap();
             assert_eq!(value.theme, Appearance::Light);
-            assert_eq!(value.theme_style("One Light").quote_padding, 6);
+            assert_eq!(value.theme_family, "One");
+            assert_eq!(
+                value.theme_overrides["One Light"].markdown.quote_padding,
+                Some(6)
+            );
             assert!(value.theme_overrides.contains_key("Note Light"));
             assert_eq!(serde_json::to_value(value).unwrap()["theme"], "light");
         }
@@ -1207,7 +1232,71 @@ mod tests {
         }});
         migrate_theme_names(&mut value);
         assert_eq!(value["theme_overrides"]["One Light"]["accent"], "#abcdef");
-        assert!(theme::by_name("Note Light").is_none());
+    }
+
+    #[gpui::test]
+    fn local_themes_are_isolated_from_settings_and_each_other(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let themes = dir.path().join("themes");
+        std::fs::create_dir(&themes).unwrap();
+        std::fs::write(
+            &path,
+            r##"{
+            "theme_family":"竹", "theme":"dark", "vim_mode":true,
+            "theme_overrides":{"竹 Dark":{"accent":"#112233"},"One Dark":{"background":"#111111"}}
+        }"##,
+        )
+        .unwrap();
+        for (name, content) in [
+            (
+                "a.json",
+                r##"{"name":"竹","light":{},"dark":{"accent":"#778899","syntax":{"keyword":{"color":"#123456"}}}}"##,
+            ),
+            ("b.json", r#"{"name":"竹","light":{},"dark":{}}"#),
+            (
+                "shadow.json",
+                r##"{"name":"One","light":{"text":"#abcdef"},"dark":{}}"##,
+            ),
+            ("bad.json", "{"),
+            (
+                "invalid.json",
+                r#"{"name":"Bad","light":{"text":"bad"},"dark":{}}"#,
+            ),
+            (
+                "layout.json",
+                r#"{"name":"Spacing","light":{},"dark":{"markdown":{"quote_padding":255}}}"#,
+            ),
+            ("missing.json", r#"{"name":"Missing","light":{}}"#),
+            ("ignore.txt", r#"{"name":"Ignored","light":{},"dark":{}}"#),
+        ] {
+            std::fs::write(themes.join(name), content).unwrap();
+        }
+        cx.update(|cx| {
+            theme::init(cx);
+            init_at(path.clone(), cx);
+            assert!(error(cx).is_none() && get(cx).vim_mode);
+            assert_eq!(
+                theme::family_names(cx).collect::<Vec<_>>(),
+                ["One", "Ayu", "Gruvbox", "竹"]
+            );
+            assert_eq!(theme::active_name(cx), "竹 Dark");
+            assert_eq!(theme::theme(cx).accent, 0x112233);
+            assert_eq!(theme::theme(cx).syntax.keyword, 0x123456);
+            assert_eq!(theme::theme(cx).background, theme::DARK.background);
+            update(cx, |value| {
+                value.theme_overrides.remove("竹 Dark");
+            });
+            assert_eq!(theme::theme(cx).accent, 0x778899);
+            update(cx, |value| value.theme_family = "Ayu".into());
+            assert_eq!(theme::theme(cx).background, 0x0d1016);
+            update(cx, |value| value.theme_family = "Missing".into());
+            assert_eq!(theme::active_name(cx), "One Dark");
+            assert_eq!(theme::theme(cx).background, 0x111111);
+            assert_eq!(load(&path).unwrap().theme_family, "Missing");
+            update(cx, |value| value.theme = Appearance::Light);
+            assert!(theme::theme(cx) == *theme::LIGHT);
+        });
     }
 
     #[gpui::test]
@@ -1215,7 +1304,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         cx.update(|cx| {
-            assert_eq!(theme::theme(cx).name, theme::GITHUB_MARKDOWN.name);
+            assert_eq!(theme::active_name(cx), theme::LIGHT_NAME);
             theme::init(cx);
             assert_eq!(theme::mode(cx), theme::ThemeMode::Light);
             init_at(path.clone(), cx);
@@ -1481,9 +1570,22 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, r#"{"line_height":40,"code_line_height":24,"future":42,"theme_overrides":{"One Dark":{"markdown":{"line_height":44},"future_color":"kept"}}}"#).unwrap();
         let value = load(&path).unwrap();
-        assert_eq!(value.theme_style(theme::DARK.name).line_height, 44);
-        assert_eq!(value.theme_style(theme::LIGHT.name).line_height, 40);
-        assert_eq!(value.theme_style(theme::DARK.name).code_line_height, 24);
+        assert_eq!(
+            value.theme_overrides[theme::DARK_NAME].markdown.line_height,
+            Some(44)
+        );
+        assert_eq!(
+            value.theme_overrides[theme::LIGHT_NAME]
+                .markdown
+                .line_height,
+            Some(40)
+        );
+        assert_eq!(
+            value.theme_overrides[theme::DARK_NAME]
+                .markdown
+                .code_line_height,
+            Some(24)
+        );
         save(&path, &value).unwrap();
         let json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1502,14 +1604,14 @@ mod tests {
             init_at(path.clone(), cx);
             update(cx, |value| {
                 value.theme = Appearance::Dark;
-                value.theme_style_override(theme::DARK.name).quote_padding = Some(4)
+                value.theme_style_override(theme::DARK_NAME).quote_padding = Some(4)
             });
             assert_eq!(theme::theme(cx).markdown.quote_padding, 4);
             let before = std::fs::read(&path).unwrap();
             update(cx, |value| {
                 value
                     .theme_overrides
-                    .get_mut(theme::DARK.name)
+                    .get_mut(theme::DARK_NAME)
                     .unwrap()
                     .quote = Some("bad".into())
             });
@@ -1559,11 +1661,11 @@ mod tests {
         }
         let mut value = Settings::default();
         value
-            .theme_style_override(theme::DARK.name)
+            .theme_style_override(theme::DARK_NAME)
             .table_line_height = Some(0);
         assert!(save(&path, &value).is_err());
         value
-            .theme_style_override(theme::DARK.name)
+            .theme_style_override(theme::DARK_NAME)
             .table_line_height = None;
         value.typography.document.heading_line_height = Some(44);
         assert_eq!(value.typography.minimum_row_height(false, 1), 44.);

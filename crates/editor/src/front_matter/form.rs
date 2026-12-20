@@ -500,17 +500,15 @@ impl Editor {
                         .items_center()
                         .text_size(ui::u(13.))
                         .text_color(rgb(theme.text))
-                        .when(selected == Some(key), |s| s.bg(rgb(theme.menu_selected)))
+                        .map(ui::menu_item(&theme, selected == Some(key)))
                         .child(key)
                         .on_mouse_down(MouseButton::Left, |_, w, cx| {
                             w.prevent_default();
                             cx.stop_propagation();
                         });
-                    item.cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme.button_hover)))
-                        .on_click(
-                            cx.listener(move |e, _, w, cx| e.choose_property_name(key, w, cx)),
-                        )
+                    item.on_click(
+                        cx.listener(move |e, _, w, cx| e.choose_property_name(key, w, cx)),
+                    )
                 }));
             row = row.child(menu);
         }

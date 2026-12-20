@@ -313,7 +313,7 @@ impl Page {
                     || settings.image_uploader == settings::ImageUploader::Custom)
                 && (*field != Field::AutoUpload
                     || settings.image_uploader != settings::ImageUploader::Disabled)
-                && field.matches(query)
+                && (field.matches(query) || field.matches_theme_name(query, cx))
         })
     }
 
@@ -322,6 +322,7 @@ impl Page {
             Self::Shortcuts => &[],
             Self::Appearance => &[
                 Field::Language,
+                Field::ThemeFamily,
                 Field::Theme,
                 Field::CardLayout,
                 Field::UiFont,
@@ -408,6 +409,7 @@ enum Field {
     Language,
     AutoUpdate,
     Proxy,
+    ThemeFamily,
     Theme,
     SourceMode,
     PreviewTrigger(PreviewEditTrigger),
@@ -501,6 +503,7 @@ impl Field {
             && !matches!(
                 self,
                 Self::Theme
+                    | Self::ThemeFamily
                     | Self::Language
                     | Self::CodeIndentStyle
                     | Self::ImageCopyMode
@@ -578,6 +581,7 @@ impl Field {
             Self::Language => "language",
             Self::AutoUpdate => "auto_update",
             Self::Proxy => "proxy",
+            Self::ThemeFamily => "theme_family",
             Self::Theme => "theme",
             Self::SourceMode => "source_mode",
             Self::PreviewTrigger(trigger) => match trigger {
@@ -650,7 +654,8 @@ impl Field {
             Self::Language => "language.title",
             Self::AutoUpdate => "settings.auto_update",
             Self::Proxy => "settings.proxy",
-            Self::Theme => "common.theme",
+            Self::ThemeFamily => "common.theme",
+            Self::Theme => "settings.theme_mode",
             Self::SourceMode => "settings.source_mode",
             Self::PreviewTrigger(trigger) => match trigger {
                 PreviewEditTrigger::Caret => "settings.preview_on_caret",
@@ -722,7 +727,8 @@ impl Field {
             Self::Language => "language.description",
             Self::AutoUpdate => "settings.auto_update_description",
             Self::Proxy => "settings.proxy_description",
-            Self::Theme => "settings.theme_description",
+            Self::ThemeFamily => "settings.theme_description",
+            Self::Theme => "settings.theme_mode_description",
             Self::SourceMode => "settings.source_description",
             Self::PreviewTrigger(_) => "settings.preview_trigger_description",
             Self::PreviewMode(_) => "settings.preview_mode_description",
@@ -781,6 +787,22 @@ impl Field {
         }
     }
 
+    fn matches_theme_name(self, query: &str, cx: &App) -> bool {
+        match self {
+            Self::ThemeFamily => {
+                theme::family_names(cx).any(|name| name.to_lowercase().contains(query))
+            }
+            // Keep full variant names such as "One Light" searchable.
+            Self::Theme => query
+                .strip_suffix(" light")
+                .or_else(|| query.strip_suffix(" dark"))
+                .is_some_and(|family| {
+                    theme::family_names(cx).any(|name| name.to_lowercase() == family)
+                }),
+            _ => false,
+        }
+    }
+
     fn matches(self, query: &str) -> bool {
         if self == Self::Language {
             let text = format!(
@@ -797,6 +819,7 @@ impl Field {
             self,
             Self::Language
                 | Self::Theme
+                | Self::ThemeFamily
                 | Self::AutoUpdate
                 | Self::CardLayout
                 | Self::UiFont
@@ -851,7 +874,7 @@ impl Field {
         query.split_whitespace().all(|word| text.contains(word))
     }
 
-    fn options(self, fonts: &[String]) -> Vec<(String, String)> {
+    fn options(self, names: &[String]) -> Vec<(String, String)> {
         match self {
             // The width is a range of integers, not a list of preset choices.
             Self::MarkdownContentWidth
@@ -887,11 +910,11 @@ impl Field {
                     .map(|size| (format!("{}-{size}", self.key()), size.to_string()))
                     .collect();
             }
-            field if field.is_font() => {
+            field if field.is_font() || field == Self::ThemeFamily => {
                 let inherit = field.inherited_font_label().map(str::to_owned);
                 return inherit
                     .iter()
-                    .chain(fonts)
+                    .chain(names)
                     .enumerate()
                     .map(|(index, name)| (format!("{}-{index}", self.key()), name.clone()))
                     .collect();
@@ -945,8 +968,8 @@ impl Field {
                 ("language-en", "English"),
             ],
             Self::Theme => &[
-                ("theme-dark", "One Dark"),
-                ("theme-light", "One Light"),
+                ("theme-dark", t!("common.dark")),
+                ("theme-light", t!("common.light")),
                 ("theme-system", t!("common.system")),
             ],
             Self::SourceMode => &[
@@ -1035,12 +1058,16 @@ impl Field {
             .collect()
     }
 
-    fn selected(self, value: &settings::Settings, fonts: &[String], theme_name: &str) -> usize {
-        let style = value.theme_style(theme_name);
+    fn selected(
+        self,
+        value: &settings::Settings,
+        names: &[String],
+        style: theme::DocumentStyle,
+    ) -> usize {
         let font_override = |family: &Option<String>| {
             family
                 .as_ref()
-                .and_then(|family| fonts.iter().position(|name| name == family))
+                .and_then(|family| names.iter().position(|name| name == family))
                 .map_or(0, |index| index + 1)
         };
         match self {
@@ -1054,6 +1081,10 @@ impl Field {
             Self::CodeVerticalPadding => usize::from(style.code_vertical_padding),
             Self::BlockMargin(margin) => usize::from(margin.get(&style)),
             Self::QuoteBorderWidth => usize::from(style.quote_border_width - 1),
+            Self::ThemeFamily => names
+                .iter()
+                .position(|name| name == &value.theme_family)
+                .unwrap_or(0),
             Self::Theme => match value.theme {
                 Appearance::Dark => 0,
                 Appearance::Light => 1,
@@ -1100,7 +1131,7 @@ impl Field {
             Self::CursorAnimation => usize::from(value.cursor_animation),
             Self::AutoUpdate => usize::from(value.auto_update),
             Self::CursorTrailStrength => (value.cursor_trail_strength * 100.).round() as usize,
-            Self::UiFont => fonts
+            Self::UiFont => names
                 .iter()
                 .position(|name| name == &value.interface.ui_font_family)
                 .unwrap_or(0),
@@ -1111,7 +1142,7 @@ impl Field {
                 .iter()
                 .position(|scale| *scale == value.interface.ui_scale)
                 .unwrap_or(1),
-            Self::BufferFont => fonts
+            Self::BufferFont => names
                 .iter()
                 .position(|name| name == &value.typography.buffer_font_family)
                 .unwrap_or(0),
@@ -1151,10 +1182,10 @@ impl Field {
         self,
         index: usize,
         value: &mut settings::Settings,
-        fonts: &[String],
+        names: &[String],
         theme_name: &str,
     ) {
-        let font_override = || index.checked_sub(1).map(|index| fonts[index].clone());
+        let font_override = || index.checked_sub(1).map(|index| names[index].clone());
         match self {
             Self::Language => {
                 value.language = [
@@ -1178,6 +1209,7 @@ impl Field {
             Self::QuoteBorderWidth => {
                 value.theme_style_override(theme_name).quote_border_width = Some(index as u8 + 1)
             }
+            Self::ThemeFamily => value.theme_family = names[index].clone(),
             Self::Theme => {
                 value.theme = [Appearance::Dark, Appearance::Light, Appearance::System][index]
             }
@@ -1243,12 +1275,12 @@ impl Field {
             Self::AutoUpdate => value.auto_update = index == 1,
             Self::Proxy => value.proxy = Default::default(),
             Self::CursorTrailStrength => value.cursor_trail_strength = index as f32 / 100.,
-            Self::UiFont => value.interface.ui_font_family = fonts[index].clone(),
+            Self::UiFont => value.interface.ui_font_family = names[index].clone(),
             Self::UiSize => {
                 value.interface.ui_font_size = index as u8 + *settings::UI_FONT_SIZES.start()
             }
             Self::UiScale => value.interface.ui_scale = settings::UI_SCALES[index],
-            Self::BufferFont => value.typography.buffer_font_family = fonts[index].clone(),
+            Self::BufferFont => value.typography.buffer_font_family = names[index].clone(),
             Self::CodeFont => value.typography.code_font_family = font_override(),
             Self::MermaidFont => value.typography.mermaid_font_family = font_override(),
             Self::SvgFont => value.typography.svg_font_family = font_override(),
@@ -1304,6 +1336,7 @@ fn configured_fonts(value: &settings::Settings) -> impl Iterator<Item = &String>
 
 pub struct SettingsWindow {
     font_names: Vec<String>,
+    theme_families: Vec<String>,
     option_scroll: ScrollHandle,
     original: Option<AnyWindowHandle>,
     focus: FocusHandle,
@@ -1372,6 +1405,7 @@ impl SettingsWindow {
         let shortcut_recorder = shortcuts_page::Recorder::new(cx);
         Self {
             font_names,
+            theme_families: theme::family_names(cx).map(str::to_owned).collect(),
             option_scroll: ScrollHandle::new(),
             original,
             focus,
@@ -1671,7 +1705,10 @@ impl SettingsWindow {
                                             .py_1()
                                             .rounded_sm()
                                             .bg(rgb(theme.outline_selected))
-                                            .child(t!("settings.override", theme = theme.name)),
+                                            .child(t!(
+                                                "settings.override",
+                                                theme = theme::active_name(cx)
+                                            )),
                                     )
                                     .child(
                                         button(
@@ -1682,9 +1719,10 @@ impl SettingsWindow {
                                         )
                                         .on_click(
                                             cx.listener(move |_, _, _, cx| {
+                                                let name = theme::active_name(cx);
                                                 settings::update(cx, |value| {
                                                     if let Some(overrides) =
-                                                        value.theme_overrides.get_mut(theme.name)
+                                                        value.theme_overrides.get_mut(&name)
                                                     {
                                                         overrides.markdown = Default::default();
                                                     }
@@ -1697,15 +1735,11 @@ impl SettingsWindow {
                         .when(self.page == Page::Shortcuts, |page| {
                             page.child(self.shortcuts_page(cx))
                         })
-                        .children(self.page.matching_fields(&query, cx).map(|field| {
-                            setting_row(
-                                field.key(),
-                                field.title(),
-                                field.description(),
-                                self.choice(field, window, cx),
-                                theme,
-                            )
-                        }))
+                        .children(
+                            self.page.matching_fields(&query, cx).map(|field| {
+                                setting_row(field, self.choice(field, window, cx), theme)
+                            }),
+                        )
                         .when(
                             self.page == Page::Images
                                 && settings::get(cx).image_uploader
@@ -1723,10 +1757,18 @@ impl SettingsWindow {
             )
     }
 
+    fn choice_names(&self, field: Field) -> &[String] {
+        if field == Field::ThemeFamily {
+            &self.theme_families
+        } else {
+            &self.font_names
+        }
+    }
+
     fn save_choice(&mut self, field: Field, index: usize, cx: &mut Context<Self>) {
-        let theme_name = theme::theme(cx).name;
+        let theme_name = theme::active_name(cx);
         settings::update(cx, |value| {
-            field.write(index, value, &self.font_names, theme_name)
+            field.write(index, value, self.choice_names(field), &theme_name)
         });
         cx.notify();
     }
@@ -1838,8 +1880,9 @@ impl SettingsWindow {
         let theme = theme::theme(cx);
         let colors = ControlColors::new(theme);
         let value = settings::get(cx);
-        let options = field.options(&self.font_names);
-        let selected = field.selected(value, &self.font_names, theme.name);
+        let names = self.choice_names(field);
+        let options = field.options(names);
+        let selected = field.selected(value, names, theme.markdown);
         let number_label = if field == Field::VimInsertExit {
             value.vim_insert_exit.clone()
         } else if field == Field::ImageCustomPath {
@@ -2147,11 +2190,7 @@ impl SettingsWindow {
                                     .rounded_md()
                                     .border_1()
                                     .border_color(rgb(theme.border))
-                                    .bg(rgb(if theme.is_dark {
-                                        theme.menu
-                                    } else {
-                                        colors.surface
-                                    }))
+                                    .bg(rgb(theme.menu))
                                     .shadow_md()
                                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                                         this.options_open = None;
@@ -2237,21 +2276,10 @@ impl SettingsWindow {
                                                         .h(ui::u(24.))
                                                         .line_height(ui::u(20.))
                                                         .rounded_sm()
-                                                        .cursor_pointer()
                                                         .when(self.menu_cursor == position, |row| {
-                                                            row.bg(rgb(if theme.is_dark {
-                                                                theme.menu_selected
-                                                            } else {
-                                                                0xcacaca
-                                                            }))
+                                                            row.bg(rgb(theme.hover))
                                                         })
-                                                        .hover(move |style| {
-                                                            style.bg(rgb(if theme.is_dark {
-                                                                theme.menu_selected
-                                                            } else {
-                                                                0xcacaca
-                                                            }))
-                                                        })
+                                                        .map(ui::menu_item(&theme, selected == index))
                                                         .child(
                                                             div()
                                                                 .min_w_0()
@@ -2280,14 +2308,7 @@ impl SettingsWindow {
                                                         ))
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
-                                                                settings::update(cx, |value| {
-                                                                    field.write(
-                                                                        index,
-                                                                        value,
-                                                                        &this.font_names,
-                                                                        theme.name,
-                                                                    )
-                                                                });
+                                                                this.save_choice(field, index, cx);
                                                                 this.options_open = None;
                                                                 window.focus(
                                                                     &this
@@ -2368,13 +2389,8 @@ impl Render for SettingsWindow {
     }
 }
 
-fn setting_row(
-    id: &'static str,
-    title: &'static str,
-    description: &'static str,
-    control: impl IntoElement,
-    theme: theme::Theme,
-) -> Div {
+fn setting_row(field: Field, control: impl IntoElement, theme: theme::Theme) -> Div {
+    let id = field.key();
     div()
         .flex()
         .items_center()
@@ -2392,15 +2408,69 @@ fn setting_row(
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(title)
+                .child(field.title())
                 .child(
                     div()
                         .text_size(ui::u(12.))
                         .text_color(rgb(theme.muted))
-                        .child(description),
-                ),
+                        .child(field.description()),
+                )
+                .when(field == Field::ThemeFamily, |label| {
+                    label.child(div().flex().child(themes_folder_button(theme)))
+                }),
         )
         .child(div().max_w(relative(0.5)).flex_none().child(control))
+}
+
+fn themes_folder_button(theme: theme::Theme) -> Stateful<Div> {
+    let size = ui::u(16.);
+    button_surface("open-themes-folder", false, theme)
+        .justify_center()
+        .gap_1()
+        .child(
+            div()
+                .debug_selector(|| "themes-folder-label".into())
+                .min_w_0()
+                .h(size)
+                // Center the visible glyphs, not just the font's line box.
+                .pt(ui::u(1.))
+                .line_height(size)
+                .text_size(ui::u(12.))
+                .truncate()
+                .child(t!("settings.open_themes_folder")),
+        )
+        .child(
+            div()
+                .debug_selector(|| "themes-folder-icon".into())
+                .size(size)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ui::Icon::FolderOpen.element(rgb(theme.text).into())),
+        )
+        .tooltip(|_, cx| {
+            let path = settings::themes_directory(cx)
+                .map(i18n::display_path)
+                .unwrap_or_else(|| t!("validation.config_directory").into());
+            ui::text_tooltip(path, cx)
+        })
+        .on_click(|_, window, cx| {
+            let error = match settings::themes_directory(cx) {
+                Some(path) => match std::fs::create_dir_all(&path) {
+                    Ok(()) => return cx.open_with_system(&path),
+                    Err(error) => format!("{}: {error}", i18n::display_path(path)),
+                },
+                None => t!("validation.config_directory").to_owned(),
+            };
+            drop(window.prompt(
+                PromptLevel::Warning,
+                t!("settings.open_themes_folder"),
+                Some(&t!("files.open_folder_failed", error = error)),
+                &[t!("common.ok")],
+                cx,
+            ));
+        })
 }
 
 // Joined numeric segments deliberately have no individual border, corner radius,
@@ -2474,8 +2544,16 @@ fn button(
     selected: bool,
     theme: theme::Theme,
 ) -> Stateful<Div> {
-    let id = id.into();
     let label = label.into();
+    button_surface(id, selected, theme).child(div().min_w_0().flex_1().text_ellipsis().child(label))
+}
+
+fn button_surface(
+    id: impl Into<SharedString>,
+    selected: bool,
+    theme: theme::Theme,
+) -> Stateful<Div> {
+    let id = id.into();
     div()
         .id(id.clone())
         .debug_selector(move || id.to_string())
@@ -2503,7 +2581,6 @@ fn button(
                     .child(ui::Icon::Check.element(rgb(theme.accent).into())),
             )
         })
-        .child(div().min_w_0().flex_1().text_ellipsis().child(label))
 }
 
 #[cfg(test)]
@@ -2781,6 +2858,137 @@ mod tests {
     }
 
     #[gpui::test]
+    fn theme_folder_label_and_icon_share_the_button_center(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+        });
+        let (_, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        visual.simulate_resize(size(px(1200.), px(900.)));
+        for scale in [100, 125, 150] {
+            visual.update(|_, cx| settings::update(cx, |value| value.interface.ui_scale = scale));
+            let button = visual.debug_bounds("open-themes-folder").unwrap();
+            for selector in ["themes-folder-label", "themes-folder-icon"] {
+                let bounds = visual.debug_bounds(selector).unwrap();
+                assert!((bounds.center().y - button.center().y).abs() <= px(0.5));
+                assert!(bounds.left() >= button.left() && bounds.right() <= button.right());
+            }
+        }
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn themes_folder_button_opens_the_active_config_directory(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("custom config");
+        let themes = root.join("themes");
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(root.join("settings.json"), cx);
+        });
+        let (_, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        visual.simulate_resize(size(px(900.), px(750.)));
+        assert!(!themes.exists());
+        for query in ["自定义主题", "themes folder"] {
+            visual.simulate_keystrokes("ctrl-a");
+            visual.simulate_input(query);
+            let button = visual.debug_bounds("open-themes-folder").unwrap();
+            visual.simulate_click(button.center(), Default::default());
+            assert!(themes.is_dir());
+            assert_eq!(visual.opened_path().as_ref(), Some(&themes));
+        }
+        assert!(!root.join("settings.json").exists());
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn themes_folder_button_reports_an_existing_file_without_replacing_it(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let themes = dir.path().join("themes");
+        std::fs::write(&themes, "keep").unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+        });
+        let (_, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        visual.simulate_resize(size(px(900.), px(750.)));
+        let button = visual.debug_bounds("open-themes-folder").unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        assert!(visual.opened_path().is_none());
+        assert!(
+            visual
+                .pending_prompt()
+                .unwrap()
+                .1
+                .contains(&i18n::display_path(&themes))
+        );
+        assert_eq!(std::fs::read_to_string(themes).unwrap(), "keep");
+        visual.simulate_prompt_answer(i18n::t!("common.ok"));
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn theme_family_menu_selects_local_pair_and_resets_to_its_own_layout(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let themes = dir.path().join("themes");
+        std::fs::create_dir(&themes).unwrap();
+        std::fs::write(
+            themes.join("forest.json"),
+            r##"{
+            "name":"Forest", "light":{"background":"#eaffea"},
+            "dark":{"background":"#192d20","markdown":{"quote_padding":23}}
+        }"##,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(path.clone(), cx);
+            settings::update(cx, |settings| settings.theme = settings::Appearance::Dark);
+        });
+        let (_, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        visual.simulate_resize(size(px(900.), px(750.)));
+        visual.simulate_input("forest");
+        let trigger = visual.debug_bounds("settings-choice-theme_family").unwrap();
+        visual.simulate_click(trigger.center(), Default::default());
+        let forest = visual.debug_bounds("theme_family-3").unwrap();
+        visual.simulate_click(forest.center(), Default::default());
+        visual.update(|_, cx| {
+            assert_eq!(theme::active_name(cx), "Forest Dark");
+            assert_eq!(theme::theme(cx).background, 0x192d20);
+        });
+        visual.simulate_keystrokes("ctrl-a");
+        visual.simulate_input("quote_padding");
+        let padding = visual
+            .debug_bounds("settings-choice-quote_padding")
+            .unwrap();
+        visual.simulate_click(padding.center(), Default::default());
+        visual.simulate_input("5");
+        visual.simulate_keystrokes("enter");
+        visual.update(|_, cx| {
+            settings::init_at(path, cx);
+            assert_eq!(settings::get(cx).theme_family, "Forest");
+            assert_eq!(
+                settings::get(cx).theme_overrides["Forest Dark"]
+                    .markdown
+                    .quote_padding,
+                Some(5)
+            );
+            assert_eq!(theme::theme(cx).markdown.quote_padding, 5);
+        });
+        let reset = visual.debug_bounds("reset-theme-layout").unwrap();
+        visual.simulate_click(reset.center(), Default::default());
+        visual.update(|window, cx| {
+            assert_eq!(theme::theme(cx).markdown.quote_padding, 23);
+            settings::update(cx, |settings| settings.theme = settings::Appearance::Light);
+            assert_eq!(theme::active_name(cx), "Forest Light");
+            assert_eq!(theme::theme(cx).background, 0xeaffea);
+            window.remove_window();
+        });
+    }
+
+    #[gpui::test]
     fn github_theme_picker_persists_and_uses_its_own_layout(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -2799,20 +3007,20 @@ mod tests {
         visual.simulate_click(option.center(), Default::default());
         visual.update(|_, cx| {
             assert_eq!(settings::get(cx).theme, settings::Appearance::Light);
-            assert_eq!(theme::theme(cx).name, "One Light");
+            assert_eq!(theme::active_name(cx), "One Light");
             assert_eq!(theme::theme(cx).markdown.line_height, 24);
             assert_eq!(
-                Field::QuotePadding.selected(settings::get(cx), &[], theme::theme(cx).name),
+                Field::QuotePadding.selected(settings::get(cx), &[], theme::theme(cx).markdown),
                 16
             );
             settings::update(cx, |value| {
                 value.theme_style_override("One Light").quote_padding = Some(6)
             });
             settings::init_at(path.clone(), cx);
-            assert_eq!(theme::theme(cx).name, "One Light");
+            assert_eq!(theme::active_name(cx), "One Light");
             assert_eq!(theme::theme(cx).markdown.quote_padding, 6);
             assert_eq!(theme::theme(cx).markdown.code_line_height, 21);
-            assert_eq!(settings::get(cx).theme_style("One Dark").quote_padding, 8);
+            assert!(!settings::get(cx).theme_overrides.contains_key("One Dark"));
         });
         assert!(std::fs::read_to_string(path).unwrap().contains("\"light\""));
     }
@@ -2827,10 +3035,10 @@ mod tests {
             settings::update(cx, |value| {
                 value.theme = settings::Appearance::Dark;
                 value.typography.buffer_font_size = 20;
-                value.theme_style_override(theme::LIGHT.name).quote_padding = Some(12);
+                value.theme_style_override(theme::LIGHT_NAME).quote_padding = Some(12);
                 value
                     .theme_overrides
-                    .entry(theme::DARK.name.into())
+                    .entry(theme::DARK_NAME.into())
                     .or_default()
                     .quote = Some("#123456".into());
             });
@@ -2849,10 +3057,10 @@ mod tests {
         visual.update(|_, cx| {
             assert_eq!(theme::theme(cx).markdown.quote_padding, 4);
             assert_eq!(
-                settings::get(cx)
-                    .theme_style(theme::LIGHT.name)
+                settings::get(cx).theme_overrides[theme::LIGHT_NAME]
+                    .markdown
                     .quote_padding,
-                12
+                Some(12)
             );
             assert!(view.read(cx).page == Page::ThemeStyle);
         });
@@ -2863,10 +3071,10 @@ mod tests {
             assert_eq!(theme::theme(cx).quote, 0x123456);
             assert_eq!(settings::get(cx).typography.buffer_font_size, 20);
             assert_eq!(
-                settings::get(cx)
-                    .theme_style(theme::LIGHT.name)
+                settings::get(cx).theme_overrides[theme::LIGHT_NAME]
+                    .markdown
                     .quote_padding,
-                12
+                Some(12)
             );
         });
         assert!(
@@ -2918,11 +3126,7 @@ mod tests {
             assert_eq!(theme::theme(cx).markdown.code_margin, 0);
             assert_eq!(theme::theme(cx).markdown.paragraph_margin, 0);
             assert_eq!(theme::theme(cx).markdown.heading_margin, 32);
-            assert_eq!(settings::get(cx).theme_style("One Light").code_margin, 16);
-            assert_eq!(
-                settings::get(cx).theme_style("One Light").paragraph_margin,
-                12
-            );
+            assert!(!settings::get(cx).theme_overrides.contains_key("One Light"));
             assert!(view.read(cx).page == Page::ThemeStyle);
         });
         let reset = visual.debug_bounds("reset-theme-layout").unwrap();
@@ -2952,12 +3156,12 @@ mod tests {
         for page in Page::ALL {
             for field in page.fields() {
                 for index in 0..field.options(&fonts).len() {
-                    field.write(index, &mut value, &fonts, theme::DARK.name);
-                    assert_eq!(
-                        field.selected(&value, &fonts, theme::DARK.name),
-                        index,
-                        "{field:?}"
-                    );
+                    field.write(index, &mut value, &fonts, theme::DARK_NAME);
+                    let mut style = theme::DARK.markdown;
+                    if let Some(overrides) = value.theme_overrides.get(theme::DARK_NAME) {
+                        overrides.markdown.apply(&mut style);
+                    }
+                    assert_eq!(field.selected(&value, &fonts, style), index, "{field:?}");
                 }
                 assert!(field.matches(field.key()));
             }
@@ -3054,7 +3258,7 @@ mod tests {
 
     #[test]
     fn switch_palette_matches_zed_alpha_and_hover_rules() {
-        for theme in [theme::DARK, theme::LIGHT] {
+        for theme in [*theme::DARK, *theme::LIGHT] {
             let text: gpui::Hsla = gpui::rgb(theme.text).into();
             let adjust = if theme.is_dark { 1. } else { 1.5 };
             for on in [false, true] {
@@ -3260,7 +3464,7 @@ mod tests {
                         field.selected(
                             settings::get(cx),
                             &view.read(cx).font_names,
-                            theme::DARK.name
+                            theme::DARK.markdown
                         ),
                         selected
                     );
@@ -3798,7 +4002,7 @@ mod tests {
             }
             visual.update(|_, cx| {
                 assert_eq!(
-                    field.selected(settings::get(cx), &[], theme::theme(cx).name),
+                    field.selected(settings::get(cx), &[], theme::theme(cx).markdown),
                     index,
                     "{field:?}"
                 );

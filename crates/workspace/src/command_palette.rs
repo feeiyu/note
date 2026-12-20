@@ -467,11 +467,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(ui::u(8.))
-            .cursor_pointer()
-            .hover(move |row| row.bg(rgb(theme.hover)))
-            .when(ix == palette.selected, |row| {
-                row.bg(rgb(theme.menu_selected))
-            })
+            .map(ui::menu_item(&theme, ix == palette.selected))
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 cx.stop_propagation();
                 workspace.confirm_palette_command(candidate, window, cx);

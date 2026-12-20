@@ -58,8 +58,7 @@ pub fn on_paper(base: &Theme, paper: u32) -> Theme {
     let block = tone(0.055);
     let header = tone(0.08);
     let surfaces = [paper, block, header];
-    let mut result = if dark { DARK } else { LIGHT };
-    result.name = base.name;
+    let mut result = if dark { *DARK } else { *LIGHT };
     result.markdown = base.markdown;
     result.background = paper;
     result.table_body = paper;
@@ -109,7 +108,7 @@ mod tests {
 
     #[test]
     fn paper_palette_keeps_geometry_and_readable_text_on_all_surfaces() {
-        for base in [LIGHT, DARK] {
+        for base in [*LIGHT, *DARK] {
             for paper in [
                 0xffdf6b, 0xfcc2d7, 0xb2f2bb, 0xa5d8ff, 0x202020, 0x777777, 0x747474, 0, 0xffffff,
                 0x0000ff, 0xff0000,
@@ -154,8 +153,7 @@ mod tests {
     fn paper_not_application_mode_selects_the_palette() {
         let mut light = on_paper(&LIGHT, 0x202020);
         let dark = on_paper(&DARK, 0x202020);
-        // Names and document geometry remain host-owned; only colors follow paper.
-        light.name = dark.name;
+        // Document geometry remains host-owned; only colors follow paper.
         light.markdown = dark.markdown;
         assert!(light == dark);
     }

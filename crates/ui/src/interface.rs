@@ -19,6 +19,26 @@ pub fn scaled(value: f32, cx: &App) -> Pixels {
     px(value * scale(cx))
 }
 
+/// Keep consecutive highlights two UI pixels apart without introducing dead
+/// pointer zones or changing row heights, scroll offsets or submenu anchors.
+pub fn menu_item(
+    theme: &theme::Theme,
+    selected: bool,
+) -> impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    use gpui::{prelude::*, rgb};
+    move |row| {
+        let row = row
+            .cursor_pointer()
+            .border_y(u(1.))
+            .border_color(rgb(theme.menu));
+        if selected {
+            row.bg(rgb(theme.menu_selected))
+        } else {
+            row.hover(|style| style.bg(rgb(theme.hover)))
+        }
+    }
+}
+
 pub fn font(cx: &App) -> Font {
     gpui::font(settings::get(cx).interface.ui_font_family.clone())
 }

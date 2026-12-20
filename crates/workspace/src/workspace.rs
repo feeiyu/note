@@ -512,6 +512,9 @@ impl Workspace {
             onboarding::Intent::Language(language) => {
                 settings::update(cx, |settings| settings.language = language);
             }
+            onboarding::Intent::ThemeFamily(name) => {
+                settings::update(cx, |settings| settings.theme_family = name.into());
+            }
             onboarding::Intent::Appearance(appearance) => {
                 settings::update(cx, |settings| settings.theme = appearance);
             }

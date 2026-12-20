@@ -17,7 +17,7 @@ pub use icon_button::{
     text_tooltip, tooltip_container, tooltip_label,
 };
 pub use interface::{
-    PANEL_HEADER_HEIGHT, card_layout, configure, font, panel, panel_padding, scale, scaled, u,
-    workspace_background,
+    PANEL_HEADER_HEIGHT, card_layout, configure, font, menu_item, panel, panel_padding, scale,
+    scaled, u, workspace_background,
 };
 pub use release_channel::APP_NAME;

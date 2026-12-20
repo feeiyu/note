@@ -908,7 +908,7 @@ mod tests {
             visual.update(|window, cx| {
                 if paragraph != 12 {
                     settings::update(cx, |value| {
-                        let style = value.theme_style_override(theme::LIGHT.name);
+                        let style = value.theme_style_override(theme::LIGHT_NAME);
                         style.paragraph_margin = Some(paragraph);
                         style.heading_margin = Some(heading);
                         style.code_margin = Some(code);

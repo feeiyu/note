@@ -3660,7 +3660,7 @@ mod tests {
                 for foreground in [None, Some("#ff00aa")] {
                     cx.update(|cx| {
                         theme::set_mode(mode, cx);
-                        let name = theme::theme(cx).name;
+                        let name = theme::active_name(cx);
                         let overrides = serde_json::from_value(serde_json::json!({
                             (name): {
                                 "vim_yank_background": "#abcdef80",
@@ -3668,7 +3668,7 @@ mod tests {
                             }
                         }))
                         .unwrap();
-                        theme::set_overrides(overrides, cx);
+                        theme::configure("One", mode, &overrides, cx);
                         assert_eq!(
                             theme::theme(cx).vim_yank_foreground,
                             foreground.map(|_| 0xff00aa)

@@ -321,7 +321,7 @@ impl Editor {
                 .when_some(self.code_language.as_ref(), |menu, picker| {
                     menu.track_scroll(&picker.scroll)
                 })
-                .bg(rgb(theme.background))
+                .bg(rgb(theme.menu))
                 .border_1()
                 .border_color(rgb(theme.border))
                 .rounded(px(4.))
@@ -335,11 +335,7 @@ impl Editor {
                         .px(px(8.))
                         .py(px(4.))
                         .text_size(px(13.))
-                        .cursor_pointer()
-                        .when(selected == Some(index), |item| {
-                            item.bg(rgb(theme.button_hover))
-                        })
-                        .hover(|style| style.bg(rgb(theme.button_hover)))
+                        .map(ui::menu_item(&theme, selected == Some(index)))
                         .child(language)
                         .on_click(cx.listener(move |editor, _, _, cx| {
                             if footer {
@@ -2323,7 +2319,7 @@ mod tests {
             settings::init_at(dir.path().join("settings.json"), cx);
             settings::update(cx, |value| {
                 value
-                    .theme_style_override(theme::GITHUB_MARKDOWN.name)
+                    .theme_style_override(theme::LIGHT_NAME)
                     .code_line_height = Some(16);
             });
         });
@@ -2542,7 +2538,7 @@ mod tests {
                 ] {
                     visual.update(|_, cx| {
                         settings::update(cx, |value| {
-                            let style = value.theme_style_override(theme::LIGHT.name);
+                            let style = value.theme_style_override(theme::LIGHT_NAME);
                             style.code_padding = Some(horizontal);
                             style.code_vertical_padding = Some(x);
                             style.code_margin = Some(y);
@@ -2787,7 +2783,7 @@ mod tests {
             cx.update(|cx| {
                 settings::update(cx, |value| {
                     value
-                        .theme_style_override(theme::GITHUB_MARKDOWN.name)
+                        .theme_style_override(theme::LIGHT_NAME)
                         .code_line_height = Some(line_height);
                 });
             });
@@ -2895,7 +2891,7 @@ mod tests {
             cx.update(|cx| {
                 settings::update(cx, |value| {
                     value
-                        .theme_style_override(theme::GITHUB_MARKDOWN.name)
+                        .theme_style_override(theme::LIGHT_NAME)
                         .code_line_height = Some(line_height);
                 });
             });
@@ -2939,7 +2935,7 @@ mod tests {
             settings::init_at(dir.path().join("settings.json"), cx);
             settings::update(cx, |value| {
                 value
-                    .theme_style_override(theme::GITHUB_MARKDOWN.name)
+                    .theme_style_override(theme::LIGHT_NAME)
                     .code_line_height = Some(16);
             });
         });

@@ -234,8 +234,10 @@ fn setup_choices_and_both_pages_hide_workspace_chrome(cx: &mut TestAppContext) {
     );
     click(visual, "onboarding-dark");
     assert_eq!(visual.debug_bounds("onboarding-dark"), Some(dark));
+    click(visual, "onboarding-ayu");
     visual.update(|_, cx| {
         assert_eq!(settings::get(cx).theme, settings::Appearance::Dark);
+        assert_eq!(theme::active_name(cx), "Ayu Dark");
         assert!(theme::theme(cx).is_dark);
         assert!(settings::error(cx).is_none());
     });
@@ -245,8 +247,10 @@ fn setup_choices_and_both_pages_hide_workspace_chrome(cx: &mut TestAppContext) {
             .contains("\"dark\"")
     );
     click(visual, "onboarding-system");
+    click(visual, "onboarding-gruvbox");
     visual.update(|_, cx| {
         assert_eq!(settings::get(cx).theme, settings::Appearance::System);
+        assert_eq!(settings::get(cx).theme_family, "Gruvbox");
     });
     click(visual, "onboarding-finish");
     assert_entry_chrome(visual, "welcome-page");
@@ -487,11 +491,11 @@ fn onboarding_switches_save_independently_and_preserve_state_on_failure(cx: &mut
         assert!(settings.vim_mode);
         assert!(!settings.cursor_animation);
     });
-    // Three appearance choices and three language choices, then card layout.
+    // Three choices each for family, mode and language, then card layout.
     workspace.update_in(visual, |workspace, window, cx| {
         workspace.focus_workspace(window, cx)
     });
-    visual.simulate_keystrokes("tab tab tab tab tab tab tab enter");
+    visual.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab enter");
     visual.update(|_, cx| assert!(settings::get(cx).interface.card_layout));
     assert_entry_chrome(visual, "onboarding-page");
 

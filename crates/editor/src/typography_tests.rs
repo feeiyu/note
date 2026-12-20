@@ -143,7 +143,7 @@ fn block_spacing_reflows_by_theme_and_keeps_full_height_blank_rows(cx: &mut Test
     });
     visual.update(|_, cx| {
         settings::update(cx, |s| {
-            let style = s.theme_style_override(theme::LIGHT.name);
+            let style = s.theme_style_override(theme::LIGHT_NAME);
             style.paragraph_margin = Some(0);
             style.heading_margin = Some(9);
         });
@@ -189,7 +189,7 @@ fn heading_gap_and_empty_caret_do_not_move_when_body_text_is_typed(cx: &mut Test
         theme::init(cx);
         settings::init_at(dir.path().join("settings.json"), cx);
         settings::update(cx, |s| {
-            s.theme_style_override(theme::LIGHT.name).rule_margin = Some(32);
+            s.theme_style_override(theme::LIGHT_NAME).rule_margin = Some(32);
         });
     });
     for (source, key, body_row) in [
@@ -394,7 +394,7 @@ fn a_single_source_blank_before_or_after_a_heading_only_creates_the_theme_gap(
         settings::init_at(dir.path().join("settings.json"), cx);
         settings::update(cx, |settings| {
             settings
-                .theme_style_override(theme::LIGHT.name)
+                .theme_style_override(theme::LIGHT_NAME)
                 .heading_margin = Some(23);
         });
     });
@@ -1276,7 +1276,7 @@ fn paragraph_and_list_formatting_use_the_same_vertical_positions(cx: &mut TestAp
         theme::init(cx);
         settings::init_at(dir.path().join("settings.json"), cx);
         settings::update(cx, |s| {
-            s.theme_style_override(theme::LIGHT.name).paragraph_margin = Some(19);
+            s.theme_style_override(theme::LIGHT_NAME).paragraph_margin = Some(19);
         });
     });
     let (editor, visual) = cx.add_window_view(|window, cx| {
@@ -1334,7 +1334,7 @@ fn flush_left_prose_after_a_list_gets_the_shared_gap_with_or_without_a_blank(
         theme::init(cx);
         settings::init_at(dir.path().join("settings.json"), cx);
         settings::update(cx, |s| {
-            s.theme_style_override(theme::LIGHT.name).paragraph_margin = Some(19);
+            s.theme_style_override(theme::LIGHT_NAME).paragraph_margin = Some(19);
         });
     });
     for separator in ["\n", "\n\n"] {
@@ -1364,7 +1364,7 @@ fn indented_lists_after_an_ordered_item_keep_their_gap(cx: &mut TestAppContext) 
         theme::init(cx);
         settings::init_at(dir.path().join("settings.json"), cx);
         settings::update(cx, |s| {
-            let style = s.theme_style_override(theme::LIGHT.name);
+            let style = s.theme_style_override(theme::LIGHT_NAME);
             style.paragraph_margin = Some(19);
             style.quote_paragraph_margin = Some(23);
         });
@@ -1402,7 +1402,7 @@ fn the_empty_prose_line_after_a_list_has_its_gap_before_typing(cx: &mut TestAppC
         theme::init(cx);
         settings::init_at(dir.path().join("settings.json"), cx);
         settings::update(cx, |s| {
-            let style = s.theme_style_override(theme::LIGHT.name);
+            let style = s.theme_style_override(theme::LIGHT_NAME);
             style.paragraph_margin = Some(19);
             style.quote_paragraph_margin = Some(23);
         });
@@ -1469,7 +1469,7 @@ fn compact_paragraphs_fill_the_viewport_at_a_large_font_size(cx: &mut TestAppCon
         settings::init_at(dir.path().join("settings.json"), cx);
         settings::update(cx, |s| {
             s.typography.buffer_font_size = 48;
-            let style = s.theme_style_override(theme::LIGHT.name);
+            let style = s.theme_style_override(theme::LIGHT_NAME);
             style.line_height = Some(16);
             style.paragraph_margin = Some(0);
         });
@@ -1498,7 +1498,7 @@ fn top_level_containers_code_and_previews_share_one_boundary(cx: &mut TestAppCon
         theme::init(cx);
         settings::init_at(dir.path().join("settings.json"), cx);
         settings::update(cx, |s| {
-            let style = s.theme_style_override(theme::LIGHT.name);
+            let style = s.theme_style_override(theme::LIGHT_NAME);
             style.paragraph_margin = Some(8);
             style.quote_margin = Some(13);
             style.table_margin = Some(29);
@@ -1592,7 +1592,7 @@ fn top_level_containers_code_and_previews_share_one_boundary(cx: &mut TestAppCon
     });
     visual.update(|_, cx| {
         settings::update(cx, |s| {
-            s.theme_style_override(theme::LIGHT.name).table_margin = Some(0);
+            s.theme_style_override(theme::LIGHT_NAME).table_margin = Some(0);
         });
     });
     draw(visual);
@@ -1626,7 +1626,7 @@ fn quote_theme_geometry_aligns_and_reflows_without_editing(cx: &mut TestAppConte
     for (padding, border) in [(8, 3), (4, 2), (0, 1)] {
         visual.update(|_, cx| {
             settings::update(cx, |value| {
-                let style = value.theme_style_override(theme::DARK.name);
+                let style = value.theme_style_override(theme::DARK_NAME);
                 style.quote_padding = Some(padding);
                 style.quote_border_width = Some(border);
             })
@@ -1747,7 +1747,7 @@ fn quote_paragraph_spacing_is_independent_and_fills_the_border(cx: &mut TestAppC
         theme::init(cx);
         settings::init_at(dir.path().join("settings.json"), cx);
         settings::update(cx, |s| {
-            let style = s.theme_style_override(theme::LIGHT.name);
+            let style = s.theme_style_override(theme::LIGHT_NAME);
             style.paragraph_margin = Some(8);
             style.quote_margin = Some(13);
             style.quote_paragraph_margin = Some(19);
@@ -1795,7 +1795,7 @@ fn quote_paragraph_spacing_is_independent_and_fills_the_border(cx: &mut TestAppC
     editor.read_with(visual, |e, _| check(e, 19.));
     visual.update(|_, cx| {
         settings::update(cx, |s| {
-            s.theme_style_override(theme::LIGHT.name)
+            s.theme_style_override(theme::LIGHT_NAME)
                 .quote_paragraph_margin = Some(0);
         });
     });
@@ -1880,7 +1880,7 @@ fn block_line_heights_and_code_edges_reflow_independently(cx: &mut TestAppContex
         );
         assert_eq!(code.origin.x, body.origin.x + px(12.));
         settings::update(cx, |value| {
-            let style = value.theme_style_override(theme::DARK.name);
+            let style = value.theme_style_override(theme::DARK_NAME);
             style.code_line_height = Some(26);
             style.heading_line_height = Some(42);
             style.list_line_height = Some(28);
@@ -2179,9 +2179,9 @@ fn live_typography_reflows_prose_code_tables_and_ime_without_edits(cx: &mut Test
                     value.typography.code_font_family = Some("DejaVu Sans".into());
                     value.typography.buffer_font_size = 28;
                     value.typography.code_font_size = 24;
-                    value.theme_style_override(theme::DARK.name).line_height = Some(48);
+                    value.theme_style_override(theme::DARK_NAME).line_height = Some(48);
                     value
-                        .theme_style_override(theme::DARK.name)
+                        .theme_style_override(theme::DARK_NAME)
                         .code_line_height = Some(48);
                 });
             });
@@ -2256,7 +2256,7 @@ fn typography_preserves_scrolled_anchor_folds_and_undo(cx: &mut TestAppContext) 
             editor.scroll_heights.record(90, 0, 999., 1);
             let revision = editor.buffer.snapshot().revision;
             settings::update(cx, |value| {
-                value.theme_style_override(theme::DARK.name).line_height = Some(48)
+                value.theme_style_override(theme::DARK_NAME).line_height = Some(48)
             });
             editor.sync_typography(cx);
             assert_eq!(editor.buffer.snapshot().revision, revision);
@@ -2287,7 +2287,7 @@ fn variable_heading_height_does_not_skip_the_previous_line(cx: &mut TestAppConte
         settings::update(cx, |value| value.theme = settings::Appearance::Dark);
         settings::update(cx, |value| {
             value.typography.buffer_font_size = 32;
-            value.theme_style_override(theme::DARK.name).line_height = Some(16);
+            value.theme_style_override(theme::DARK_NAME).line_height = Some(16);
         });
     });
     let (editor, visual) = cx.add_window_view(|window, cx| {
@@ -2329,7 +2329,7 @@ fn unavailable_families_and_extreme_valid_sizes_still_layout(cx: &mut TestAppCon
                 Some("Note Missing Code Font For Fallback Test".into());
             value.typography.buffer_font_size = 48;
             value.typography.code_font_size = 10;
-            value.theme_style_override(theme::DARK.name).line_height = Some(16);
+            value.theme_style_override(theme::DARK_NAME).line_height = Some(16);
         });
     });
     visual.run_until_parked();

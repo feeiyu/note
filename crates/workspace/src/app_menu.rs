@@ -290,6 +290,7 @@ impl Workspace {
                             .occlude()
                             .flex()
                             .flex_wrap()
+                            .gap(ui::u(2.))
                             .rounded(ui::u(4.))
                             .bg(rgb(theme.title_bar))
                             .children(Category::TOP_LEVEL.into_iter().map(|category| {
@@ -305,8 +306,11 @@ impl Workspace {
                                     .items_center()
                                     .rounded(ui::u(4.))
                                     .cursor_pointer()
-                                    .hover(move |style| style.bg(rgb(theme.hover)))
-                                    .when(active, |tab| tab.bg(rgb(theme.menu_selected)))
+                                    .when_else(
+                                        active,
+                                        |tab| tab.bg(rgb(theme.menu_selected)),
+                                        |tab| tab.hover(move |style| style.bg(rgb(theme.hover))),
+                                    )
                                     .child(i18n::t!(key))
                                     .on_hover(cx.listener(move |workspace, hovered, _, cx| {
                                         if *hovered && !active {
@@ -435,15 +439,15 @@ impl Workspace {
                     .gap(ui::u(5.))
                     .when(!enabled, |row| row.text_color(rgb(theme.muted)))
                     .when(enabled, |row| {
-                        row.cursor_pointer()
-                            .hover(move |style| style.bg(rgb(theme.menu_selected)))
-                            .when(panel.selected == Some(index), |row| {
-                                row.bg(rgb(theme.menu_selected))
-                            })
-                            .on_mouse_move(cx.listener(move |workspace, _, _, cx| {
-                                workspace.select_menu_row(depth, index, submenu, cx);
-                            }))
-                            .on_click(cx.listener(move |workspace, _, window, cx| {
+                        row.when(panel.selected == Some(index), |row| {
+                            row.bg(rgb(theme.hover))
+                        })
+                        .map(ui::menu_item(&theme, checked))
+                        .on_mouse_move(cx.listener(move |workspace, _, _, cx| {
+                            workspace.select_menu_row(depth, index, submenu, cx);
+                        }))
+                        .on_click(cx.listener(
+                            move |workspace, _, window, cx| {
                                 cx.stop_propagation();
                                 workspace.activate_menu_row(
                                     depth,
@@ -452,7 +456,8 @@ impl Workspace {
                                     window,
                                     cx,
                                 );
-                            }))
+                            },
+                        ))
                     })
                     .child(
                         div()

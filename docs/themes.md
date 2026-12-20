@@ -1,13 +1,70 @@
 # 主题与覆盖配置
 
-在 **设置 → 外观 → 主题** 中选择 One Light、One Dark 或跟随系统。
-选择会保存并应用到所有标签；切换不改写 Markdown、不清空撤销历史。
+在 **设置 → 外观** 中，先选 **主题**，再选 **主题模式**（浅色、深色或跟随系统）。
+两项独立保存，切换主题不会改变模式。所有窗口立即使用新配色，不改写 Markdown、不清空撤销历史。
 跟随系统使用 GPUI 报告的深浅色外观，实时变化通知取决于桌面环境和平台后端。
-支持在设置中覆盖内置主题的颜色和排版参数，不支持导入 Zed 主题 JSON。
+
+| 内置主题 | 浅色 / 深色编辑背景 | 配置文件 |
+| --- | --- | --- |
+| One（默认） | `#ffffff` / `#282c33` | [one.json](../assets/themes/one.json) |
+| Ayu | `#fcfcfc` / `#0d1016` | [ayu.json](../assets/themes/ayu.json) |
+| Gruvbox | `#fbf1c7` / `#282828` | [gruvbox.json](../assets/themes/gruvbox.json) |
+
+首次启动引导提供上述三套主题。Ayu 和 Gruvbox 参考 [Zed 的标准浅色和深色配色](https://github.com/zed-industries/zed/tree/aed37547d8543000494fb69101c05daec5891068/assets/themes)，
+按 Note 的面板、Markdown 组件和文字对比度调整。每套主题一个 JSON 文件，随应用编译打包。
+
+例如，在 `settings.json` 中选择 Gruvbox 并跟随系统：
+
+```json
+{
+  "theme_family": "Gruvbox",
+  "theme": "system"
+}
+```
+
+## 添加自定义主题
+
+1. 进入 **设置 → 外观 → 主题**，点击 **打开主题文件夹**。Note 会自动创建并打开当前版本的目录，悬停可查看完整路径。
+2. 将自定义主题保存为该目录下的 `.json` 文件，每个文件包含一套浅色和深色配置。
+3. 重启 Note，在 **设置 → 外观 → 主题** 中按文件里的 `name` 选择。修改主题文件后也需重启。
+
+| 版本 | Linux / macOS 默认目录 | Windows 目录 |
+| --- | --- | --- |
+| 正式版 | `~/.config/note/themes/` | `%APPDATA%\note\themes\` |
+| Preview | `~/.config/note-preview/themes/` | `%APPDATA%\note-preview\themes\` |
+| Dev（默认源码构建） | `~/.config/note-dev/themes/` | `%APPDATA%\note-dev\themes\` |
+
+Linux / macOS 如果设置了绝对路径 `XDG_CONFIG_HOME`，用它代替 `~/.config`。
+可以复制内置文件再改名，也可以只写希望修改的字段。例如 `themes/forest.json`：
+
+```json
+{
+  "name": "Forest",
+  "light": {
+    "background": "#f5faf6",
+    "accent": "#21734a"
+  },
+  "dark": {
+    "background": "#192d20",
+    "accent": "#8ed2ad",
+    "syntax": { "keyword": { "color": "#eba8cc" } },
+    "markdown": { "quote_padding": 12 }
+  }
+}
+```
+
+`name`、`light`、`dark` 都必填，后两项可以是 `{}`，字段与下文的 `theme_overrides` 相同。
+未填写的字段继承 One 对应模式的原始值，不继承对 One 的个人修改。
+最后应用 `settings.json` 里的 `theme_overrides["Forest Light"]` 或 `theme_overrides["Forest Dark"]`。
+主题排版页的重置操作恢复到主题文件指定的排版，不修改主题文件。
+
+只读取 `themes` 目录第一层的 JSON 文件。名称区分大小写，内置主题优先，同名用户主题按文件名排序取首个有效文件。
+解析或校验失败的文件会跳过并输出诊断，不影响其他设置。所选主题不可用时暂用 One 的相应模式，
+保留原来的 `theme_family`，修复文件并重启即可恢复。
 
 ## One Light
 
-内置浅色 **One Light**（原 GitHub Markdown）保存为 `"theme": "light"`，也是默认主题。
+默认主题为 **One Light**（原 GitHub Markdown）。旧设置没有 `theme_family` 时使用 One。
 Note Light 已移除；旧 `"light"` 和 `"github_markdown"` 设置均解析为 One Light。
 旧 `GitHub Markdown` 命名覆盖迁移到 `One Light`，已有新名称覆盖优先；
 旧 `Note Light` 覆盖保留在文件中但不应用于 One Light。迁移在下次正常保存设置时写入。
@@ -264,7 +321,7 @@ Note 采用自身语义字段名，不直接导入完整 Zed 主题 JSON。
 | 大纲选中 | `outline_selected` | `#304056` |
 | 边框 | `border` | `#464b57` |
 | 菜单 / 弹窗 | `elevated_surface.background` | `#2f343e` |
-| 悬停 / 选中菜单项 | `element.hover` / `element.selected` | `#363c46` / `#454a56` |
+| 悬停 / 选中菜单项 | `element.hover` / Note 选中底色 | `#363c46` / `#354e69` |
 | 强调色 / 光标 | `text.accent` / `players[0].cursor` | `#74ade8` |
 | 选区 | `players[0].selection` | `#74ade83d`（RGBA） |
 | 滚动条 | `scrollbar.thumb.background` | `#c8ccd44c`（RGBA） |
@@ -320,4 +377,4 @@ Rust/Python 官方查询使用 `constant.builtin` 标注数字及布尔字面量
 
 主题颜色不改变文档内容或编辑历史；Markdown 几何参数会触发重新排版。
 不宣称整套界面与 Zed 像素级相同。Note 使用的语言查询也不是 Zed 的完整查询集合。
-主题选择和命名覆盖持久化到设置文件；不支持导入独立主题文件或主题扩展。
+主题选择和命名覆盖持久化到设置文件；本地主题使用 Note 的 JSON 格式，不直接加载 Zed 主题扩展。
