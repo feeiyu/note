@@ -98,6 +98,27 @@ pub fn plan_edits(
         }
         true
     });
+    // Adjacent deletions leave coincident carets. Merge them before the host
+    // rebases the document and projects each caret, not just at normalization.
+    if tracked.is_none()
+        && changes.len() > 1
+        && changes.iter().all(|c| {
+            !c.edit.range.is_empty() && c.edit.text.is_empty() && c.edit.selection_after.is_none()
+        })
+    {
+        changes.dedup_by(|next, prev| {
+            if prev.edit.range.end != next.edit.range.start {
+                return false;
+            }
+            prev.edit.range.end = next.edit.range.end;
+            // Match CursorIds::normalize: primary wins, then the oldest ID.
+            if next.primary || (!prev.primary && next.id < prev.id) {
+                prev.id = next.id;
+                prev.primary = next.primary;
+            }
+            true
+        });
+    }
     if changes
         .iter()
         .all(|c| !c.edit.changes_text() && c.edit.selection_after.is_none())

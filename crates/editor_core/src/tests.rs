@@ -163,6 +163,30 @@ fn overlaps_keep_first_replacement_but_merge_deletions_and_primary_id() {
 }
 
 #[test]
+fn adjacent_deletions_merge_per_run_preserving_primary_and_oldest_carets() {
+    let edits = [8..10, 0..2, 2..4, 6..8, 10..11]
+        .map(|range| replace(range, ""))
+        .into();
+    let plan = plan_edits(edits, [9, 5, 3, 1, 2].into_iter(), None).unwrap();
+    assert_eq!(
+        plan.edits
+            .iter()
+            .map(|e| e.range.clone())
+            .collect::<Vec<_>>(),
+        [6..11, 0..4]
+    );
+    assert_eq!(plan.primary, 2..2);
+    assert_eq!(plan.additional, std::slice::from_ref(&(0..0)));
+    assert_eq!(
+        plan.endpoints
+            .iter()
+            .map(|e| (e.id, e.head))
+            .collect::<Vec<_>>(),
+        [(9, 2), (3, 0)]
+    );
+}
+
+#[test]
 fn empty_edits_distinguish_no_action_selection_only_and_mixed_batches() {
     assert!(plan_edits(Vec::new(), 1.., None).is_none());
     assert!(plan_edits(vec![replace(1..1, "")], 1.., None).is_none());

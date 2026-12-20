@@ -288,6 +288,35 @@ impl Editor {
         Some(start..start + lines.active.len())
     }
 
+    /// A single dd at every compact caret deletes one contiguous run. Keep
+    /// the original per-line clipboard parts without looking up each caret.
+    pub(crate) fn delete_caret_lines(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(lines) = self.compact_lines() else {
+            return false;
+        };
+        if self.code_language.is_some() || lines.active.len() < 2 {
+            return false;
+        }
+        let active = &lines.rows[lines.active.clone()];
+        let rope = self.buffer.rope();
+        let range = active[0].start..rope.line_to_char(lines.first_row + lines.active.end);
+        let text = rope.slice(range.clone()).to_string();
+        let mut ranges = Vec::with_capacity(active.len());
+        let mut start = 0;
+        for row in &active[1..] {
+            let end = row.byte_start - active[0].byte_start;
+            ranges.push(start..end);
+            start = end;
+        }
+        ranges.push(start..text.len());
+        cx.write_to_clipboard(RegisterText { text, ranges }.finish(Some(LINE_REGISTER)));
+
+        // At EOF the preceding newline for the last caret is already inside
+        // the run. Don't consume another one before the first caret.
+        self.apply_cursor_edits(vec![CursorEdit::replace(range, String::new())], false, cx);
+        true
+    }
+
     pub(crate) fn secondary_on_row(
         &self,
         row: usize,
@@ -736,6 +765,55 @@ mod tests {
             assert!(e.buffer.rope() == source.as_str());
             assert_eq!(e.cursor_endpoints().count(), MIN_LINES);
         });
+    }
+
+    #[gpui::test]
+    fn dd_merges_adjacent_lines_but_keeps_clipboard_parts_and_undo(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
+        let source = "甲行\r\nbeta\n".repeat(MIN_LINES / 2);
+        let source = source.trim_end();
+        for explicit in [false, true] {
+            let (editor, visual) = focused_editor(cx, source, |e| {
+                e.source_mode = true;
+                e.vim.set_mode(Some(Mode::Normal));
+                wait_for_selection_index(e);
+            });
+            // Moving down merges the last two carets and leaves row zero intact.
+            visual.simulate_keystrokes("v i p g shift-i escape j");
+            let before = editor.update(visual, |e, _| {
+                assert_eq!(e.caret_rows(), Some(1..MIN_LINES));
+                if explicit {
+                    e.install_cursor_endpoints(e.cursor_endpoints().collect());
+                }
+                e.cursor_history()
+            });
+            visual.simulate_keystrokes("d d");
+            editor.read_with(visual, |e, cx| {
+                assert_eq!(e.buffer.snapshot().revision, 1);
+                assert_eq!(e.buffer.rope().to_string(), "甲行\r\n");
+                assert!(!e.has_multi_cursor());
+                assert_eq!(e.cursor, 4);
+                let item = cx.read_from_clipboard().unwrap();
+                let text = item.text().unwrap();
+                assert_eq!(text, source.strip_prefix("甲行\r\n").unwrap());
+                let (kind, parts) = crate::vim_edit::vim_clipboard_parts(&item, &text);
+                assert_eq!(kind, Some(crate::vim_edit::LINE_REGISTER));
+                assert!(
+                    parts
+                        .iter()
+                        .map(|r| &text[r.clone()])
+                        .eq(text.split_inclusive('\n'))
+                );
+            });
+            visual.simulate_keystrokes("u");
+            editor.read_with(visual, |e, _| {
+                assert!(e.buffer.rope() == source);
+                assert_eq!(e.cursor_history(), before);
+            });
+            visual.simulate_keystrokes("ctrl-r");
+            editor.read_with(visual, |e, _| assert!(e.buffer.rope() == "甲行\r\n"));
+            visual.update(|window, _| window.remove_window());
+        }
     }
 
     #[gpui::test]

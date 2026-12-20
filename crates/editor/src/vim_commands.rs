@@ -424,12 +424,17 @@ impl Editor {
         let rope = self.buffer.rope();
         match action {
             EditAction::Operator { operator, target } => {
-                if operator == Operator::Delete
-                    && matches!(target, Target::Characters { backward: false })
-                    && self.vim.mode() == Some(Mode::Normal)
-                    && self.edit_lines("", 0, count, true, cx)
-                {
-                    return;
+                if operator == Operator::Delete && self.vim.mode() == Some(Mode::Normal) {
+                    let handled = match target {
+                        Target::Lines if count == 1 => self.delete_caret_lines(cx),
+                        Target::Characters { backward: false } => {
+                            self.edit_lines("", 0, count, true, cx)
+                        }
+                        _ => false,
+                    };
+                    if handled {
+                        return;
+                    }
                 }
                 let targets = self
                     .cursor_endpoints()

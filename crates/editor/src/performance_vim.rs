@@ -477,3 +477,36 @@ fn vim_multicursor_memory(cx: &mut gpui::TestAppContext) {
     visual.run_until_parked();
     editor.read_with(visual, |e, _| assert_eq!(e.buffer.rope().len_bytes(), 0));
 }
+
+#[gpui::test]
+#[ignore = "wall-clock Vim line deletion benchmark"]
+fn vim_line_deletion(cx: &mut gpui::TestAppContext) {
+    cx.update(theme::init);
+    for (rows, setup, key, multi) in [
+        (10_000, "shift-v shift-g", "x", false),
+        (10_000, "shift-v shift-g", "d", false),
+        (10_000, "v i p g shift-i escape", "x", true),
+        (10_000, "v i p g shift-i escape d", "d", true),
+        (100_000, "v i p g shift-i escape", "x", true),
+        (100_000, "v i p g shift-i escape d", "d", true),
+    ] {
+        let source = "alpha beta gamma delta\n".repeat(rows);
+        let (editor, visual) = indexed_editor(cx, &source, false);
+        visual.simulate_keystrokes(setup);
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.caret_rows(), multi.then_some(0..rows));
+        });
+        let (_, latency, paint) = measure(&editor, visual, key, false);
+        println!("{rows} {setup} {key}: edit={latency:.3}ms paint={paint:.3}ms");
+        editor.read_with(visual, |e, cx| {
+            if multi && key == "x" {
+                assert!(e.buffer.rope() == "lpha beta gamma delta\n".repeat(rows).as_str());
+            } else {
+                assert_eq!(e.buffer.rope().len_chars(), 0);
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), source);
+                assert!(!e.has_multi_cursor());
+            }
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+}
