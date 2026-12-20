@@ -686,11 +686,15 @@ impl Editor {
             entity
                 .update(cx, |editor, cx| {
                     if editor.scrollbar_drag.is_none() {
-                        // A text drag continues outside the surface hitbox.
-                        if editor.selection_drag.is_some()
-                            && event.pressed_button == Some(MouseButton::Left)
-                        {
-                            editor.drag_mouse_selection(event.position, window, cx);
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            if editor.table_interaction.is_dragging() {
+                                // The row toolbar can cover the next handle.
+                                // Track movement before the popup intercepts it.
+                                editor.update_table_drag(event.position, cx);
+                            } else if editor.selection_drag.is_some() {
+                                // A text drag continues outside the surface hitbox.
+                                editor.drag_mouse_selection(event.position, window, cx);
+                            }
                         }
                         return;
                     }
@@ -2957,12 +2961,9 @@ impl Render for Editor {
                                             )
                                             .on_mouse_move(cx.listener(
                                                 |editor, event: &MouseMoveEvent, _, cx| {
-                                                    if editor.selection_drag.is_some() {
-                                                        return;
-                                                    }
-                                                    if editor.table_interaction.is_dragging() {
-                                                        editor
-                                                            .update_table_drag(event.position, cx);
+                                                    if editor.selection_drag.is_some()
+                                                        || editor.table_interaction.is_dragging()
+                                                    {
                                                         return;
                                                     }
                                                     // Canvas overlays follow the pointer without changing text layout.

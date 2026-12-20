@@ -7,6 +7,7 @@ use i18n::t;
 use language::{Alignment, TableAction, TableInfo};
 
 pub(crate) const TABLE_HANDLE_HEIGHT: f32 = 16.;
+const TABLE_TOOLBAR_DELAY: Duration = Duration::from_millis(200);
 
 pub(crate) struct ContextMenu {
     position: Point<Pixels>,
@@ -271,13 +272,11 @@ impl TableInteraction {
         if let Some(target) = hover {
             self.hover = Some(target.clone());
             self.toolbar_delay = Some(cx.spawn(async move |editor, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(400))
-                    .await;
+                cx.background_executor().timer(TABLE_TOOLBAR_DELAY).await;
                 editor
                     .update(cx, |editor, cx| {
                         let state = &mut editor.table_interaction;
-                        if state.hover.as_ref() == Some(&target) && !state.is_dragging() {
+                        if state.hover.as_ref() == Some(&target) {
                             state.toolbar_delay = None;
                             cx.notify();
                         }
@@ -289,9 +288,7 @@ impl TableInteraction {
     }
 
     fn toolbar(&self) -> Option<&TableHover> {
-        self.hover
-            .as_ref()
-            .filter(|_| self.toolbar_delay.is_none() && !self.is_dragging())
+        self.hover.as_ref().filter(|_| self.toolbar_delay.is_none())
     }
 
     pub(super) fn clear_hover(&mut self) -> bool {
@@ -338,7 +335,6 @@ impl TableInteraction {
 
     fn finish_drag(&mut self) -> Option<(TableHover, TableAction)> {
         let (action, _) = self.selection.as_mut()?.drag.take()?.drop_target?;
-        self.clear_hover();
         Some((self.selection.take()?.target, action))
     }
 }
@@ -1130,6 +1126,9 @@ impl Editor {
                 _ => None,
             }
         });
+        // A press is still a click until it crosses the movement threshold.
+        // Only then dismiss both the grip and the pending or visible toolbar.
+        self.table_interaction.clear_hover();
     }
 
     pub(crate) fn table_cell_selected(&self, table: &TableInfo, row: usize, column: usize) -> bool {
@@ -1148,9 +1147,6 @@ impl Editor {
     }
 
     pub(crate) fn table_grip_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.table_interaction.is_dragging() {
-            return None;
-        }
         let hover = self.table_interaction.hover.as_ref()?;
         let pane = self.bounds?;
         let color = rgb(theme::theme(cx).text);
@@ -1530,7 +1526,15 @@ mod tests {
                     px(super::TABLE_HANDLE_HEIGHT)
                 );
             });
-            visual.simulate_click(start, Default::default());
+            // The hover delay can expire while the handle is pressed.
+            visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+            visual.executor().run_until_parked();
+            visual.executor().advance_clock(super::TABLE_TOOLBAR_DELAY);
+            let grip = visual.debug_bounds("table-drag-grip").unwrap();
+            let toolbar = visual.debug_bounds("table-edge-controls").unwrap();
+            visual.simulate_mouse_up(start, gpui::MouseButton::Left, Default::default());
+            assert_eq!(visual.debug_bounds("table-drag-grip"), Some(grip));
+            assert_eq!(visual.debug_bounds("table-edge-controls"), Some(toolbar));
             editor.read_with(visual, |editor, _| {
                 let table = editor.table_at(0).unwrap();
                 assert!(editor.table_cell_selected(&table, 2, 0));
@@ -1538,11 +1542,22 @@ mod tests {
                 assert_eq!(editor.buffer.rope().to_string(), original);
             });
             visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+            assert_eq!(visual.debug_bounds("table-drag-grip"), Some(grip));
+            assert_eq!(visual.debug_bounds("table-edge-controls"), Some(toolbar));
+            visual.simulate_mouse_move(
+                start + point(px(1.), px(1.)),
+                Some(gpui::MouseButton::Left),
+                Default::default(),
+            );
+            assert_eq!(visual.debug_bounds("table-drag-grip"), Some(grip));
+            assert_eq!(visual.debug_bounds("table-edge-controls"), Some(toolbar));
             editor.read_with(visual, |editor, _| {
                 assert_eq!(editor.surface_cursor(start), gpui::CursorStyle::ClosedHand);
                 assert!(editor.table_interaction.drop_target().is_none());
             });
             visual.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Default::default());
+            assert!(visual.debug_bounds("table-drag-grip").is_none());
+            assert!(visual.debug_bounds("table-edge-controls").is_none());
             editor.read_with(visual, |editor, _| {
                 let (action, indicator) = editor
                     .table_interaction
@@ -1602,7 +1617,7 @@ mod tests {
         });
         visual.simulate_mouse_move(start, None, Default::default());
         visual.executor().run_until_parked();
-        visual.executor().advance_clock(Duration::from_millis(300));
+        visual.executor().advance_clock(Duration::from_millis(100));
         visual.update(|_, cx| {
             editor.update(cx, |editor, cx| {
                 assert!(editor.table_interaction.toolbar_delay.is_some());
@@ -1630,7 +1645,7 @@ mod tests {
         });
         visual.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
         visual.simulate_keystrokes("escape");
-        visual.executor().advance_clock(Duration::from_millis(400));
+        visual.executor().advance_clock(super::TABLE_TOOLBAR_DELAY);
         editor.read_with(visual, |editor, _| {
             assert!(!editor.table_interaction.has_selection());
             assert!(editor.table_interaction.toolbar().is_none());
@@ -1704,7 +1719,7 @@ mod tests {
                 visual.executor().run_until_parked();
                 visual
                     .executor()
-                    .advance_clock(std::time::Duration::from_millis(399));
+                    .advance_clock(std::time::Duration::from_millis(199));
                 editor.read_with(visual, |editor, _| {
                     assert!(editor.table_interaction.toolbar().is_none())
                 });
