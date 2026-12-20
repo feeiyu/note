@@ -157,8 +157,9 @@ impl Updater {
                 return;
             }
         };
-        let version = asset.version().to_string();
-        indicator.update(cx, |view, cx| view.downloading(version.clone(), cx));
+        indicator.update(cx, |view, cx| {
+            view.downloading(asset.version().to_string(), asset.release_notes(), cx)
+        });
         // The worker only reports changed whole percentages (at most 101
         // messages). Dropping the receiver also stops the next progress write.
         let (tx, rx) = async_channel::unbounded();
@@ -181,7 +182,7 @@ impl Updater {
         };
         let updater = self.clone();
         indicator.update(cx, |view, cx| {
-            view.offer(version, move |cx| updater.install(download, cx), cx);
+            view.offer(move |cx| updater.install(download, cx), cx);
         });
     }
 

@@ -72,6 +72,7 @@ pub use insertion::Block;
 pub use interaction::Command;
 pub use note_comments::CommentSnapshot;
 pub use outline_tree::OutlineFolds;
+pub use panes::MarkdownLabel;
 pub use recovery::{MAX_RECOVERY_BYTES, RecoverySnapshot, ScrollPosition};
 pub use search_layout::SearchMatchOption;
 pub use shortcuts::init_shortcuts;

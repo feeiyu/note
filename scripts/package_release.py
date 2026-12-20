@@ -12,6 +12,9 @@ from pathlib import Path
 from install_linux import channel_desktop, channel_identity
 
 ROOT = Path(__file__).resolve().parents[1]
+COMMIT_LINK = re.compile(
+    r"\[([0-9a-f]{7})\]\(https://github\.com/feeiyu/note/commit/([0-9a-f]{40})\)"
+)
 TARGETS = {
     "x86_64-unknown-linux-gnu": "linux",
     "x86_64-pc-windows-msvc": "windows",
@@ -33,6 +36,60 @@ def validate_tag(tag, root=ROOT):
 def release_channel(tag, root=ROOT):
     validate_tag(tag, root)
     return "preview" if tag.endswith("-pre") else "stable"
+
+
+def note_entries(path, body, headings, empty):
+    """Keep section, bullet and commit order so translations can be compared."""
+    lines = iter(line.rstrip() for line in body.splitlines() if line.strip())
+    line = next(lines, "")
+    entries = []
+    for section, heading in enumerate(headings):
+        if line != heading:
+            raise ValueError(f"{path}: expected {heading!r}, found {line!r}")
+        line = next(lines, "")
+        if not line.startswith("- "):
+            raise ValueError(f"{path}: missing '- ' entries for {heading}")
+        if line == empty:
+            line = next(lines, "")
+            continue
+        while line.startswith("- "):
+            summary, _, links = line[2:].partition(" [")
+            if not summary.strip() or not links:
+                raise ValueError(f"{path}: expected a description and commit link: {line!r}")
+            commits = []
+            for link in ("[" + links).split():
+                match = COMMIT_LINK.fullmatch(link)
+                if not match or not match[2].startswith(match[1]):
+                    raise ValueError(f"{path}: invalid commit link {link!r}")
+                commits.append(match[2])
+            entries.append((section, commits))
+            line = next(lines, "")
+    if line:
+        raise ValueError(f"{path}: unexpected line {line!r}")
+    if not entries:
+        raise ValueError(f"{path}: describe at least one change")
+    return entries
+
+
+def release_notes(tag, root=ROOT):
+    """Publish the reviewed Markdown verbatim, with Chinese collapsed on GitHub."""
+    validate_tag(tag, root)
+    path = root / "docs/releases" / f"{tag}.md"
+    body = path.read_text(encoding="utf-8").strip()
+    start = "<details>\n<summary>简体中文</summary>\n\n"
+    chinese, end, english = body.removeprefix(start).partition("\n\n</details>\n\n")
+    if not body.startswith(start) or not end:
+        raise ValueError(f"{path}: expected a 简体中文 details block followed by English notes")
+    entries = note_entries(path, english, ("## New Features", "## Bug Fixes", "## Improvements"),
+                           "- None.")
+    translated = note_entries(path, chinese, ("## 新增功能", "## 问题修复", "## 优化"), "- 无。")
+    if entries != translated:
+        raise ValueError(f"{path}: English and Chinese must link the same commits per entry")
+    commits = {sha for _, links in entries for sha in links}
+    for sha in sorted(commits):
+        if subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], cwd=root).returncode:
+            raise ValueError(f"{path}: commit {sha} is not in the release history")
+    return body
 
 
 def linux_packages(stage, dist, binary, icons, notices, channel, version):
@@ -163,7 +220,7 @@ def package(tag, target, root=ROOT):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("validate", "channel", "package"))
+    parser.add_argument("command", choices=("validate", "channel", "notes", "package"))
     parser.add_argument("--tag", required=True)
     parser.add_argument("--target", choices=TARGETS)
     args = parser.parse_args()
@@ -171,6 +228,8 @@ def main():
         print(validate_tag(args.tag))
     elif args.command == "channel":
         print(release_channel(args.tag))
+    elif args.command == "notes":
+        print(release_notes(args.tag))
     else:
         if not args.target:
             parser.error("package requires --target")

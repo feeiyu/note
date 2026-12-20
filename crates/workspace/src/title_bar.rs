@@ -673,6 +673,128 @@ fn active_tab_foot(active_on_left: bool, color: u32) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    fn hover_update(visual: &mut gpui::VisualTestContext, selector: &'static str) {
+        let center = visual.debug_bounds(selector).unwrap().center();
+        visual.simulate_mouse_move(center, None, Default::default());
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn update_notes_follow_language_changes_without_another_download(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+            settings::update(cx, |s| s.language = settings::Language::SimplifiedChinese);
+        });
+        let (workspace, visual) = cx.add_window_view(super::Workspace::with_empty_document);
+        let indicator = workspace.read_with(visual, |w, _| w.update_indicator());
+        let body = include_str!("../../../docs/releases/v0.3.3-pre.md").replace('\n', "\r\n");
+        indicator.update(visual, |view, cx| {
+            view.downloading("0.3.3".into(), &body, cx)
+        });
+        hover_update(visual, "download-update");
+        assert!(visual.debug_bounds("markdown-label:新增功能").is_some());
+        assert!(visual.debug_bounds("markdown-label:New Features").is_none());
+        indicator.update(visual, |view, cx| {
+            view.offer(|_| panic!("unexpected install"), cx)
+        });
+        visual.update(|_, cx| settings::update(cx, |s| s.language = settings::Language::English));
+        hover_update(visual, "install-update");
+        assert!(visual.debug_bounds("markdown-label:New Features").is_some());
+        assert!(visual.debug_bounds("markdown-label:新增功能").is_none());
+
+        visual.update(|_, cx| {
+            settings::update(cx, |s| s.language = settings::Language::SimplifiedChinese)
+        });
+        hover_update(visual, "install-update");
+        assert!(visual.debug_bounds("markdown-label:问题修复").is_some());
+        assert!(visual.debug_bounds("markdown-label:Bug Fixes").is_none());
+        indicator.update(visual, |view, cx| {
+            view.downloading("0.3.4".into(), "## Legacy notes", cx)
+        });
+        hover_update(visual, "download-update");
+        assert!(visual.debug_bounds("markdown-label:Legacy notes").is_some());
+        i18n::set_language(i18n::Language::System);
+    }
+
+    #[gpui::test]
+    fn update_hover_renders_and_scrolls_the_selected_release(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(super::Workspace::with_empty_document);
+        let indicator = workspace.read_with(visual, |w, _| w.update_indicator());
+        let commit =
+            "https://github.com/feeiyu/note/commit/777cc138c62884e38ffada6bc1ac0a426fb86c9a";
+        let notes = format!(
+            "## New Features\n\n- **Focus** [777cc13]({commit})\n- `Vim` [ignored](file:///tmp)\n\
+             ## Bug Fixes\n{}\n## Improvements\n- Faster startup.",
+            "- Fixed scrolling.\n".repeat(30)
+        );
+        indicator.update(visual, |view, cx| {
+            view.downloading("1.2.3".into(), &notes, cx)
+        });
+        hover_update(visual, "download-update");
+        indicator.update(visual, |view, cx| view.set_progress(65, cx));
+        assert!(visual.debug_bounds("markdown-label:New Features").is_some());
+        assert!(
+            visual
+                .debug_bounds("markdown-label:Focus 777cc13")
+                .is_some()
+        );
+        indicator.update(visual, |view, cx| {
+            view.offer(|_| panic!("hover installed update"), cx)
+        });
+        hover_update(visual, "install-update");
+        let body = visual.debug_bounds("release-notes").unwrap();
+        let visible = |visual: &mut VisualTestContext, selector| {
+            visual
+                .debug_bounds(selector)
+                .is_some_and(|bounds| body.contains(&bounds.center()))
+        };
+        assert!(visible(visual, "markdown-label:New Features"));
+        assert!(!visible(visual, "markdown-label:Faster startup."));
+        let click_text = |visual: &mut VisualTestContext, selector, x| {
+            let row = visual.debug_bounds(selector).unwrap();
+            let position = point(row.left() + px(x), row.center().y);
+            visual.simulate_mouse_move(position, None, Default::default());
+            visual.simulate_click(position, Default::default());
+        };
+        click_text(visual, "markdown-label:Vim ignored", 44.);
+        click_text(visual, "markdown-label:Focus 777cc13", 14.);
+        assert_eq!(visual.opened_url(), None);
+        click_text(visual, "markdown-label:Focus 777cc13", 52.);
+        assert_eq!(visual.opened_url().as_deref(), Some(commit));
+        assert!(visual.debug_bounds("install-update").is_some());
+        visual.simulate_mouse_move(body.center(), None, Default::default());
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-1500.))),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+        assert!(visible(visual, "markdown-label:Faster startup."));
+
+        // A failed newer download must restore both the staged version and its notes.
+        indicator.update(visual, |view, cx| {
+            view.downloading("1.2.4".into(), "  ", cx)
+        });
+        hover_update(visual, "download-update");
+        assert!(visual.debug_bounds("release-notes").is_none());
+        indicator.update(visual, |view, cx| view.end_download(cx));
+        hover_update(visual, "install-update");
+        assert!(visual.debug_bounds("markdown-label:New Features").is_some());
+    }
+
     #[gpui::test]
     fn staged_update_keeps_focus_and_installs_only_on_click(cx: &mut gpui::TestAppContext) {
         use std::{cell::Cell, rc::Rc};
@@ -682,7 +804,7 @@ mod tests {
         let calls = Rc::new(Cell::new(0));
         let indicator = workspace.read_with(visual, |w, _| w.update_indicator());
         indicator.update(visual, |view, cx| {
-            view.downloading("1.2.3".into(), cx);
+            view.downloading("1.2.3".into(), "", cx);
             view.set_progress(45, cx);
         });
         let progress = visual.debug_bounds("download-update").unwrap().center();
@@ -691,7 +813,7 @@ mod tests {
         assert!(visual.debug_bounds("dismiss-update").is_none());
         indicator.update(visual, |view, cx| {
             let calls = calls.clone();
-            view.offer("1.2.3".into(), move |_| calls.set(calls.get() + 1), cx);
+            view.offer(move |_| calls.set(calls.get() + 1), cx);
         });
         let dismiss = visual.debug_bounds("dismiss-update").unwrap().center();
         visual.simulate_click(dismiss, Default::default());

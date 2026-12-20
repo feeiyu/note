@@ -29,6 +29,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Validate that every linked commit is part of the tagged history.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -38,6 +40,14 @@ jobs:
           test "$GITHUB_REF_TYPE" = tag
           python scripts/package_release.py validate --tag "$GITHUB_REF_NAME"
           echo "channel=$(python scripts/package_release.py channel --tag "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+      - name: Validate release notes
+        run: python scripts/package_release.py notes --tag "$GITHUB_REF_NAME" > release-notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 7
       - name: Test packaging
         run: |
           sudo apt-get update
@@ -119,6 +129,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: notes
+      - uses: actions/download-artifact@v4
+        with:
           pattern: release-*
           merge-multiple: true
           path: dist
@@ -153,9 +166,10 @@ jobs:
               echo "::error::Refusing to overwrite a published release"
               exit 1
             }
+            gh release edit "$TAG" --notes-file release-notes.md
           else
             gh release create "$TAG" --verify-tag --draft --title "Note $TAG" \
-              --generate-notes --prerelease="$prerelease"
+              --notes-file release-notes.md --prerelease="$prerelease"
           fi
           gh release upload "$TAG" dist/* --clobber
           args=()

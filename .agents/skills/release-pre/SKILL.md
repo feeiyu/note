@@ -15,7 +15,7 @@ disable-model-invocation: true
 
 ## Inspect the release base
 
-1. Read project instructions, `README.md`, `crates/note/Cargo.toml`, and `scripts/package_release.py`. Inspect Git status, pending commits, and unfinished Git operations.
+1. Read project instructions, `README.md`, `docs/releases.md`, `crates/note/Cargo.toml`, and `scripts/package_release.py`. Inspect Git status, pending commits, and unfinished Git operations.
 2. Require a clean worktree and index. If there are unrelated edits, unresolved conflicts, or an unfinished Git operation, stop and ask the user; do not stash or include them automatically.
 3. Inspect remotes and verify the GitHub destination (currently `origin`, `feeiyu/note`). Never publish through a `local` backlink. Query the verified remote's default branch unless the user specified a target.
 4. Fetch the target and tags without force, and query `git ls-remote --tags <remote>` for the current published tags. Stop on fetch errors or tag conflicts.
@@ -34,14 +34,22 @@ disable-model-invocation: true
 
 Example: latest tag `v0.0.7-pre` or `v0.0.7` produces package version `0.0.8` and tag `v0.0.8-pre`.
 
+## Prepare the release notes
+
+1. For the comparison base, find the highest numeric `vA.B.C-pre` **published as a GitHub prerelease** on the verified repository. Exclude drafts and failed tag builds. This base can differ from the tag used to calculate the version. If there is no previous Preview, use the latest published Stable or the entire history for a first release. Stop if the base cannot be verified.
+2. Review `git log --format='%H %s' <base>..HEAD`, `git diff <base>..HEAD` and relevant tests/docs. Summarize the net user-visible changes in English and Simplified Chinese in `docs/releases/<tag>.md`, following `docs/releases.md` and the example `docs/releases/v0.3.3-pre.md`. Start with the collapsed `简体中文` block, then the visible English notes. Use one concrete Markdown bullet per change, in the same category and order in both languages. Mention relevant commands or shortcuts, symptoms fixed, and what improved. Group related commits; omit reverted changes, internal churn and unsupported claims. Use `- None.` / `- 无。` for an empty category. If there are no reportable changes, stop and ask.
+3. End every change with a Markdown link to the commit that implements it: `[<first 7 hex digits>](https://github.com/feeiyu/note/commit/<full SHA>)`. Separate multiple links with spaces. Verify each SHA against the comparison range and the actual diff; never substitute the version bump, a PR, or a generic compare link.
+4. Copy the same commit links into both versions of each entry. Check the translation against the English and use Note's localized UI names. If the file already exists, review it against the same range and preserve accurate hand-written notes. Show the release notes before pushing; they appear on GitHub and in Note's update tooltip.
+
 ## Update and validate
 
-1. Change only `[package].version` in `crates/note/Cargo.toml` and the corresponding `[[package]]` entry named `note` in `Cargo.lock`. Keep all other crate/dependency versions unchanged; do not run a broad dependency update.
+1. Besides the notes, change only `[package].version` in `crates/note/Cargo.toml` and the corresponding `[[package]]` entry named `note` in `Cargo.lock`. Keep all other crate/dependency versions unchanged; do not run a broad dependency update.
 2. Run every check below and inspect its exit status, substituting the calculated tag for `<tag>`:
 
    ```sh
    python3 scripts/package_release.py validate --tag <tag>
    python3 scripts/package_release.py channel --tag <tag>
+   python3 scripts/package_release.py notes --tag <tag>
    python3 -m unittest discover -s scripts -p test_package_release.py
    cargo fmt --all -- --check
    cargo test --locked --workspace
@@ -50,8 +58,8 @@ Example: latest tag `v0.0.7-pre` or `v0.0.7` produces package version `0.0.8` an
    git diff --check
    ```
 
-3. Verify that validation reports the calculated version, the channel is `preview`, and the diff changes only the two intended version fields. Stop on failures or missing prerequisites; ask before reducing validation.
-4. Stage only `crates/note/Cargo.toml` and `Cargo.lock`, inspect the staged diff, and commit using `GIT_EDITOR=true git commit -m "Bump Note to A.B.C for prerelease"` with the calculated version. Record the commit SHA and verify the worktree is clean.
+3. Verify that validation reports the calculated version, the channel is `preview`, and only the two intended version fields and this tag's notes changed. Stop on failures or missing prerequisites; ask before reducing validation.
+4. Stage only `crates/note/Cargo.toml`, `Cargo.lock` and `docs/releases/<tag>.md`, inspect the staged diff, and commit using `GIT_EDITOR=true git commit -m "Bump Note to A.B.C for prerelease"` with the calculated version. Record the commit SHA and verify the worktree is clean.
 
 ## Tag and push
 

@@ -71,14 +71,77 @@ impl PaneLayout {
     }
 }
 
+/// Read-only Markdown for compact UI surfaces. Only explicitly allowed links
+/// are interactive; labels never fetch images or take editor focus.
+pub struct MarkdownLabel {
+    label: StyledLabel,
+    heading: bool,
+    bullet: Option<String>,
+    links: std::rc::Rc<[language::Link]>,
+}
+
+impl MarkdownLabel {
+    pub fn parse_line(source: &str, allow_link: impl Fn(&str) -> bool) -> Option<Self> {
+        let mut line = language::Projection::markdown(source, false);
+        line.links
+            .retain(|link| link.external_url().is_some_and(&allow_link));
+        (!line.rich.text.trim().is_empty()).then(|| Self {
+            label: StyledLabel {
+                text: line.rich.text.into(),
+                spans: line.rich.spans,
+            },
+            heading: line.heading > 0,
+            bullet: line.bullet,
+            links: line.links.into(),
+        })
+    }
+
+    pub fn element(&self, id: impl Into<ElementId>, cx: &App) -> Div {
+        let text = self.label.text.clone();
+        let label = self.label.styled_text(cx);
+        let content = if self.links.is_empty() {
+            label.into_any_element()
+        } else {
+            let ranges = self.links.iter().map(|link| link.display.clone()).collect();
+            let links = self.links.clone();
+            InteractiveText::new(id, label)
+                .on_click(ranges, move |index, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&links[index].destination);
+                })
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .items_start()
+            .mb(ui::u(4.))
+            .when(self.heading, |row| {
+                row.mt(ui::u(8.))
+                    .text_size(ui::u(13.))
+                    .text_color(rgb(theme::theme(cx).accent))
+                    .font_weight(FontWeight::BOLD)
+            })
+            .when_some(self.bullet.clone(), |row, bullet| {
+                row.child(div().flex_none().mr(ui::u(6.)).child(bullet))
+            })
+            .child(
+                div()
+                    .debug_selector(move || format!("markdown-label:{text}"))
+                    .flex_1()
+                    .min_w_0()
+                    .child(content),
+            )
+    }
+}
+
 #[derive(Clone)]
-struct OutlineTitle {
+struct StyledLabel {
     text: SharedString,
     spans: Vec<language::Span>,
 }
 
-impl OutlineTitle {
-    fn new(heading: &Heading, number: Option<&str>) -> Self {
+impl StyledLabel {
+    fn from_heading(heading: &Heading, number: Option<&str>) -> Self {
         let mut spans = heading.title_spans.clone();
         let text = if let Some(number) = number {
             for span in &mut spans {
@@ -95,7 +158,7 @@ impl OutlineTitle {
         }
     }
 
-    fn label(&self, cx: &App) -> StyledText {
+    fn styled_text(&self, cx: &App) -> StyledText {
         use language::Style;
         let label = StyledText::new(self.text.clone());
         if self.spans.is_empty() {
@@ -143,7 +206,7 @@ impl OutlineTitle {
     }
 }
 
-impl Render for OutlineTitle {
+impl Render for StyledLabel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Use the ordinary tooltip metrics, but keep exceptionally long Markdown
         // headings readable without letting the popup cover the whole outline.
@@ -151,7 +214,7 @@ impl Render for OutlineTitle {
             .id("outline-tooltip")
             .max_h(ui::scaled(80., cx).min(window.viewport_size().height - px(16.)))
             .overflow_y_scroll()
-            .child(self.label(cx))
+            .child(self.styled_text(cx))
     }
 }
 
@@ -286,7 +349,8 @@ impl Editor {
                                     .branch
                                     .as_ref()
                                     .and_then(|(path, expanded)| (!expanded).then(|| path.clone()));
-                                let title = OutlineTitle::new(heading, editor.section_number(row));
+                                let title =
+                                    StyledLabel::from_heading(heading, editor.section_number(row));
                                 div()
                                     .id(("heading", index))
                                     .debug_selector(move || format!("outline-heading-{index}"))
@@ -314,7 +378,7 @@ impl Editor {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .child(title.label(cx)),
+                                            .child(title.styled_text(cx)),
                                     )
                                     .tooltip(move |_, cx| cx.new(|_| title.clone()).into())
                                     .on_click(cx.listener(move |editor, _, window, cx| {

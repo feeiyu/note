@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from package_release import TARGETS, package, release_channel, validate_tag
+from package_release import TARGETS, package, release_channel, release_notes, validate_tag
 
 
 class ReleaseTests(unittest.TestCase):
@@ -50,6 +50,55 @@ class ReleaseTests(unittest.TestCase):
             self.manifest.write_text(f'[package]\nversion = "{version}"\n')
             with self.assertRaises(ValueError):
                 validate_tag(f"v{version}", self.root)
+
+    def test_release_notes_are_tag_specific_and_preserve_markdown(self):
+        directory = self.root / "docs/releases"
+        directory.mkdir(parents=True)
+        first, second = "a" * 40, "b" * 40
+        links = " ".join(f"[{sha[:7]}](https://github.com/feeiyu/note/commit/{sha})"
+                         for sha in (first, second))
+        body = ("<details>\n<summary>简体中文</summary>\n\n"
+                f"## 新增功能\n- 支持**多光标**。 {links}\n## 问题修复\n- 无。\n"
+                f"## 优化\n- 加快 `Vim` 编辑。 {links}\n\n</details>\n\n"
+                f"## New Features\n\n- Add **multi-cursor** support. {links}\n\n"
+                f"## Bug Fixes\n\n- None.\n\n## Improvements\n\n- Speed up `Vim`. {links}")
+        (directory / "v0.1.0-pre.md").write_text(body + "\n", encoding="utf-8")
+        with patch("package_release.subprocess.run") as git:
+            git.return_value.returncode = 0
+            self.assertEqual(release_notes("v0.1.0-pre", self.root), body)
+            self.assertEqual([call.args[0] for call in git.call_args_list], [
+                ["git", "merge-base", "--is-ancestor", sha, "HEAD"] for sha in (first, second)
+            ])
+            git.return_value.returncode = 1
+            with self.assertRaisesRegex(ValueError, "not in the release history"):
+                release_notes("v0.1.0-pre", self.root)
+        with self.assertRaises(FileNotFoundError):
+            release_notes("v0.1.0", self.root)
+        with self.assertRaises(ValueError):
+            release_notes("v0.1.1-pre", self.root)
+
+    def test_release_notes_require_all_categories_and_real_changes(self):
+        path = self.root / "docs/releases/v0.1.0.md"
+        path.parent.mkdir(parents=True)
+        link = f"[aaaaaaa](https://github.com/feeiyu/note/commit/{'a' * 40})"
+        other = f"[bbbbbbb](https://github.com/feeiyu/note/commit/{'b' * 40})"
+        item = f"Speed up launch. {link}"
+        english = f"## New Features\n- None.\n## Bug Fixes\n- None.\n## Improvements\n- {item}"
+        chinese = ("<details>\n<summary>简体中文</summary>\n\n## 新增功能\n- 无。\n"
+                   f"## 问题修复\n- 无。\n## 优化\n- 加快启动。 {link}\n\n</details>\n\n")
+        valid = chinese + english
+        for body in ("", "Full Changelog: ...", english, chinese, valid.replace("## Bug Fixes", ""),
+                     valid.replace("## 优化", ""), valid.replace("</details>", ""),
+                     valid.replace(link, other, 1),
+                     valid.replace(f"加快启动。 {link}", "无。"),
+                     valid.replace("- None.", "- "), valid.replace(f"- {item}", ""),
+                     valid.replace(item, "None."), valid + "\n## Improvements\n- None.",
+                     valid.replace(link, ""), valid.replace("github.com", "example.com"),
+                     valid.replace("[aaaaaaa]", "[bbbbbbb]"), valid.replace(item, link),
+                     valid + "\n- Another improvement without a commit."):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                path.write_text(body, encoding="utf-8")
+                release_notes("v0.1.0", self.root)
 
     def test_missing_binary(self):
         with self.assertRaises(FileNotFoundError):

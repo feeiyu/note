@@ -12,7 +12,7 @@ the Zed revision pinned in `Cargo.toml`.
 1. Update `[package].version` in `crates/note/Cargo.toml` and refresh `Cargo.lock`
    with Cargo. Use a plain `MAJOR.MINOR.PATCH` version, without a prerelease suffix.
    Internal crates have independent versions and do not need a release version bump.
-   Commit both with the release changes.
+   Commit both with the [release notes](#release-notes) for the exact tag.
 2. Push the commit containing the workflow, then push its matching tag:
 
    ```sh
@@ -48,6 +48,50 @@ Runner-image migration does not change the configured macOS deployment target.
 Use **Re-run failed jobs** after a failure, or run the workflow manually against
 the existing tag. Manual runs against branches are rejected. Existing drafts
 can be resumed; published releases are deliberately not overwritten.
+
+## Release notes
+
+Before tagging, write `docs/releases/<tag>.md` (including `-pre` for Preview).
+See [v0.3.3-pre](releases/v0.3.3-pre.md) for an example. `/release-pre` prepares
+this file as part of the version commit. For a manual release, review the commits
+and diff since the last **published release in the same channel**. A Stable
+release should cover changes since the previous Stable, not just the last Preview.
+
+Use a single bilingual Markdown file. GitHub displays the same body to everyone:
+start with `<details>` and `<summary>简体中文</summary>` on separate lines,
+leave a blank line, then write the Chinese notes. Leave blank lines before and
+after `</details>` and write the English notes below it. This keeps English
+visible by default and lets readers expand Chinese at the top of the release.
+Keep the wrapper as shown in the example; Note uses it to select the translation.
+
+Use these headings in order, with one `- ` bullet per line:
+
+| English | Simplified Chinese | What to describe |
+| --- | --- | --- |
+| `## New Features` | `## 新增功能` | What people can now do and where to find it |
+| `## Bug Fixes` | `## 问题修复` | When the problem occurred and what now works |
+| `## Improvements` | `## 优化` | Which operation improved and how |
+
+Write concise descriptions, not commit titles. Use `- None.` / `- 无。` for a
+category with no changes. Keep the same item order and commit links in both
+languages. End each change with the relevant commit link(s)
+from `git log --format='%H %s' <previous-tag>..HEAD`, separated by spaces.
+Use the first seven hex digits as the label and the full SHA in the URL:
+
+```markdown
+- Navigate across tabs with `Ctrl+O` and `Ctrl+I` in Vim. [c437991](https://github.com/feeiyu/note/commit/c4379919528f27e4335e8c6fcf710d8d774dff80)
+```
+
+Check the exact text before tagging, substituting the intended tag:
+
+```sh
+python3 scripts/package_release.py notes --tag v0.3.3-pre
+```
+
+Before building, the workflow checks that the entries in each section link to
+the same commits in both languages, that short labels match, and that each
+commit belongs to the tagged history. It uses the validated
+Markdown as the GitHub Release body, including when resuming a draft.
 
 ## Side-by-side channels
 
@@ -120,7 +164,14 @@ when checking fails, or when the installation does not support updates.
 Note downloads only the package for the installed format and Rust target. It
 checks the byte count and SHA-256 digest from GitHub's release asset metadata
 before enabling **Restart to Update**. While the package is downloading, the
-title bar shows a progress ring; hover to see the version and percentage.
+title bar shows a progress ring. Hover over the ring or **Restart to Update**
+to see the version, download status and the selected GitHub Release's Markdown
+notes. Note chooses English or Simplified Chinese using the current interface
+language, including **System**. Switching languages does not trigger another
+download. Older single-language releases display their original text.
+Move into the tooltip to scroll longer notes or click a short commit ID
+to open its GitHub page in the browser. Only commit URLs for `feeiyu/note`
+are interactive. If the release has no description, only the status appears.
 The ready control has two separate targets: **Restart to Update** installs the
 verified package, while **×** hides the reminder without deleting the download.
 **Check for Updates** brings it back. Neither state opens a dialog or takes

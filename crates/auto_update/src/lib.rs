@@ -20,6 +20,7 @@ const DOWNLOAD: &str = "https://github.com/feeiyu/note/releases/download";
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    body: Option<String>,
     draft: bool,
     prerelease: bool,
     assets: Vec<Asset>,
@@ -52,6 +53,7 @@ impl Release {
 struct Candidate {
     version: Version,
     tag: String,
+    notes: String,
     asset: Asset,
 }
 
@@ -75,6 +77,7 @@ fn latest_on_page(
             Some(Candidate {
                 version,
                 tag,
+                notes: release.body.unwrap_or_default(),
                 asset,
             })
         })
@@ -169,6 +172,10 @@ pub fn check(current_version: &str, proxy: Option<&str>) -> Result<Check> {
 impl Available {
     pub fn version(&self) -> &Version {
         &self.candidate.version
+    }
+
+    pub fn release_notes(&self) -> &str {
+        self.candidate.notes.trim()
     }
 
     pub fn download(self, on_progress: impl FnMut(u8) -> Result<()>) -> Result<Download> {
@@ -312,6 +319,7 @@ mod tests {
         ] {
             let mut release = Release {
                 tag_name: tag.into(),
+                body: None,
                 draft: false,
                 prerelease: pre,
                 assets: vec![],
@@ -342,6 +350,7 @@ mod tests {
             .into_iter()
             .map(|(tag, suffix)| Release {
                 tag_name: tag.into(),
+                body: Some(format!("## Notes for {tag}")),
                 draft: false,
                 prerelease: tag.ends_with("-pre"),
                 assets: vec![Asset {
@@ -360,7 +369,10 @@ mod tests {
                 "linux",
                 "deb",
             )
-            .map(|c| c.tag)
+            .map(|c| {
+                assert_eq!(c.notes, format!("## Notes for {}", c.tag));
+                c.tag
+            })
         };
         assert_eq!(select(Channel::Stable, "2.0.0").as_deref(), Some("v2.10.0"));
         assert_eq!(
@@ -370,6 +382,25 @@ mod tests {
         assert_eq!(select(Channel::Stable, "2.10.0"), None);
         assert_eq!(select(Channel::Stable, "5.0.0"), None);
         assert_eq!(select(Channel::Dev, "0.0.0"), None);
+    }
+
+    #[test]
+    fn missing_or_null_release_body_does_not_block_updates() {
+        for body in ["", r#""body": null,"#] {
+            let json = format!(
+                r#"[{{"tag_name":"v2.0.0", {body} "draft":false, "prerelease":false,
+                    "assets":[{{"name":"note-v2.0.0-linux.deb","size":1}}]}}]"#
+            );
+            let candidate = latest_on_page(
+                serde_json::from_str(&json).unwrap(),
+                Channel::Stable,
+                &Version::new(1, 0, 0),
+                "linux",
+                "deb",
+            )
+            .unwrap();
+            assert!(candidate.notes.is_empty());
+        }
     }
 
     #[test]

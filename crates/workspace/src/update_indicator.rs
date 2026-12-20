@@ -2,14 +2,59 @@
 //! row becomes an outlined split button once the verified installer is ready.
 use gpui::{prelude::*, *};
 
-struct Ready {
+fn is_commit_url(url: &str) -> bool {
+    url.strip_prefix("https://github.com/feeiyu/note/commit/")
+        .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+struct Release {
     version: String,
+    english: Vec<editor::MarkdownLabel>,
+    chinese: Vec<editor::MarkdownLabel>,
+}
+
+impl Release {
+    fn new(version: String, body: &str) -> Self {
+        // GitHub shows the English body below a collapsed Chinese translation.
+        // Older releases have only a plain Markdown body.
+        let (chinese, english) = body
+            .trim_start()
+            .strip_prefix("<details>")
+            .and_then(|s| s.trim_start().strip_prefix("<summary>简体中文</summary>"))
+            .and_then(|s| s.split_once("</details>"))
+            .unwrap_or(("", body));
+        let parse = |markdown: &str| {
+            markdown
+                .lines()
+                .filter_map(|line| editor::MarkdownLabel::parse_line(line, is_commit_url))
+                .collect()
+        };
+        Self {
+            version,
+            english: parse(english),
+            chinese: parse(chinese),
+        }
+    }
+
+    fn notes(&self, cx: &App) -> &[editor::MarkdownLabel] {
+        if self.english.is_empty()
+            || (settings::locale(cx) == i18n::Locale::SimplifiedChinese && !self.chinese.is_empty())
+        {
+            &self.chinese
+        } else {
+            &self.english
+        }
+    }
+}
+
+struct Ready {
+    release: Release,
     install: Box<dyn FnOnce(&mut App)>,
     dismissed: bool,
 }
 
 struct Transfer {
-    version: String,
+    release: Release,
     percent: Option<u8>,
 }
 
@@ -34,10 +79,10 @@ impl UpdateIndicator {
         cx.notify();
     }
 
-    pub fn downloading(&mut self, version: String, cx: &mut Context<Self>) {
+    pub fn downloading(&mut self, version: String, notes: &str, cx: &mut Context<Self>) {
         let visible = self.visible();
         self.transfer = Some(Transfer {
-            version,
+            release: Release::new(version, notes),
             percent: None,
         });
         self.changed(visible, cx);
@@ -58,19 +103,16 @@ impl UpdateIndicator {
     }
 
     pub fn ready_version(&self) -> Option<&str> {
-        self.ready.as_ref().map(|r| r.version.as_str())
+        self.ready.as_ref().map(|r| r.release.version.as_str())
     }
 
-    pub fn offer(
-        &mut self,
-        version: String,
-        install: impl FnOnce(&mut App) + 'static,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn offer(&mut self, install: impl FnOnce(&mut App) + 'static, cx: &mut Context<Self>) {
         let visible = self.visible();
-        self.transfer = None;
+        let Some(transfer) = self.transfer.take() else {
+            return;
+        };
         self.ready = Some(Ready {
-            version,
+            release: transfer.release,
             install: Box::new(install),
             dismissed: false,
         });
@@ -85,22 +127,25 @@ impl UpdateIndicator {
         }
     }
 
-    fn detail(&self) -> String {
-        match (&self.transfer, &self.ready) {
+    fn detail(&self, cx: &App) -> (String, &[editor::MarkdownLabel]) {
+        if let Some(transfer) = &self.transfer {
+            let version = &transfer.release.version;
+            let status = match transfer.percent {
+                Some(percent) => i18n::t!(
+                    "update.download_progress",
+                    version = version,
+                    percent = percent
+                ),
+                None => i18n::t!("update.target_version", version = version),
+            };
+            (status, transfer.release.notes(cx))
+        } else if let Some(ready) = &self.ready {
             (
-                Some(Transfer {
-                    version,
-                    percent: Some(percent),
-                }),
-                _,
-            ) => i18n::t!(
-                "update.download_progress",
-                version = version,
-                percent = percent
-            ),
-            (Some(transfer), _) => i18n::t!("update.target_version", version = transfer.version),
-            (_, Some(ready)) => i18n::t!("update.ready", version = ready.version),
-            _ => String::new(),
+                i18n::t!("update.ready", version = ready.release.version),
+                ready.release.notes(cx),
+            )
+        } else {
+            (String::new(), &[])
         }
     }
 }
@@ -108,7 +153,31 @@ impl UpdateIndicator {
 struct Detail(Entity<UpdateIndicator>);
 impl Render for Detail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ui::tooltip_label(self.0.read(cx).detail(), window, cx)
+        let (status, notes) = self.0.read(cx).detail(cx);
+        let body = (!notes.is_empty()).then(|| {
+            div()
+                .id("release-notes")
+                .debug_selector(|| "release-notes".into())
+                .mt(ui::u(8.))
+                .border_t_1()
+                .border_color(rgb(theme::theme(cx).border))
+                .max_h(ui::scaled(410., cx).min(window.viewport_size().height * 0.64))
+                .overflow_y_scroll()
+                .children(
+                    notes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, line)| line.element(("release-note", i), cx)),
+                )
+        });
+        ui::tooltip_label(status, window, cx).when_some(body, |tooltip, body| {
+            tooltip
+                .occlude()
+                .w(ui::u(420.))
+                .px(ui::u(12.))
+                .py(ui::u(10.))
+                .child(body)
+        })
     }
 }
 
@@ -159,9 +228,9 @@ impl Render for UpdateIndicator {
                 div()
                     .id(action_id)
                     .debug_selector(move || action_id.into())
-                    .aria_label(format!("{label}: {}", self.detail()))
+                    .aria_label(format!("{label}: {}", self.detail(cx).0))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .tooltip(move |_, cx| {
+                    .hoverable_tooltip(move |_, cx| {
                         cx.new(|cx| {
                             cx.observe(&source, |_, _, cx| cx.notify()).detach();
                             Detail(source.clone())
