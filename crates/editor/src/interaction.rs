@@ -530,20 +530,12 @@ impl Editor {
                 self.history_step(matches!(command, Command::Redo), false, cx);
             }
             Command::Copy | Command::Cut => {
-                if self.has_multi_cursor() {
-                    self.copy_cursors(cx);
-                    if matches!(command, Command::Cut) {
+                self.copy_cursors(cx);
+                if matches!(command, Command::Cut) {
+                    if self.has_multi_cursor() {
                         self.replace_cursors("", cx);
-                    }
-                    return;
-                }
-                let selection = self.selection();
-                if !selection.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        self.buffer.rope().slice(selection.clone()).to_string(),
-                    ));
-                    if matches!(command, Command::Cut) {
-                        self.replace_user(selection, "", cx);
+                    } else if !self.selection().is_empty() {
+                        self.replace_user(self.selection(), "", cx);
                     }
                 }
             }

@@ -235,6 +235,28 @@ impl BlockPrefix {
         &source[..self.quote_markers.last().map(|r| r.end).unwrap_or(0)]
     }
 
+    /// Both the body and the closer continue the opening line's container.
+    /// A list marker on the opener becomes padding, not another list item.
+    pub(super) fn fence_continuation<'a>(&self, source: &'a str) -> std::borrow::Cow<'a, str> {
+        if let Some(item) = self.list_item(source) {
+            item.continuation().into()
+        } else {
+            source[..self.content_start].into()
+        }
+    }
+
+    /// Width of the continuation's padding without constructing it for
+    /// every code row. List marker characters each become one space.
+    pub(super) fn fence_indent(&self, source: &str) -> usize {
+        self.indent
+            + self.list.as_ref().map_or(0, |marker| {
+                source[marker.range.clone()]
+                    .bytes()
+                    .map(markdown_columns)
+                    .sum::<usize>()
+            })
+    }
+
     pub(super) fn outer_quote_indent(&self, source: &str) -> usize {
         self.quote_markers.first().map_or(0, |marker| {
             source[..marker.start].bytes().map(markdown_columns).sum()
@@ -327,6 +349,10 @@ pub struct FenceMarker {
 impl FenceMarker {
     pub fn parse(source: &str) -> Option<Self> {
         let prefix = BlockPrefix::parse(source);
+        // Heading text is not a block container that a fence can continue.
+        if prefix.heading.is_some() {
+            return None;
+        }
         let start = prefix.content_start;
         let character = *source.as_bytes().get(start)?;
         if !matches!(character, b'`' | b'~') {
@@ -449,7 +475,7 @@ pub(super) fn newline_with_prefix(
         && let Some(fence) = FenceMarker::parse(source)
         && cursor == source.len()
     {
-        let container = prefix.quote_prefix(source);
+        let container = prefix.fence_continuation(source);
         let ticks = &source[fence.start..fence.end];
         let text = format!("{eol}{container}{eol}{container}{ticks}");
         return LineEdit {
@@ -604,6 +630,19 @@ mod tests {
         let edit = newline_edit("> ```rust", 9, &context, "\r\n");
         assert_eq!(edit.text, "\r\n> \r\n> ```");
         assert_eq!(edit.caret, 4);
+        for (source, continuation, marker) in [
+            ("  ```", "  ", "```"),
+            (">   ~~~~rust", ">   ", "~~~~"),
+            ("  >   ```rust", "  >   ", "```"),
+            ("> 12. ```", ">     ", "```"),
+        ] {
+            let edit = newline_edit(source, source.len(), &context, "\r\n");
+            assert_eq!(
+                edit.text,
+                format!("\r\n{continuation}\r\n{continuation}{marker}")
+            );
+            assert_eq!(edit.caret, 2 + continuation.len());
+        }
         let code = BlockContext {
             in_fence: true,
             closed_fence: true,
@@ -612,6 +651,7 @@ mod tests {
         assert_eq!(newline_edit("- not a list", 12, &code, "\n").text, "\n");
         assert!(FenceMarker::parse("```rust").is_some());
         assert!(FenceMarker::parse("`inline`").is_none());
+        assert!(FenceMarker::parse("> # ```rust").is_none());
         assert_eq!(
             BlockPrefix::parse("> [!warning]").alert.unwrap().1,
             AlertKind::Warning

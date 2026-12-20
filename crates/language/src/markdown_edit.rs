@@ -8,20 +8,43 @@ use std::{borrow::Cow, cell::OnceCell, ops::Range};
 use text::Snapshot;
 
 impl BlockContext {
+    fn verified_fence_lines(&self, snapshot: &Snapshot) -> Option<&Range<usize>> {
+        let lines = self.fence_lines.as_ref()?;
+        (!self.unverified
+            && self.closed_fence
+            && lines.len() >= 2
+            && lines.end <= snapshot.rope.len_lines())
+        .then_some(lines)
+    }
+
+    /// Source characters between the two delimiters, including body line endings.
+    pub fn fence_body_range(&self, snapshot: &Snapshot) -> Option<Range<usize>> {
+        let lines = self.verified_fence_lines(snapshot)?;
+        Some(snapshot.rope.line_to_char(lines.start + 1)..snapshot.rope.line_to_char(lines.end - 1))
+    }
+
+    /// New code rows inherit only the opener's Markdown container. A body
+    /// row may have missing padding, extra code indent, or literal `>`s.
+    pub fn fence_prefix(&self, snapshot: &Snapshot) -> Option<String> {
+        let lines = self.verified_fence_lines(snapshot)?;
+        let opening = line_window(snapshot, lines.start, 0);
+        Some(
+            BlockPrefix::parse(&opening)
+                .fence_continuation(&opening)
+                .into_owned(),
+        )
+    }
+
     /// The first input between adjacent fences materializes a body just
     /// before the closer. The caret marks where to insert the payload.
     pub fn empty_fence_body(&self, snapshot: &Snapshot, row: usize) -> Option<LineEdit> {
-        if self.unverified
-            || !self.closed_fence
-            || self.fence != Some(crate::FenceRole::Open)
+        if self.fence != Some(crate::FenceRole::Open)
             || self.fence_lines.as_ref()? != &(row..row + 2)
         {
             return None;
         }
         let line = Cow::from(snapshot.rope.line(row));
-        let mut text = BlockPrefix::parse(&line).quote_prefix(&line).to_owned();
-        let columns = BlockPrefix::parse(&text).indent;
-        text.push_str(&" ".repeat(self.fence_indent.saturating_sub(columns)));
+        let mut text = self.fence_prefix(snapshot)?;
         let caret = text.len();
         text.push_str(if line.ends_with("\r\n") { "\r\n" } else { "\n" });
         Some(LineEdit {
@@ -31,27 +54,26 @@ impl BlockContext {
         })
     }
 
-    /// Blank lines need not have their list container's indentation until
-    /// they gain content. Restore only the missing columns on first input.
+    /// Blank rows may omit list indentation or the space after a final `>`.
+    /// Complete just the Markdown prefix before inserting the first content.
     pub fn blank_code_padding(&self, snapshot: &Snapshot, row: usize) -> Option<LineEdit> {
         if self.unverified
             || !self.closed_fence
             || !self.in_fence
             || self.fence.is_some()
-            || self.fence_indent == 0
+            || (self.fence_indent == 0 && self.quote_depth == 0)
         {
             return None;
         }
         let line = Cow::from(snapshot.rope.line(row));
         let source = line.trim_end_matches(['\r', '\n']);
-        let prefix = BlockPrefix::parse(source);
-        if prefix.content_start != source.len() || prefix.indent >= self.fence_indent {
+        let prefix = BlockPrefix::parse(source).in_quote(source, self.quote_depth);
+        if prefix.code_body_start(source, self) != source.len() {
             return None;
         }
-        Some(LineEdit::replace(
-            source.len()..source.len(),
-            " ".repeat(self.fence_indent - prefix.indent),
-        ))
+        let missing =
+            self.fence_indent.saturating_sub(prefix.indent) + usize::from(source.ends_with('>'));
+        (missing > 0).then(|| LineEdit::replace(source.len()..source.len(), " ".repeat(missing)))
     }
 
     /// Insert a paragraph next to a confirmed thematic rule. `rule` and
@@ -370,15 +392,38 @@ impl<'a> MarkdownLine<'a> {
         })
     }
 
-    /// Open a Markdown line above or below the current source row. Literal
-    /// text and code indentation are handled by the caller.
+    /// Open a Markdown line above or below the current source row.
     pub fn open_line(
         self,
         block: &BlockContext,
         above: bool,
         block_at: impl Fn(usize) -> BlockContext,
     ) -> Option<LineEdit> {
-        if block.in_fence || block.unverified || block.table.is_some() {
+        if block.in_fence {
+            if block.fence.is_some() {
+                return block.empty_fence_body(self.snapshot, self.row);
+            }
+            let mut indent = block.fence_prefix(self.snapshot)?;
+            let start = self.prefix.code_body_start(&self.source, block);
+            indent.extend(
+                self.source[start..]
+                    .chars()
+                    .take_while(|c| matches!(c, ' ' | '\t')),
+            );
+            if above {
+                let caret = indent.len();
+                indent.push_str(self.eol);
+                return Some(LineEdit {
+                    range: 0..0,
+                    text: indent,
+                    caret,
+                });
+            }
+            let end =
+                line_end_byte(self.snapshot, self.row) - self.snapshot.rope.line_to_byte(self.row);
+            return Some(LineEdit::replace(end..end, format!("{}{indent}", self.eol)));
+        }
+        if block.unverified || block.table.is_some() {
             return None;
         }
         if !above {

@@ -314,7 +314,7 @@ impl Editor {
             context.fence_lines = None;
             return (
                 start,
-                Projection::container_text(&source, &context, Some(marker.start..marker.end)),
+                Projection::fence_draft(&source, &context, Some(marker.start..marker.end)),
             );
         }
         if let Some(definitions) = analysis
@@ -335,7 +335,7 @@ impl Editor {
             if context.setext_underline_row == Some(row) {
                 // An active "---" underline must not fall through to
                 // thematic-break rendering while its source is being edited.
-                return (start, Projection::container_text(&source, &context, None));
+                return (start, Projection::container_text(&source, &context));
             }
         }
         // Editing the bounded info string cannot change the validated fence pair.
@@ -360,18 +360,20 @@ impl Editor {
             projection.rich.block = context;
             return (start, projection);
         }
-        // A possible opening delimiter is ordinary text until its third tick.
-        // Keep the same source mapping/font instead of involving inline-code rendering.
-        if !self.source_mode
-            && !context.closed_fence
-            && (context.in_fence
-                || (source.ends_with('`') && {
-                    let prefix = BlockPrefix::parse(&source);
-                    matches!(&source[prefix.quote_prefix(&source).len()..], "`" | "``")
-                })
-                || language::FenceMarker::parse(&source).is_some())
-        {
-            return (start, Projection::container_text(&source, &context, None));
+        if !self.source_mode && !context.closed_fence {
+            if context.in_fence && context.fence.is_none() {
+                return (start, Projection::container_text(&source, &context));
+            }
+            // Partial delimiters and unconfirmed openings share one source
+            // mapping, including after a list or quote prefix.
+            let partial = source.ends_with(['`', '~']) && {
+                let prefix = BlockPrefix::parse(&source);
+                prefix.heading.is_none()
+                    && matches!(&source[prefix.content_start..], "`" | "``" | "~" | "~~")
+            };
+            if partial || language::FenceMarker::parse(&source).is_some() {
+                return (start, Projection::fence_draft(&source, &context, None));
+            }
         }
         let code = code || (context.in_fence && context.closed_fence);
         let image_source = !code
@@ -700,9 +702,20 @@ impl Editor {
         Some((edit, payload))
     }
 
+    /// Only raw input needs encoding. Planned Markdown edits (e.g. a soft
+    /// break) already contain their source prefixes.
+    pub(super) fn text_input_edit(&self, range: Range<usize>, text: String) -> CursorEdit {
+        let mut edit = CursorEdit::replace(range, text);
+        if !edit.text.is_empty() && (edit.text.contains('\n') || !edit.range.is_empty()) {
+            let row = self.buffer.rope().char_to_line(edit.range.start);
+            self.prefix_code_input(row, &mut edit, false);
+        }
+        edit
+    }
+
     pub(crate) fn replace_user(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         self.replace_user_edit(
-            CursorEdit::replace(range, text.to_owned()),
+            self.text_input_edit(range, text.to_owned()),
             InputKind::Edit,
             cx,
         );

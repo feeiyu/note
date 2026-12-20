@@ -912,7 +912,11 @@ impl Editor {
         }
         let mut output = RegisterText::default();
         for (index, range) in ranges.into_iter().enumerate() {
-            output.push(index, self.buffer.rope().slice(range).chunks(), register);
+            if let Some(code) = self.code_selection_text(&range) {
+                output.push(index, [code.as_str()], register);
+            } else {
+                output.push(index, self.buffer.rope().slice(range).chunks(), register);
+            }
         }
         cx.write_to_clipboard(output.finish(register));
     }
@@ -936,11 +940,12 @@ impl Editor {
             ranges
                 .into_iter()
                 .map(|range| {
-                    let edit = CursorEdit::replace(range, value.to_owned());
                     if composing {
+                        let edit = CursorEdit::replace(range, value.to_owned());
                         self.plan_structural_input(&edit.range, value, edit.caret)
                             .map_or(edit, |(planned, _)| planned)
                     } else {
+                        let edit = self.text_input_edit(range, value.to_owned());
                         self.plan_user_edit(edit, self.vim.is_visual(), false)
                     }
                 })

@@ -663,24 +663,121 @@ impl Editor {
     }
 
     pub(crate) fn copy_code(&self, lines: Range<usize>, cx: &mut Context<Self>) {
-        // Keep whitespace and line endings, omitting only fences and quote containers.
         let rope = self.buffer.rope();
-        let depth = language::BlockPrefix::parse(&rope.line(lines.start).to_string())
-            .quote_markers
-            .len();
-        let mut code = String::new();
-        for row in lines.start + 1..lines.end.saturating_sub(1) {
-            let line = rope.line(row).to_string();
-            let prefix = language::BlockPrefix::parse(&line);
-            let start = prefix
-                .quote_markers
-                .iter()
-                .take(depth)
-                .next_back()
-                .map_or(0, |r| r.end);
-            code.push_str(&line[start..]);
+        let body = rope.line_to_char(lines.start + 1)..rope.line_to_char(lines.end - 1);
+        if body.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        } else {
+            self.copy_cursor_ranges(vec![body], None, cx);
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(code));
+    }
+
+    /// Only a selection wholly inside one rendered body represents code.
+    /// Cross-block and source-mode copies must retain the original Markdown.
+    pub(super) fn code_selection_text(&self, range: &Range<usize>) -> Option<String> {
+        if self.source_mode || range.is_empty() {
+            return None;
+        }
+        let snapshot = self.buffer.snapshot();
+        let rope = &snapshot.rope;
+        let first = rope.char_to_line(range.start);
+        let block = self.edit_block_context(&snapshot, first);
+        let body = block.fence_body_range(&snapshot)?;
+        if range.start < body.start
+            || range.end > body.end
+            || (block.quote_depth == 0 && block.fence_indent == 0)
+        {
+            return None;
+        }
+        let start = rope.char_to_byte(range.start);
+        let end = rope.char_to_byte(range.end);
+        let mut code = String::with_capacity(end - start);
+        let mut base = rope.line_to_byte(first);
+        for line in rope.lines_at(first) {
+            if base >= end {
+                break;
+            }
+            let line = std::borrow::Cow::from(line);
+            let source = line.trim_end_matches(['\r', '\n']);
+            let prefix = language::BlockPrefix::parse(source).in_quote(source, block.quote_depth);
+            let from = prefix
+                .code_body_start(source, &block)
+                .max(start.saturating_sub(base));
+            let to = line.len().min(end - base);
+            if from < to {
+                code.push_str(&line[from..to]);
+            }
+            base += line.len();
+        }
+        Some(code)
+    }
+
+    /// Convert visible code to source once, before the normal edit transaction.
+    /// A linewise Vim put targets a row boundary (possibly the closing fence),
+    /// so resolve the container at the originating caret, not the insertion.
+    pub(super) fn prefix_code_input(
+        &self,
+        row: usize,
+        edit: &mut editor_core::CursorEdit,
+        linewise: bool,
+    ) {
+        if self.source_mode || self.code_language.is_some() {
+            return;
+        }
+        let snapshot = self.buffer.snapshot();
+        let rope = &snapshot.rope;
+        let block = self.edit_block_context(&snapshot, row);
+        let Some(body) = block.fence_body_range(&snapshot) else {
+            return;
+        };
+        if body.is_empty()
+            && edit.range.is_empty()
+            && block.fence == Some(language::FenceRole::Open)
+        {
+            if linewise {
+                // Both p and P insert between the adjacent fences.
+                edit.range = body.clone();
+            }
+        } else if edit.range.start < body.start || edit.range.end > body.end {
+            return;
+        }
+        let Some(prefix) = block.fence_prefix(&snapshot) else {
+            return;
+        };
+        let range = &edit.range;
+        // The first prefix usually already exists (or is materialized by
+        // structural input). Select All and linewise puts supply whole rows.
+        let prefix_first = linewise || (!range.is_empty() && range.start == rope.line_to_char(row));
+        let ends_at_row_start = linewise || (!range.is_empty() && rope.char(range.end - 1) == '\n');
+        let caret_at_end = !linewise && edit.caret != 0;
+        if !prefix.is_empty() {
+            let mut text = String::with_capacity(edit.text.len());
+            for (i, line) in edit.text.split_inclusive('\n').enumerate() {
+                if prefix_first || i > 0 {
+                    text.push_str(&prefix);
+                }
+                text.push_str(line);
+            }
+            if !ends_at_row_start && text.ends_with('\n') {
+                text.push_str(&prefix);
+            }
+            // Prefixes contain only ASCII. A Vim put leaves the caret in
+            // the first row; normal text input leaves it after the payload.
+            if caret_at_end {
+                edit.caret += text.len() - edit.text.len();
+            } else if prefix_first {
+                edit.caret += prefix.len();
+            }
+            edit.text = text;
+        }
+        if !range.is_empty() && range.end == body.end {
+            // Keep the delimiter on a separate line and the caret in the body.
+            if !edit.text.ends_with('\n') {
+                edit.text.push_str(self.vim_eol_at(range.start));
+            } else if caret_at_end {
+                edit.caret -= if edit.text.ends_with("\r\n") { 2 } else { 1 };
+            }
+        }
     }
 
     pub(crate) fn paint_code_copy(
@@ -826,6 +923,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use crate::Editor;
+    use crate::basic_shortcut_tests::focused_editor;
     use gpui::{CursorStyle, IntoElement, TestAppContext, point, px, size};
 
     #[test]
@@ -927,6 +1025,176 @@ mod tests {
                 }
                 visual.update(|window, _| window.remove_window());
             }
+        }
+    }
+
+    #[gpui::test]
+    fn fenced_container_vim_open_keeps_quote_and_only_code_indent(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let source =
+            "> 引用块中的代码：\n>\n> ```python\n> def hello():\n>     print(\"Hello\")\n> ```";
+        for (keys, row) in [("o", 5), ("shift-o", 4)] {
+            let (editor, visual) = focused_editor(cx, source, |e| {
+                e.vim.set_mode(Some(vim::Mode::Normal));
+                e.cursor = e.line_end(4) - 1;
+                e.anchor = e.cursor;
+            });
+            visual.simulate_keystrokes(keys);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().line(row), ">     \n");
+                assert_eq!(e.cursor, e.line_end(row));
+                assert_eq!(e.vim.mode(), Some(vim::Mode::Insert));
+            });
+            visual.simulate_input("pass");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().line(row), ">     pass\n");
+                assert!(language::local_block_context(&e.buffer.snapshot(), row).closed_fence);
+            });
+            visual.simulate_keystrokes("escape u");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), source)
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn fenced_container_paste_materializes_each_body_row(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        for (item, prefix, body) in [
+            ("- item", "  ", "  \r\n"),
+            ("- item", "  ", "\r\n"),
+            ("> - item", ">   ", "> \r\n"),
+            ("> quote", "> ", ">\r\n"),
+            ("- item", "  > ", ""),
+        ] {
+            let source = format!("{item}\r\n{prefix}```rust\r\n{body}{prefix}```");
+            let (editor, visual) = focused_editor(cx, &source, |e| {
+                e.cursor = e.line_end(if body.is_empty() { 1 } else { 2 });
+                e.anchor = e.cursor;
+            });
+            visual.update(|_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("中\r\n\r\n\t> x".into()))
+            });
+            visual.simulate_keystrokes("ctrl-v");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(
+                    e.buffer.rope().to_string(),
+                    format!("{item}\r\n{prefix}```rust\r\n{prefix}中\r\n{prefix}\r\n{prefix}\t> x\r\n{prefix}```")
+                );
+                assert_eq!(e.cursor, e.line_end(4));
+                for row in 2..=4 {
+                    assert!(e.project_row(row, 0).1.rich.code);
+                }
+            });
+            visual.simulate_keystrokes("ctrl-z");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), source)
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn fenced_container_copy_and_replace_use_visible_code(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        for (item, prefix) in [("- item", "  "), ("> - item", ">   "), ("- item", "  > ")] {
+            let body = format!("{prefix}def hello():\n{prefix}  print('中')\n{prefix}> x\n");
+            let source = format!("{item}\n{prefix}```python\n{body}{prefix}```");
+            let code = "def hello():\n  print('中')\n> x\n";
+            let (editor, visual) = focused_editor(cx, &source, |e| {
+                e.cursor = e.line_end(3);
+                e.anchor = e.cursor;
+                crate::selection::wait_for_selection_index(e);
+            });
+            visual.simulate_resize(size(px(800.), px(600.)));
+            let button = editor.read_with(visual, |e, _| {
+                e.painted
+                    .iter()
+                    .find_map(|row| row.code_copy_bounds(&e.typography.document))
+                    .unwrap()
+                    .center()
+            });
+            visual.simulate_click(button, Default::default());
+            visual.update(|_, cx| {
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), code);
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("old".into()));
+            });
+            visual.simulate_keystrokes("ctrl-a ctrl-c");
+            visual.update(|_, cx| {
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), code)
+            });
+            visual.simulate_keystrokes("ctrl-v");
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), source);
+                assert_eq!(e.cursor, e.line_end(4));
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn fenced_container_partial_copy_and_plain_paste_respect_selection_edges(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(theme::init);
+        let source = "> - item\r\n>   ```\r\n>   前中\r\n>     尾巴\r\n>   ```";
+        for raw in [false, true] {
+            let (editor, visual) = focused_editor(cx, source, |e| {
+                e.source_mode = raw;
+                e.anchor = e.line_end(2) - 1;
+                e.cursor = e.line_end(3) - 1;
+            });
+            visual.simulate_keystrokes("ctrl-c");
+            visual.update(|_, cx| {
+                let expected = if raw {
+                    "中\r\n>     尾"
+                } else {
+                    "中\r\n  尾"
+                };
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected);
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("甲\r\n乙".into()));
+            });
+            visual.simulate_keystrokes("ctrl-shift-v");
+            editor.read_with(visual, |e, _| {
+                let expected = if raw { "甲\r\n乙" } else { "甲\r\n>   乙" };
+                assert_eq!(
+                    e.buffer.rope().to_string(),
+                    source.replace("中\r\n>     尾", expected)
+                );
+                assert_eq!(e.cursor, e.line_end(3) - 1);
+            });
+            visual.simulate_keystrokes("ctrl-z ctrl-a ctrl-a ctrl-c");
+            visual.update(|_, cx| {
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), source)
+            });
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn fenced_container_vim_linewise_yank_and_put_round_trip(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let source = "> - item\n>   ```\n>     中\n>   ```";
+        for (key, row) in [("p", 3), ("shift-p", 2)] {
+            let (editor, visual) = focused_editor(cx, source, |e| {
+                e.vim.set_mode(Some(vim::Mode::Normal));
+                e.cursor = e.line_end(2) - 1;
+                e.anchor = e.cursor;
+            });
+            visual.simulate_keystrokes("y y");
+            visual.update(|_, cx| {
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "  中\n")
+            });
+            visual.simulate_keystrokes(key);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(
+                    e.buffer.rope().to_string(),
+                    "> - item\n>   ```\n>     中\n>     中\n>   ```"
+                );
+                assert_eq!(e.cursor, e.line_end(row) - 1);
+            });
+            visual.update(|window, _| window.remove_window());
         }
     }
 
@@ -1973,6 +2241,86 @@ mod tests {
             assert_eq!(editor.buffer.rope().slice(range).to_string(), "rust");
             assert_eq!(choices, vec!["rust"]);
         });
+    }
+
+    #[gpui::test]
+    fn indented_fence_draft_keeps_its_column_and_pairs_inside_the_item(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        for (before, opening, continuation, marker, info, after) in [
+            ("- item\n", "  ", "  ", "```", "", ""),
+            ("- item\n", "  ", "  ", "```", "rust", "\n- next"),
+            ("1. item\n", "   ", "   ", "~~~", "rust", "\n2. next"),
+            (
+                "- outer\n  - inner\n",
+                "    ",
+                "    ",
+                "````",
+                "rust",
+                "\n  - next",
+            ),
+            ("> - item\r\n", ">   ", ">   ", "```", "p", "\r\n> - next"),
+            ("- item\n", "  > ", "  > ", "```", "", ""),
+            ("", "- ", "  ", "```", "rust", ""),
+        ] {
+            let eol = if before.ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let row = before.lines().count();
+            let source = format!("{before}{opening}{}{after}", &marker[..2]);
+            let (editor, visual) = focused_editor(cx, &source, |e| {
+                e.cursor = e.line_end(row);
+                e.anchor = e.cursor;
+            });
+            visual.simulate_resize(size(px(800.), px(600.)));
+            let marker_position = |e: &Editor| {
+                let line = e.painted.iter().find(|r| r.row == row).unwrap();
+                let start = e.buffer.rope().line_to_byte(row) + opening.len();
+                (line.position(start), line.position(start + 1))
+            };
+            let baseline = editor.read_with(visual, |e, _| marker_position(e));
+            for ch in marker[2..].chars().chain(info.chars()) {
+                visual.simulate_input(&ch.to_string());
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(marker_position(e), baseline, "{source:?}, {ch}");
+                    assert_eq!(e.cursor, e.line_end(row));
+                });
+            }
+            visual.simulate_keystrokes("enter");
+            let language = if info == "p" { "python" } else { info };
+            let suffix = if after.is_empty() { eol } else { after };
+            let expected = format!(
+                "{before}{opening}{marker}{language}{eol}{continuation}{eol}{continuation}{marker}{suffix}"
+            );
+            editor.read_with(visual, |e, _| {
+                assert_eq!(e.buffer.rope().to_string(), expected);
+                assert_eq!(e.cursor, e.line_end(row + 1));
+                let body = &e
+                    .painted
+                    .iter()
+                    .find(|line| line.row == row + 1)
+                    .unwrap()
+                    .projection
+                    .rich;
+                assert!(
+                    body.code && body.block.closed_fence && body.block.list_depth > 0,
+                    "{source:?}"
+                );
+                assert!(body.text.is_empty(), "{source:?}: {:?}", body.text);
+                // The language overlay maps to the opener, not a document row.
+                assert!(!e.painted.iter().any(
+                    |line| line.language.is_none() && (line.row == row || line.row == row + 2)
+                ));
+            });
+            visual.simulate_input("中");
+            editor.read_with(visual, |e, _| {
+                let body = e.project_row(row + 1, 0).1.rich;
+                assert!(body.code && body.block.closed_fence);
+                assert_eq!(body.text, "中");
+            });
+            visual.update(|window, _| window.remove_window());
+        }
     }
 
     #[gpui::test]

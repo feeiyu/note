@@ -323,20 +323,26 @@ impl Projection {
     }
 
     /// Keep source glyphs literal while still painting an enclosing quote.
-    pub fn container_text(source: &str, context: &BlockContext, dim: Option<Range<usize>>) -> Self {
+    pub fn container_text(source: &str, context: &BlockContext) -> Self {
         let prefix = BlockPrefix::parse(source);
         let start = prefix.quote_prefix(source).len();
         let mut result = Self::with_quote(source, &prefix, context);
         result.indent = result.outer_quote_indent;
         result.prefix_end = start;
-        let mut from = start;
+        result.append(&source[start..], start..source.len(), source, Style::Text);
+        result
+    }
+
+    /// Until confirmation, the delimiter is literal text at the same
+    /// position as the first tick. Layout already accounts for indentation.
+    pub fn fence_draft(source: &str, context: &BlockContext, dim: Option<Range<usize>>) -> Self {
+        let mut prefix = BlockPrefix::parse(source);
+        let mut result = Self::with_quote(source, &prefix, context);
+        result.indent = prefix.indent;
+        result.apply_list_markers(source, &mut prefix, context.list_depth);
+        result.append_list_body_spaces(source, &prefix);
+        let mut from = prefix.content_start;
         if let Some(dim) = dim {
-            result.append(
-                &source[from..dim.start],
-                from..dim.start,
-                source,
-                Style::Text,
-            );
             result.append(&source[dim.clone()], dim.clone(), source, Style::Comment);
             from = dim.end;
         }

@@ -1468,9 +1468,8 @@ fn block_context_raw<'a>(
             "fenced_code_block" => {
                 fence = Some(current);
                 block.in_fence = true;
-                block.fence_indent =
-                    BlockPrefix::parse(&line_window(snapshot, current.start_position().row, 0))
-                        .indent;
+                let opening = line_window(snapshot, current.start_position().row, 0);
+                block.fence_indent = BlockPrefix::parse(&opening).fence_indent(&opening);
                 let mut cursor = current.walk();
                 let markers: Vec<_> = current
                     .children(&mut cursor)
@@ -2166,6 +2165,7 @@ mod tests {
                 "    code",
             ),
             ("> - item\n>   ```\n>     code\n>   ```\n", 1, 2, "  code"),
+            ("> 12. ```\n>       code\n>     ```\n", 0, 4, "  code"),
             ("```\n    code\n```\n", 0, 0, "    code"),
         ] {
             let snapshot = Buffer::new(Rope::from_str(source)).snapshot();

@@ -619,7 +619,10 @@ impl Editor {
                         value.insert_str(0, eol);
                     }
                     return if visual_line || linewise {
-                        CursorEdit::with_caret(range, value, 0)
+                        let row = rope.char_to_line(range.start);
+                        let mut edit = CursorEdit::with_caret(range, value, 0);
+                        self.prefix_code_input(row, &mut edit, visual_line);
+                        edit
                     } else {
                         self.plan_character_paste(range, value)
                     };
@@ -638,7 +641,9 @@ impl Editor {
                         .chars()
                         .take_while(|ch| !matches!(ch, '\r' | '\n') && ch.is_whitespace())
                         .count();
-                    CursorEdit::with_caret(at..at, value, indent + prefix)
+                    let mut edit = CursorEdit::with_caret(at..at, value, indent + prefix);
+                    self.prefix_code_input(row, &mut edit, true);
+                    edit
                 } else {
                     let at = if before {
                         e.head
@@ -666,7 +671,7 @@ impl Editor {
     }
 
     fn plan_character_paste(&self, range: Range<usize>, value: String) -> CursorEdit {
-        let mut edit = self.plan_user_edit(CursorEdit::replace(range, value), true, false);
+        let mut edit = self.plan_user_edit(self.text_input_edit(range, value), true, false);
         let rope = Rope::from_str(&edit.text);
         edit.caret = text::grapheme_boundary(&rope, edit.caret, false);
         edit

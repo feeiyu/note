@@ -904,7 +904,10 @@ mod tests {
                     let expected = match command {
                         Command::Copy => source.to_owned(),
                         Command::Cut => source.replace(selected, ""),
-                        Command::Paste | Command::PastePlainText => source.replace(selected, "new"),
+                        // Replacing a code body must not join its closing fence.
+                        Command::Paste | Command::PastePlainText => {
+                            source.replace(selected.trim_end_matches('\n'), "new")
+                        }
                         _ => unreachable!(),
                     };
                     editor.poll_select_all(cx);
