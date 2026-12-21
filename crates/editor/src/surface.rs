@@ -3968,7 +3968,7 @@ mod tests {
     fn code_copy_click_preserves_selection_and_does_not_start_drag(cx: &mut TestAppContext) {
         use gpui::{IntoElement, MouseButton, MouseDownEvent};
         cx.update(theme::init);
-        let source = "```rust\nlet x = 1;\n```\n";
+        let source = "```rust\nlet x = 1;\n```\nafter";
         let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
         visual.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
             editor.clone().into_any_element()
@@ -3991,7 +3991,7 @@ mod tests {
                 );
                 assert_eq!(
                     cx.read_from_clipboard().unwrap().text().unwrap(),
-                    "let x = 1;\n"
+                    "```rust\nlet x = 1;\n```"
                 );
                 assert_eq!(editor.selection(), selection);
                 assert!(editor.selection_drag.is_none());

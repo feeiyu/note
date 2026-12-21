@@ -552,7 +552,7 @@ mod tests {
             capture_preview(cx);
         });
 
-        let code = "  let 中文 = 1;\n\n";
+        let code = "```rust\n  let 中文 = 1;\n\n```";
         let image = "![Picture](sticky-image.svg)";
         for (attachment, media_source, rotated) in [
             (image, image, false),
@@ -562,7 +562,7 @@ mod tests {
                 true,
             ),
         ] {
-            let source = format!("Above\n\n```rust\n{code}```\n\n{attachment}\n\nAfter\n");
+            let source = format!("Above\n\n{code}\n\n{attachment}\n\nAfter\n");
             let limits = drawing::Limits::default();
             let mut scene = drawing::excalidraw::decode(
                 include_bytes!("../../../tests/fixtures/drawings/markdown-sticky.excalidraw"),

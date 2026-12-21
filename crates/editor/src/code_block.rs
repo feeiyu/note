@@ -664,12 +664,8 @@ impl Editor {
 
     pub(crate) fn copy_code(&self, lines: Range<usize>, cx: &mut Context<Self>) {
         let rope = self.buffer.rope();
-        let body = rope.line_to_char(lines.start + 1)..rope.line_to_char(lines.end - 1);
-        if body.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-        } else {
-            self.copy_cursor_ranges(vec![body], None, cx);
-        }
+        let source = rope.line_to_char(lines.start)..self.line_end(lines.end - 1);
+        cx.write_to_clipboard(ClipboardItem::new_string(rope.slice(source).to_string()));
     }
 
     /// Only a selection wholly inside one rendered body represents code.
@@ -1096,11 +1092,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fenced_container_copy_and_replace_use_visible_code(cx: &mut TestAppContext) {
+    fn copy_button_includes_fences_and_select_all_copies_body(cx: &mut TestAppContext) {
         cx.update(theme::init);
-        for (item, prefix) in [("- item", "  "), ("> - item", ">   "), ("- item", "  > ")] {
+        for (item, prefix) in [
+            ("before", ""),
+            ("- item", "  "),
+            ("> - item", ">   "),
+            ("- item", "  > "),
+        ] {
             let body = format!("{prefix}def hello():\n{prefix}  print('中')\n{prefix}> x\n");
-            let source = format!("{item}\n{prefix}```python\n{body}{prefix}```");
+            let block = format!("{prefix}```python\n{body}{prefix}```");
+            let source = format!("{item}\n{block}");
             let code = "def hello():\n  print('中')\n> x\n";
             let (editor, visual) = focused_editor(cx, &source, |e| {
                 e.cursor = e.line_end(3);
@@ -1117,7 +1119,7 @@ mod tests {
             });
             visual.simulate_click(button, Default::default());
             visual.update(|_, cx| {
-                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), code);
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), block);
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string("old".into()));
             });
             visual.simulate_keystrokes("ctrl-a ctrl-c");
@@ -3320,16 +3322,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn copy_button_copies_only_code_without_editing(cx: &mut TestAppContext) {
+    fn copy_button_copies_fenced_source_without_editing(cx: &mut TestAppContext) {
         cx.update(theme::init);
-        for (source, expected) in [
-            (
-                "```rust\n  let 中文 = 1;\n\n```\nafter",
-                "  let 中文 = 1;\n\n",
-            ),
-            ("~~~\r\n\ttext\r\n~~~", "\ttext\r\n"),
-            ("> ```text\n>   quoted\n> ```", "  quoted\n"),
-            ("```\n```", ""),
+        for source in [
+            "```rust\n  let 中文 = 1;\n\n```",
+            "~~~\r\n\ttext\r\n~~~",
+            "> ```text\n>   quoted\n> ```",
+            "```\n```",
         ] {
             let (editor, visual) =
                 cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
@@ -3347,13 +3346,7 @@ mod tests {
                     assert_eq!(editor.surface_cursor(target), CursorStyle::PointingHand);
                     let selection = editor.selection();
                     editor.copy_code(editor.code_copy_at(target).unwrap(), cx);
-                    assert_eq!(
-                        cx.read_from_clipboard()
-                            .and_then(|item| item.text())
-                            .unwrap_or_default(),
-                        expected,
-                        "{source}"
-                    );
+                    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), source);
                     assert_eq!(editor.selection(), selection);
                     assert_eq!(editor.buffer.rope().to_string(), source);
                     assert!(!editor.is_dirty());
