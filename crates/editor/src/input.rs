@@ -148,7 +148,7 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
-        if self.menu_key(&key.key, cx) {
+        if self.menu_key(&key.key, window, cx) {
             cx.stop_propagation();
             return;
         }

@@ -1933,8 +1933,8 @@ fn context_menu_keyboard_formats_and_keeps_undo_redo(cx: &mut TestAppContext) {
             editor.open_menu(point(px(0.), px(0.)), window, cx);
             editor.anchor = 0;
             editor.cursor = 5;
-            assert!(editor.menu_key("right", cx));
-            assert!(editor.menu_key("enter", cx));
+            assert!(editor.menu_key("right", window, cx));
+            assert!(editor.menu_key("enter", window, cx));
             assert!(editor.context_menu.is_none());
             assert_eq!(editor.buffer.rope().to_string(), "**hello**");
             // Removing Undo/Redo from the menu must not remove their commands.
@@ -1943,10 +1943,10 @@ fn context_menu_keyboard_formats_and_keeps_undo_redo(cx: &mut TestAppContext) {
             editor.execute(crate::interaction::Command::Redo, cx);
             assert_eq!(editor.buffer.rope().to_string(), "**hello**");
             editor.open_menu(point(px(0.), px(0.)), window, cx);
-            editor.menu_key("right", cx);
-            editor.menu_key("escape", cx);
+            editor.menu_key("right", window, cx);
+            editor.menu_key("escape", window, cx);
             assert!(editor.context_menu.is_some());
-            editor.menu_key("escape", cx);
+            editor.menu_key("escape", window, cx);
             assert!(editor.context_menu.is_none());
         });
     });

@@ -11,11 +11,24 @@ const TABLE_TOOLBAR_DELAY: Duration = Duration::from_millis(200);
 
 pub(crate) struct ContextMenu {
     position: Point<Pixels>,
-    image: Option<ImageAction>,
+    target: MenuTarget,
     selected: usize,
     scroll: ScrollHandle,
     submenu: Option<usize>,
     submenu_scroll: ScrollHandle,
+}
+
+enum MenuTarget {
+    Document(Option<ImageAction>),
+    Mermaid(Range<usize>),
+}
+
+#[derive(Clone, Copy)]
+enum MermaidAction {
+    ViewSource,
+    Expand,
+    CopySource,
+    CopyImage,
 }
 
 #[derive(Clone, Copy)]
@@ -30,12 +43,15 @@ enum MenuGroup {
 enum MenuAction {
     Command(Command),
     Group(MenuGroup),
+    Mermaid(MermaidAction),
 }
 
 type MenuItem = (&'static str, ui::Icon, MenuAction);
 
 fn menu_separator(index: usize, action: MenuAction, child: bool) -> bool {
-    if !child {
+    if let MenuAction::Mermaid(action) = action {
+        matches!(action, MermaidAction::CopySource)
+    } else if !child {
         index == 3 || index == 7
     } else {
         matches!(
@@ -418,6 +434,22 @@ impl Editor {
 
     fn menu_items(&self) -> Vec<MenuItem> {
         use ui::Icon;
+        let target = self.context_menu.as_ref().map(|menu| &menu.target);
+        if let Some(MenuTarget::Mermaid(..)) = target {
+            use MenuAction::Mermaid;
+            use MermaidAction::*;
+            return vec![
+                (
+                    t!("media.view_source"),
+                    Icon::PreviewCode,
+                    Mermaid(ViewSource),
+                ),
+                (t!("media.expand_preview"), Icon::Maximize, Mermaid(Expand)),
+                (t!("media.copy_source"), Icon::Copy, Mermaid(CopySource)),
+                (t!("media.copy_image"), Icon::Image, Mermaid(CopyImage)),
+            ];
+        }
+
         let mut items = Vec::new();
         if self.is_markdown() {
             items.extend([
@@ -444,11 +476,11 @@ impl Editor {
             command(t!("editor.paste"), Icon::Clipboard, Command::Paste),
             command(t!("editor.select_all"), Icon::SelectAll, Command::SelectAll),
         ]);
-        if let Some(action) = self.context_menu.as_ref().and_then(|menu| menu.image) {
+        if let Some(MenuTarget::Document(Some(action))) = target {
             items.push(command(
                 t!(action.label_key()),
                 Icon::Image,
-                Command::Images(action),
+                Command::Images(*action),
             ));
         }
         if self.comment_selection_chars().is_some() {
@@ -593,21 +625,32 @@ impl Editor {
         window.focus(&self.focus, cx);
         self.selection_drag = None;
         self.table_interaction.cancel_pointer();
-        let image = self
-            .image_action_at(position)
-            .filter(|action| action.available(settings::get(cx)));
-        if let Some(hit) = self.mouse_hit(position) {
-            let selection = self.selection();
-            if selection.is_empty()
-                || hit.insertion < selection.start
-                || hit.insertion > selection.end
-            {
-                self.move_cursor(hit.caret, false, cx);
+        let diagram = self
+            .painted
+            .iter()
+            .filter_map(|row| row.diagram.as_ref())
+            .find(|preview| preview.bounds.contains(&position));
+        let target = if let Some(preview) = diagram {
+            // Moving the caret here can replace the clicked preview with its source.
+            MenuTarget::Mermaid(preview.diagram.bytes.clone())
+        } else {
+            let image = self
+                .image_action_at(position)
+                .filter(|action| action.available(settings::get(cx)));
+            if let Some(hit) = self.mouse_hit(position) {
+                let selection = self.selection();
+                if selection.is_empty()
+                    || hit.insertion < selection.start
+                    || hit.insertion > selection.end
+                {
+                    self.move_cursor(hit.caret, false, cx);
+                }
             }
-        }
+            MenuTarget::Document(image)
+        };
         self.context_menu = Some(ContextMenu {
             position,
-            image,
+            target,
             selected: 0,
             scroll: ScrollHandle::new(),
             submenu: None,
@@ -616,7 +659,80 @@ impl Editor {
         cx.notify();
     }
 
-    pub(crate) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    // Resolve the same block after a redraw so a render that finishes while
+    // the menu is open immediately enables the image actions.
+    fn menu_diagram(&self) -> Option<&crate::mermaid::DiagramPaint> {
+        let MenuTarget::Mermaid(bytes) = &self.context_menu.as_ref()?.target else {
+            return None;
+        };
+        self.painted
+            .iter()
+            .filter_map(|row| row.diagram.as_ref())
+            .find(|preview| preview.diagram.bytes == *bytes)
+    }
+
+    fn activate_menu_item(
+        &mut self,
+        index: usize,
+        action: MenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            MenuAction::Group(_) => {
+                if let Some(menu) = self.context_menu.as_mut() {
+                    menu.selected = index;
+                    menu.submenu = Some(0);
+                }
+            }
+            MenuAction::Command(command) => self.execute(command, cx),
+            MenuAction::Mermaid(action) => self.activate_mermaid_item(action, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn activate_mermaid_item(
+        &mut self,
+        action: MermaidAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preview) = self.menu_diagram() else {
+            self.context_menu = None;
+            return;
+        };
+        let diagram = &preview.diagram;
+        match action {
+            MermaidAction::ViewSource => {
+                if self.can_edit_preview() {
+                    self.begin_preview_edit(
+                        crate::media::PreviewBlock::Mermaid(diagram.lines.clone()),
+                        diagram.content_start,
+                        cx,
+                    );
+                }
+            }
+            MermaidAction::Expand => {
+                let Some(image) = preview.image() else { return };
+                self.open_mermaid_inspector(diagram.clone(), image, window, cx);
+            }
+            MermaidAction::CopySource => {
+                cx.write_to_clipboard(ClipboardItem::new_string(diagram.source.to_string()));
+            }
+            MermaidAction::CopyImage => {
+                let Some(image) = preview.image() else { return };
+                ui::copy_image(image.image, cx);
+            }
+        }
+        self.context_menu = None;
+    }
+
+    pub(crate) fn menu_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.context_menu.is_none() {
             return false;
         }
@@ -645,10 +761,9 @@ impl Editor {
                 let action = menu
                     .submenu
                     .map_or(items[menu.selected].2, |i| children[i].2);
-                match action {
-                    MenuAction::Group(_) => menu.submenu = Some(0),
-                    MenuAction::Command(command) => self.execute(command, cx),
-                }
+                let index = menu.selected;
+                self.activate_menu_item(index, action, window, cx);
+                return true;
             }
             _ => {}
         }
@@ -661,9 +776,20 @@ impl Editor {
         let menu = self.context_menu.as_ref()?;
         let bounds = self.popup_bounds()?;
         let items = self.menu_items();
-        // Reserve room for both panels, including in narrow editor panes.
+        let has_image = self
+            .menu_diagram()
+            .and_then(|preview| preview.image())
+            .is_some();
+        let panels = if items
+            .iter()
+            .any(|item| matches!(item.2, MenuAction::Group(_)))
+        {
+            2.
+        } else {
+            1.
+        };
         let width = ui::scaled(184., cx)
-            .min((bounds.size.width - px(8.)) / 2.)
+            .min((bounds.size.width - px(8.)) / panels)
             .max(px(1.));
         let height =
             (menu_row_offset(&items, items.len(), false, cx) + ui::scaled(8., cx) + px(2.))
@@ -754,6 +880,13 @@ impl Editor {
                                 }
                                 _ => false,
                             };
+                            let unavailable = !has_image
+                                && matches!(
+                                    action,
+                                    MenuAction::Mermaid(
+                                        MermaidAction::Expand | MermaidAction::CopyImage
+                                    )
+                                );
                             let row = div()
                                 .id((
                                     if child {
@@ -784,6 +917,7 @@ impl Editor {
                                 .overflow_hidden()
                                 .when(selected == index, |row| row.bg(rgb(theme.menu_selected)))
                                 .map(ui::menu_item(&theme, checked))
+                                .when(unavailable, |row| row.opacity(0.5).cursor_default())
                                 .child(match action {
                                     MenuAction::Command(Command::Heading(level)) => div()
                                         .w(ui::u(16.))
@@ -816,17 +950,8 @@ impl Editor {
                                 }))
                                 .on_click(cx.listener(move |editor, _, window, cx| {
                                     cx.stop_propagation();
-                                    match action {
-                                        MenuAction::Command(command) => editor.execute(command, cx),
-                                        MenuAction::Group(_) => {
-                                            if let Some(menu) = editor.context_menu.as_mut() {
-                                                menu.selected = index;
-                                                menu.submenu = Some(0);
-                                            }
-                                            cx.notify();
-                                        }
-                                    }
                                     window.focus(&editor.focus, cx);
+                                    editor.activate_menu_item(index, action, window, cx);
                                 }));
                             div()
                                 .flex_none()
@@ -1313,6 +1438,88 @@ impl Editor {
 mod tests {
     use super::Editor;
     use gpui::{TestAppContext, point, px, size};
+
+    #[gpui::test]
+    fn mermaid_menu_targets_the_preview_and_preserves_selection(cx: &mut TestAppContext) {
+        use gpui::{ClipboardEntry, Focusable, MouseButton, VisualTestContext};
+
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+            settings::update(cx, |s| {
+                s.language = settings::Language::SimplifiedChinese;
+                s.preview_edit.triggers.caret = true;
+            });
+        });
+        let source = "正文\n\n```mermaid\nflowchart LR\nA-->B\n```\n";
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
+        visual.simulate_resize(size(px(800.), px(600.)));
+        editor.update(visual, |editor, cx| {
+            editor.cursor = 2;
+            editor.poll_media(cx);
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let (center, image) = editor.read_with(visual, |editor, _| {
+            let preview = editor
+                .painted
+                .iter()
+                .find_map(|row| row.diagram.as_ref())
+                .unwrap();
+            (preview.bounds.center(), preview.image().unwrap())
+        });
+        let open = |visual: &mut VisualTestContext| {
+            visual.simulate_mouse_down(center, MouseButton::Right, Default::default());
+            visual.simulate_mouse_up(center, MouseButton::Right, Default::default());
+        };
+        open(visual);
+        editor.read_with(visual, |editor, _| {
+            let labels: Vec<_> = editor.menu_items().into_iter().map(|item| item.0).collect();
+            assert_eq!(labels, ["查看源码", "放大预览", "复制源码", "复制图片"]);
+            assert_eq!(editor.selection(), 0..2);
+            assert!(editor.preview_edit.is_none());
+        });
+        visual.simulate_keystrokes("down down enter");
+        visual.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "flowchart LR\nA-->B\n"
+            );
+        });
+
+        open(visual);
+        let copy = visual.debug_bounds("menu-command-3").unwrap();
+        visual.simulate_click(copy.center(), Default::default());
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            let item = cx.read_from_clipboard().unwrap();
+            let [ClipboardEntry::Image(png)] = item.entries.as_slice() else {
+                panic!("expected a single clipboard image");
+            };
+            assert_eq!(png.format, gpui::ImageFormat::Png);
+            let decoded = png.to_image_data(cx.svg_renderer()).unwrap();
+            assert_eq!(decoded.size(0), image.image.size(0));
+            assert_eq!(decoded.as_bytes(0), image.image.as_bytes(0));
+            assert_eq!(editor.read(cx).selection(), 0..2);
+        });
+
+        open(visual);
+        let expand = visual.debug_bounds("menu-command-1").unwrap();
+        visual.simulate_click(expand.center(), Default::default());
+        visual.update(|window, cx| {
+            let viewer = editor.read(cx).inspector_view().unwrap();
+            assert!(viewer.read(cx).focus_handle(cx).is_focused(window));
+        });
+        visual.simulate_keystrokes("escape");
+        open(visual);
+        visual.simulate_keystrokes("enter");
+        editor.read_with(visual, |editor, _| {
+            assert!(editor.preview_edit_mode_at(2).is_some());
+            assert_eq!(editor.cursor, editor.buffer.rope().line_to_char(3));
+            assert!(!editor.is_dirty());
+        });
+    }
 
     #[gpui::test]
     fn image_menu_translates_actions_and_hides_disabled_uploads(cx: &mut TestAppContext) {

@@ -35,6 +35,7 @@ drawing = { path = "crates/drawing" }
 drawing_ui = { path = "crates/drawing_ui" }
 
 anyhow = "1"
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 async-channel = "2"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
