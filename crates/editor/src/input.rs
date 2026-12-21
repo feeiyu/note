@@ -307,7 +307,8 @@ impl Editor {
                     if !select && self.code_block_vertical(key.key == "down", window, cx) => {}
                 "down"
                     if !select
-                        && (self.exit_trailing_image(cx) || self.exit_trailing_code_block(cx)) => {}
+                        && (self.exit_trailing_preview(cx)
+                            || self.exit_trailing_code_block(cx)) => {}
                 "up" | "down" => {
                     let down = key.key == "down";
                     // No adjacent display line: select the rest of this line

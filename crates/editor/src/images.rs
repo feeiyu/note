@@ -307,38 +307,6 @@ impl Editor {
         }
         Some(position)
     }
-
-    /// Like Down from a trailing code block, create a missing outside input
-    /// line only when Down would otherwise finish inside a trailing image.
-    pub(crate) fn exit_trailing_image(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.source_mode
-            || self.loading
-            || !self.selection().is_empty()
-            || !self.in_image_preview(self.cursor)
-        {
-            return false;
-        }
-        let target = self.vertical_position(true);
-        if !self.in_image_preview(target) || self.skip_image_previews(target, true).is_some() {
-            return false;
-        }
-        let before = self.buffer.snapshot();
-        let end = before.rope.len_chars();
-        let last = before.rope.len_lines() - 1;
-        let eol = if last > 0 && before.rope.line(last - 1).to_string().ends_with("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        // This inserts after the image, not into its hidden source. Use the
-        // normal edit publication/undo path without the preview typing guard.
-        let edit = self.buffer.replace(end..end, eol);
-        self.cursor = self.buffer.rope().len_chars();
-        self.anchor = self.cursor;
-        self.marked = None;
-        self.publish_edit(&before, edit, cx);
-        true
-    }
 }
 
 #[cfg(test)]
@@ -452,10 +420,10 @@ mod tests {
         editor.update(cx, |e, cx| {
             e.cursor = 6;
             e.anchor = 0;
-            assert!(!e.exit_trailing_image(cx));
+            assert!(!e.exit_trailing_preview(cx));
             e.anchor = e.cursor;
             e.source_mode = true;
-            assert!(!e.exit_trailing_image(cx));
+            assert!(!e.exit_trailing_preview(cx));
             assert_eq!(e.buffer.rope().to_string(), source);
         });
     }

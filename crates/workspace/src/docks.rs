@@ -905,10 +905,10 @@ impl Workspace {
                                     .element(rgb(theme.muted).into()),
                                 ),
                         )
-                        .child(div().flex_1().child(match target {
+                        .child(div().flex_1().child(ui::menu_label(match target {
                             PanelPosition::Left => i18n::t!("workspace.dock_left"),
                             PanelPosition::Right => i18n::t!("workspace.dock_right"),
-                        }))
+                        })))
                         .child(
                             div()
                                 .size(ui::u(16.))

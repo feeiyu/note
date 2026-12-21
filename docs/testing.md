@@ -105,7 +105,7 @@ Note 固定使用 [Typst 0.15.1 的 Note 分支](https://github.com/feeiyu/typst
 | 工具 | 保留原因 / GPUI 的边界 |
 | --- | --- |
 | `code_block_flicker.py`、`cursor_smoke.py` | 连续真实帧中的像素稳定性、变形光标轨迹；headless 状态正确不保证实际呈现不闪烁 |
-| `theme_smoke.py`、`chrome_theme_smoke.py`、`inspector_toolbar_smoke.py` | GPU 最终颜色、字形墨迹与图标像素对齐；布局矩形和主题常量不等同最终像素 |
+| `theme_smoke.py`、`chrome_theme_smoke.py`、`inspector_toolbar_smoke.py`、`menu_alignment_smoke.py` | GPU 最终颜色、字形墨迹与图标像素对齐；布局矩形和主题常量不等同最终像素 |
 | `mermaid_smoke.py` | 实际图像上屏、错误恢复后的画面、完成渲染后的 GPU 资源淘汰 |
 | `window_frame_smoke.py`、`window_gestures_smoke.py` | EWMH 最大化/最小化、X11 原生拖拽/缩放与合成器阅读位置 |
 | `image_paste_smoke.py` | 外部 xclip 所有者到应用的原生 PNG 剪贴板传输；GPUI 测试剪贴板不验证该协议 |

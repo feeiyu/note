@@ -1,6 +1,6 @@
 //! Shared UI units, following Zed's rem-based UI sizing. Never change platform
 //! scale_factor: display DPI and event coordinates remain owned by GPUI.
-use gpui::{App, Font, Pixels, Rems, Window, px, rems};
+use gpui::{App, Font, IntoElement, Pixels, Rems, RenderOnce, SharedString, Window, px, rems};
 
 /// Shared baseline height for dock headers and the document tab strip.
 pub const PANEL_HEADER_HEIGHT: f32 = 35.;
@@ -17,6 +17,49 @@ pub fn scale(cx: &App) -> f32 {
 /// Canvas geometry and hit regions use pixels calculated from the same scale.
 pub fn scaled(value: f32, cx: &App) -> Pixels {
     px(value * scale(cx))
+}
+
+/// Center single-line menu text against icons without moving the row's hitbox.
+pub fn menu_label(text: impl Into<SharedString>) -> impl IntoElement {
+    MenuLabel(text.into())
+}
+
+#[derive(IntoElement)]
+struct MenuLabel(SharedString);
+
+impl RenderOnce for MenuLabel {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        use gpui::{div, prelude::*};
+
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let system = window.text_system();
+        let offset = if self.0.is_ascii() {
+            // Keep Latin labels and key hints on a consistent capital-letter
+            // baseline, even for faces with large descenders.
+            let font = system.resolve_font(&style.font());
+            let cap = system.cap_height(font, size);
+            if cap > px(0.) {
+                (cap - system.ascent(font, size) + system.descent(font, size).abs()) / 2.
+            } else {
+                px(0.)
+            }
+        } else {
+            // GPUI may center the line using the requested font even when a
+            // fallback supplies the glyphs. Recompute the line's baseline
+            // from the actual faces, including mixed-language labels.
+            let line =
+                system.layout_line(self.0.clone(), size, &[style.to_run(self.0.len())], None);
+            let mut ascent = px(0.);
+            let mut descent = px(0.);
+            for run in &line.runs {
+                ascent = ascent.max(system.ascent(run.font_id, size));
+                descent = descent.max(system.descent(run.font_id, size).abs());
+            }
+            (ascent - descent - (line.ascent - line.descent)) / 2.
+        };
+        div().relative().top(offset).child(self.0)
+    }
 }
 
 /// Keep consecutive highlights two UI pixels apart without introducing dead

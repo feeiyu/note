@@ -717,7 +717,8 @@ impl Editor {
                 self.open_mermaid_inspector(diagram.clone(), image, window, cx);
             }
             MermaidAction::CopySource => {
-                cx.write_to_clipboard(ClipboardItem::new_string(diagram.source.to_string()));
+                let block = self.buffer.rope().byte_slice(diagram.bytes.clone());
+                cx.write_to_clipboard(ClipboardItem::new_string(block.to_string()));
             }
             MermaidAction::CopyImage => {
                 let Some(image) = preview.image() else { return };
@@ -922,11 +923,11 @@ impl Editor {
                                     MenuAction::Command(Command::Heading(level)) => div()
                                         .w(ui::u(16.))
                                         .flex_none()
-                                        .child(format!("H{level}"))
+                                        .child(ui::menu_label(format!("H{level}")))
                                         .into_any_element(),
                                     _ => icon.element(rgb(theme.text).into()).into_any_element(),
                                 })
-                                .child(div().flex_1().child(label))
+                                .child(div().flex_1().child(ui::menu_label(label)))
                                 .when(matches!(action, MenuAction::Group(_)), |row| {
                                     row.child(
                                         ui::Icon::ChevronRight.element(rgb(theme.text).into()),
@@ -1484,7 +1485,7 @@ mod tests {
         visual.update(|_, cx| {
             assert_eq!(
                 cx.read_from_clipboard().unwrap().text().unwrap(),
-                "flowchart LR\nA-->B\n"
+                "```mermaid\nflowchart LR\nA-->B\n```\n"
             );
         });
 

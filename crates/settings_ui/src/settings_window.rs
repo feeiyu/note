@@ -2297,7 +2297,7 @@ impl SettingsWindow {
                                                                         )
                                                                     },
                                                                 )
-                                                                .child(label.clone()),
+                                                                .child(ui::menu_label(label.clone())),
                                                         )
                                                         .child(div().w(ui::u(16.)).when(
                                                             selected == index,

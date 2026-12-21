@@ -290,15 +290,15 @@ impl Workspace {
                                                     &theme,
                                                     menu.selected == Some(index),
                                                 ))
-                                                .child(i18n::t!(label))
+                                                .child(ui::menu_label(i18n::t!(label)))
                                                 .child(
                                                     div()
                                                         .text_color(rgb(theme.muted))
                                                         .text_size(ui::u(12.))
-                                                        .child(
+                                                        .child(ui::menu_label(
                                                             settings::shortcuts::hint(binding, cx)
                                                                 .unwrap_or_default(),
-                                                        ),
+                                                        )),
                                                 )
                                                 .on_click(cx.listener(
                                                     move |workspace, _, window, cx| {

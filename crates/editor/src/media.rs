@@ -188,6 +188,42 @@ impl Editor {
         self.media_preview_step_from(self.cursor, forward)
     }
 
+    /// Down may create a missing input line, but never while selecting or
+    /// editing the source. A closing fence at EOF is not an outside caret.
+    pub(super) fn exit_trailing_preview(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.can_edit_preview() || self.has_multi_cursor() || !self.selection().is_empty() {
+            return false;
+        }
+        let rope = self.buffer.rope();
+        let row = rope.char_to_line(self.cursor);
+        if self.in_image_preview(self.cursor) {
+            let target = self.vertical_position(true);
+            if !self.in_image_preview(target) || self.skip_image_previews(target, true).is_some() {
+                return false;
+            }
+        } else if self.preview_edit_mode_at(row).is_some()
+            || !self
+                .mermaid_at(row)
+                .is_some_and(|d| d.lines.end == rope.len_lines())
+        {
+            return false;
+        }
+        self.append_preview_line(cx);
+        true
+    }
+
+    fn append_preview_line(&mut self, cx: &mut Context<Self>) {
+        let before = self.buffer.snapshot();
+        let end = before.rope.len_chars();
+        // Insert after the preview, bypassing the guard against typing into
+        // its hidden source while keeping the normal edit and undo path.
+        let edit = self.buffer.replace(end..end, self.vim_eol_at(end));
+        self.cursor = self.buffer.rope().len_chars();
+        self.anchor = self.cursor;
+        self.marked = None;
+        self.publish_edit(&before, edit, cx);
+    }
+
     pub(super) fn media_preview_step_from(&self, position: usize, forward: bool) -> Option<usize> {
         let range = self.media_preview_range(position)?;
         Some(self.step_past_preview(position, range, forward))
@@ -608,6 +644,20 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if event.click_count == 1
+            && event.modifiers.number_of_modifiers() == 0
+            && let Some(diagram) = self.painted.last().and_then(|row| row.diagram.as_ref())
+            && diagram.collapsed
+            && event.position.y > diagram.bounds.bottom()
+            && diagram.diagram.lines.end == self.buffer.rope().len_lines()
+            && self.can_edit_preview()
+        {
+            window.focus(&self.focus, cx);
+            self.context_menu = None;
+            self.append_preview_line(cx);
+            cx.stop_propagation();
+            return true;
+        }
         let Some((row, button)) = self.media_target_at(event.position) else {
             return false;
         };
@@ -769,6 +819,61 @@ mod tests {
             image.controls().bounds.center()
         } else {
             row.bounds.center()
+        }
+    }
+
+    #[gpui::test]
+    fn down_or_click_below_final_mermaid_reaches_an_editable_line(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        for (click, eol) in [(false, "\n"), (true, "\r\n")] {
+            for existing_line in [false, true] {
+                let block = "正文\n\n```mermaid\nflowchart LR\nA-->B\n```".replace('\n', eol);
+                let source = format!("{block}{}", if existing_line { eol } else { "" });
+                let (editor, visual) = rendered_editor(cx, &source);
+                let bounds = editor.read_with(visual, |e, _| {
+                    e.painted
+                        .iter()
+                        .find_map(|row| row.diagram.as_ref())
+                        .unwrap()
+                        .bounds
+                });
+                if click {
+                    visual.simulate_click(
+                        point(bounds.center().x, bounds.bottom() + px(10.)),
+                        Default::default(),
+                    );
+                } else {
+                    visual.simulate_click(bounds.center(), Default::default());
+                    editor.read_with(visual, |e, _| {
+                        assert!(e.in_media_preview(e.cursor));
+                        assert!(!e.is_dirty());
+                    });
+                    visual.simulate_keystrokes("down");
+                }
+                draw(visual);
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(e.buffer.rope().to_string(), format!("{block}{eol}"));
+                    assert_eq!(e.is_dirty(), !existing_line);
+                    assert_eq!(e.cursor, e.buffer.rope().len_chars());
+                    assert!(e.selection().is_empty());
+                    assert!(
+                        e.painted
+                            .iter()
+                            .any(|row| row.row == 6 && !row.is_preview())
+                    );
+                });
+                visual.simulate_input("后");
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(e.buffer.rope().to_string(), format!("{block}{eol}后"));
+                });
+                visual.simulate_keystrokes("ctrl-z");
+                if !existing_line {
+                    visual.simulate_keystrokes("ctrl-z");
+                }
+                editor.read_with(visual, |e, _| {
+                    assert_eq!(e.buffer.rope().to_string(), source)
+                });
+            }
         }
     }
 

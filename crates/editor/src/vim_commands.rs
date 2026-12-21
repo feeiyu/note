@@ -241,7 +241,7 @@ impl Editor {
         if visible
             && motion == Motion::Down
             && !self.vim.is_visual()
-            && self.exit_trailing_image(cx)
+            && self.exit_trailing_preview(cx)
         {
             return;
         }

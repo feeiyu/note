@@ -1085,7 +1085,7 @@ impl Workspace {
                                                             icon.element(rgb(theme.muted).into()),
                                                         ),
                                                 )
-                                                .child(div().flex_1().child(label.to_owned()))
+                                                .child(div().flex_1().child(ui::menu_label(label)))
                                                 .child(
                                                     div()
                                                         .text_size(ui::u(12.))
@@ -1095,7 +1095,7 @@ impl Workspace {
                                                                 "project-command-shortcut-{index}"
                                                             )
                                                         })
-                                                        .child(shortcut),
+                                                        .child(ui::menu_label(shortcut)),
                                                 )
                                                 .on_click(cx.listener(
                                                     move |workspace, _, window, cx| {

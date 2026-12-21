@@ -311,7 +311,7 @@ impl Workspace {
                                         |tab| tab.bg(rgb(theme.menu_selected)),
                                         |tab| tab.hover(move |style| style.bg(rgb(theme.hover))),
                                     )
-                                    .child(i18n::t!(key))
+                                    .child(ui::menu_label(i18n::t!(key)))
                                     .on_hover(cx.listener(move |workspace, hovered, _, cx| {
                                         if *hovered && !active {
                                             workspace.select_app_menu_category(category, cx);
@@ -412,6 +412,7 @@ impl Workspace {
     ) -> Div {
         let theme = theme::theme(cx);
         let enabled = item.action.enabled(self, cx);
+        let icon_color = rgb(if enabled { theme.text } else { theme.muted }).into();
         let checked = matches!(&item.action, MenuAction::Run(c) if c.checked(self, cx));
         let selector = format!("app-menu-item-{}", item.id);
         let shortcut = item.shortcut(cx);
@@ -466,17 +467,27 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(checked, |slot| slot.child("✓")),
+                            .when(checked, |slot| {
+                                slot.child(ui::Icon::Check.element(icon_color).size(ui::u(13.)))
+                            }),
                     )
-                    .child(div().min_w_0().flex_1().truncate().child(label))
-                    .when(submenu.is_some(), |row| row.child("›"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child(ui::menu_label(label)),
+                    )
+                    .when(submenu.is_some(), |row| {
+                        row.child(ui::Icon::ChevronRight.element(icon_color).size(ui::u(13.)))
+                    })
                     .when_some(shortcut, |row, shortcut| {
                         row.child(
                             div()
                                 .flex_none()
                                 .text_size(ui::u(11.))
                                 .text_color(rgb(theme.muted))
-                                .child(shortcut),
+                                .child(ui::menu_label(shortcut)),
                         )
                     }),
             )
