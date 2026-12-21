@@ -177,6 +177,7 @@ impl TextLayout {
             wrap::wrap_prose(line, self.width);
         }
         self.visuals = Self::visual_lines(&self.lines, self.width, self.align);
+        self.prepare_inline_code();
     }
 
     fn positioned_rasters(

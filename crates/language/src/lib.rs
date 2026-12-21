@@ -76,6 +76,7 @@ pub enum Style {
     Strikethrough,
     Highlight,
     Code,
+    CodeDelimiter,
     Link,
     Comment,
     Keyword,

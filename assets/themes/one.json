@@ -65,7 +65,7 @@
       "comment.doc": { "color": "#59636e" },
       "number": { "color": "#0550ae" },
       "comment": { "color": "#59636e" },
-      "inline_code_background": { "color": "#f0f1f2" }
+      "inline_code_background": { "color": "#f3f4f4" }
     }
   },
   "dark": {

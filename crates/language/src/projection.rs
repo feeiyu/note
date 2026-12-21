@@ -729,16 +729,51 @@ impl Projection {
             .rich
             .spans
             .iter()
-            .find(|span| span.bytes.start <= start && span.bytes.end > start)
+            .find(|span| {
+                span.style != Style::Code && span.bytes.start <= start && span.bytes.end > start
+            })
             .map_or(Style::Text, |span| span.style);
-        self.append(&source[range.clone()], range.clone(), source, style);
+        // Revealing an enclosing link or emphasis also reveals its code spans.
+        // Use parser ranges, not every backtick: shorter runs can be literal.
+        let mut from = range.start;
+        for code in &old.formats {
+            if code.start < from || code.end > range.end {
+                continue;
+            }
+            let raw = &source[code.clone()];
+            let ticks = raw.bytes().take_while(|&b| b == b'`').count();
+            if ticks == 0 || raw.len() <= 2 * ticks || !raw.ends_with(&raw[..ticks]) {
+                continue;
+            }
+            let body = code.start + ticks..code.end - ticks;
+            for (bytes, style) in [
+                (from..code.start, style),
+                (code.start..body.start, Style::CodeDelimiter),
+                (body.clone(), Style::Code),
+                (body.end..code.end, Style::CodeDelimiter),
+            ] {
+                self.append(&source[bytes.clone()], bytes, source, style);
+            }
+            // Splitting the revealed run must not drop its enclosing weight,
+            // emphasis or link on the code itself.
+            if style != Style::Text {
+                let base = start + (body.start - range.start);
+                self.add_style_span(Span {
+                    bytes: base..base + body.len(),
+                    style,
+                });
+            }
+            from = code.end;
+        }
+        self.append(&source[from..range.end], from..range.end, source, style);
         // Keep nested styles on their original text as well. Exposing syntax
         // changes visibility and coordinates, not the construct's appearance.
-        for span in
-            old.rich.spans.iter().filter(|span| {
-                span.style != style && span.bytes.start < end && span.bytes.end > start
-            })
-        {
+        for span in old.rich.spans.iter().filter(|span| {
+            span.style != style
+                && span.style != Style::Code
+                && span.bytes.start < end
+                && span.bytes.end > start
+        }) {
             let mut glyphs = old.glyphs.iter().filter(|glyph| {
                 glyph.display.start >= span.bytes.start
                     && glyph.display.end <= span.bytes.end
@@ -1907,7 +1942,7 @@ mod tests {
         for (fragment, style) in [
             ("**bold**", Style::Bold),
             ("*emphasis*", Style::Italic),
-            ("`inline code`", Style::Code),
+            ("inline code", Style::Code),
             ("[link](https://zed.dev)", Style::Link),
         ] {
             let start = source.find(fragment).unwrap();
@@ -1932,6 +1967,50 @@ mod tests {
         assert!(p.rich.spans.iter().any(
             |span| span.style == Style::Italic && &p.rich.text[span.bytes.clone()] == "italic"
         ));
+    }
+
+    #[test]
+    fn revealed_code_only_dims_enclosing_delimiters() {
+        for source in ["`git status`", "``a`b``", "```中``文```"] {
+            let p = Projection::markdown(source, false).reveal_inline(source, 2);
+            assert_eq!(p.rich.text, source);
+            let ticks = source.len() - source.trim_start_matches('`').len();
+            let end = source.len() - ticks;
+            assert_eq!(
+                p.rich
+                    .spans
+                    .iter()
+                    .map(|s| (s.bytes.clone(), s.style))
+                    .collect::<Vec<_>>(),
+                [
+                    (0..ticks, Style::CodeDelimiter),
+                    (ticks..end, Style::Code),
+                    (end..source.len(), Style::CodeDelimiter),
+                ]
+            );
+            for (byte, _) in source.char_indices() {
+                assert_eq!(p.display_to_source(byte), byte);
+                assert_eq!(p.source_to_display(byte), byte);
+            }
+        }
+        let source = "**`x` and ``a`b``**";
+        let p = Projection::markdown(source, false).reveal_inline(source, 3);
+        assert_eq!(p.rich.text, source);
+        assert!(
+            p.rich
+                .spans
+                .iter()
+                .any(|span| span.style == Style::Bold && span.bytes.contains(&3))
+        );
+        assert_eq!(
+            p.rich
+                .spans
+                .iter()
+                .filter(|s| s.style == Style::Code)
+                .map(|s| &p.rich.text[s.bytes.clone()])
+                .collect::<Vec<_>>(),
+            ["x", "a`b"]
+        );
     }
 
     #[test]

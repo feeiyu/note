@@ -2,6 +2,7 @@
 //! selection rectangles, mouse hit testing and IME candidate geometry.
 mod bullets;
 mod height_index;
+mod inline_code;
 mod inline_media;
 mod selection_background;
 mod wrap;
@@ -47,6 +48,7 @@ pub struct TextLayout {
     width: Pixels,
     align: TextAlign,
     inline_code: Vec<Range<usize>>,
+    inline_code_scale: f32,
     inline_code_background: Hsla,
     inline_code_border: Hsla,
     inline: Option<InlineLayout>,
@@ -118,6 +120,7 @@ struct VisualLine {
     bytes: Range<usize>,
     x: Pixels,
     shift: Pixels,
+    fragments: Vec<inline_code::Fragment>,
 }
 
 /// Repaint the original visual line through the cursor's cell. Shaping a
@@ -391,7 +394,8 @@ impl TextLayout {
                     MarkdownStyle::Heading => theme.syntax.heading,
                     MarkdownStyle::Bold => theme.syntax.bold,
                     MarkdownStyle::Italic => theme.syntax.italic,
-                    MarkdownStyle::Code | MarkdownStyle::String => theme.syntax.string,
+                    MarkdownStyle::String => theme.syntax.string,
+                    MarkdownStyle::CodeDelimiter => theme.muted,
                     MarkdownStyle::Link => theme.accent,
                     MarkdownStyle::Keyword => theme.syntax.keyword,
                     MarkdownStyle::Function => theme.syntax.function,
@@ -406,8 +410,10 @@ impl TextLayout {
                     _ => theme.editor_text,
                 })
                 .into();
+                if matches!(style, MarkdownStyle::Code | MarkdownStyle::CodeDelimiter) {
+                    run.font = font(typography.inline_code_family().to_owned());
+                }
                 if style == MarkdownStyle::Code {
-                    run.font = font(typography.code_family().to_owned());
                     if let Some(previous) = inline_code.last_mut()
                         && previous.end == range[0]
                     {
@@ -420,6 +426,9 @@ impl TextLayout {
                     run.color = rgb(theme.accent).into();
                 } else if heading == 6 {
                     run.color = rgb(theme.muted).into();
+                }
+                if style == MarkdownStyle::CodeDelimiter {
+                    run.color = run.color.opacity(0.48);
                 }
                 if bold || heading > 0 || strong {
                     run.font.weight = FontWeight::BOLD;
@@ -510,7 +519,11 @@ impl TextLayout {
             .expect("shape valid editor text")
             .into_iter()
             .collect();
-        if !code {
+        let inline_code_scale = if heading == 0 { 0.9 } else { 1. };
+        if !inline_code.is_empty() {
+            inline_code::reserve(&mut lines, &inline_code, inline_code_scale, width);
+        }
+        if !code || !inline_code.is_empty() {
             for line in &mut lines {
                 wrap::wrap_prose(line, width);
             }
@@ -549,7 +562,7 @@ impl TextLayout {
             Alignment::Right => TextAlign::Right,
         };
         let visuals = Self::visual_lines(&lines, width, align);
-        Self {
+        let mut layout = Self {
             line_height: typography.minimum_row_height(code, heading).max(
                 lines
                     .iter()
@@ -566,13 +579,16 @@ impl TextLayout {
             visuals,
             width,
             inline_code,
+            inline_code_scale,
             inline_code_background: rgb(theme.syntax.inline_code_background).into(),
-            inline_code_border: rgb(theme.border).into(),
+            inline_code_border: rgb(theme.border_variant).into(),
             inline: pending,
             rasters: Vec::new(),
             bullets,
             align,
-        }
+        };
+        layout.prepare_inline_code();
+        layout
     }
 
     fn visual_lines(lines: &[WrappedLine], width: Pixels, align: TextAlign) -> Vec<VisualLine> {
@@ -602,6 +618,7 @@ impl TextLayout {
                     bytes: bytes[0]..bytes[1],
                     x,
                     shift,
+                    fragments: Vec::new(),
                 });
             }
             start += line.len() + 1;
@@ -902,7 +919,10 @@ impl TextLayout {
         } else {
             advance
         };
-        let paint_line = if line.wrap_boundaries.is_empty() {
+        let fragment = visual.fragments.iter().find(|f| f.bytes.contains(&byte));
+        let paint_line = if let Some(fragment) = fragment {
+            fragment.line.clone()
+        } else if line.wrap_boundaries.is_empty() {
             shaped.clone()
         } else {
             // Do not project the overhang of a glyph from the previous/next
@@ -936,10 +956,13 @@ impl TextLayout {
             advance.max(px(2.)),
             BlockCursorText {
                 line: paint_line,
-                cell_x,
+                cell_x: cell_x - fragment.map_or(px(0.), |f| f.x),
                 origin_adjustment: cell_x - shaped.x_for_index(local),
                 baseline_offset: px(0.),
-                decorations: self.recolored_runs(visual.start..visual.start + shaped.len, color),
+                decorations: self.decorations(
+                    fragment.map_or(visual.start..visual.start + shaped.len, |f| f.bytes.clone()),
+                    Some(color),
+                ),
                 bullet: self
                     .bullets
                     .iter()
@@ -1045,7 +1068,8 @@ impl TextLayout {
             .map(|mut bounds| {
                 let index = ((bounds.top() - origin.y) / px(self.line_height)).round() as usize;
                 let line = &self.lines[self.visuals[index].line].unwrapped_layout;
-                let height = line.ascent + line.descent;
+                let height = ((line.ascent + line.descent) * self.inline_code_scale + px(1.))
+                    .min(px(self.line_height));
                 bounds.origin.y += (px(self.line_height) - height) / 2.;
                 bounds.size.height = height;
                 bounds
@@ -1119,7 +1143,7 @@ impl TextLayout {
         self.paint_text(origin, window, cx);
     }
 
-    fn recolored_runs(&self, bytes: Range<usize>, color: Hsla) -> Vec<DecorationRun> {
+    fn decorations(&self, bytes: Range<usize>, color: Option<Hsla>) -> Vec<DecorationRun> {
         let mut offset = 0;
         self.shaping_runs
             .iter()
@@ -1129,14 +1153,14 @@ impl TextLayout {
                 let len = offset.min(bytes.end).saturating_sub(start.max(bytes.start));
                 (len > 0).then_some(DecorationRun {
                     len: len as u32,
-                    color,
+                    color: color.unwrap_or(run.color),
                     background_color: None,
                     underline: run.underline.map(|s| UnderlineStyle {
-                        color: Some(color),
+                        color: color.or(s.color),
                         ..s
                     }),
                     strikethrough: run.strikethrough.map(|s| StrikethroughStyle {
-                        color: Some(color),
+                        color: color.or(s.color),
                         ..s
                     }),
                 })
@@ -1206,6 +1230,10 @@ impl TextLayout {
                     continue;
                 }
                 window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                    if !visual.fragments.is_empty() {
+                        self.paint_fragments(visual, row.origin, None, window, cx);
+                        return;
+                    }
                     wrapped
                         .paint_background(
                             wrapped_origin,
@@ -1231,12 +1259,17 @@ impl TextLayout {
             let Some(highlighted) = highlighted else {
                 continue;
             };
-            let decorations = self.recolored_runs(visual.start..visual.start + line.len, color);
             window.with_content_mask(
                 Some(ContentMask {
                     bounds: *highlighted,
                 }),
                 |window| {
+                    if !visual.fragments.is_empty() {
+                        self.paint_fragments(visual, row.origin, Some(color), window, cx);
+                        return;
+                    }
+                    let decorations =
+                        self.decorations(visual.start..visual.start + line.len, Some(color));
                     line.paint(
                         point(origin.x - visual.x + visual.shift, y),
                         px(self.line_height),
@@ -1264,7 +1297,18 @@ impl TextLayout {
             window.paint_quad(quad);
         }
         let mut origin = origin;
+        let mut visual_index = 0;
         for line in &self.lines {
+            let rows = line.wrap_boundaries.len() + 1;
+            let visuals = &self.visuals[visual_index..visual_index + rows];
+            visual_index += rows;
+            if !visuals[0].fragments.is_empty() {
+                for visual in visuals {
+                    self.paint_fragments(visual, origin, None, window, cx);
+                    origin.y += px(self.line_height);
+                }
+                continue;
+            }
             let bounds = Some(Bounds::new(
                 origin,
                 size(self.width, line.size(px(self.line_height)).height),
@@ -1904,6 +1948,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn inline_code_insets_are_part_of_layout_but_not_the_text(cx: &mut gpui::TestAppContext) {
+        use super::TextLayout;
+        use gpui::{point, px, rgb};
+        use language::{Alignment, Projection};
+
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
+        visual.update(|window, _| {
+            let source = "变量`x`与``a`b``。";
+            let typography = settings::Typography {
+                code_font_family: Some("DejaVu Sans Mono".into()),
+                ..Default::default()
+            };
+            for heading in [0, 2] {
+                for cursor in [0, source.find('x').unwrap()] {
+                    let p = Projection::markdown(source, false).reveal_inline(source, cursor);
+                    let layout = TextLayout::with_typography(
+                        &p.rich,
+                        heading,
+                        false,
+                        false,
+                        px(700.),
+                        Alignment::Left,
+                        window,
+                        &theme::LIGHT,
+                        &typography,
+                    );
+                    assert_eq!(layout.lines[0].text.as_ref(), p.rich.text);
+                    assert_eq!(layout.inline_code.len(), 2);
+                    let size = px(typography.font_size(false, heading));
+                    let code_size = if heading == 0 { size * 0.9 } else { size };
+                    for (range, text) in layout.inline_code.iter().zip(["x", "a`b"]) {
+                        assert_eq!(&p.rich.text[range.clone()], text);
+                        let fragment = layout.visuals[0]
+                            .fragments
+                            .iter()
+                            .find(|f| f.bytes == *range)
+                            .unwrap();
+                        assert_eq!(fragment.line.font_size, code_size);
+                        let bounds =
+                            layout.inline_code_bounds(range.clone(), point(px(0.), px(0.)))[0];
+                        assert_eq!(fragment.x, bounds.left() + px(3.));
+                        let (cell, cursor) =
+                            layout.block_cursor(range.start, rgb(0).into(), window);
+                        assert_eq!(cursor.line.font_size, code_size);
+                        assert_eq!(cursor.cell_x, -px(3.));
+                        if text == "x" {
+                            assert_eq!(cell, bounds.size.width);
+                            let width = window.text_system().layout_width(
+                                fragment.line.runs[0].font_id,
+                                code_size,
+                                'x',
+                            );
+                            assert!((f32::from(cell - width) - 6.).abs() < 0.1);
+                        }
+                    }
+                    for (byte, _) in p.rich.text.char_indices() {
+                        assert_eq!(layout.index_at(layout.position(byte)), byte);
+                    }
+                }
+            }
+            window.remove_window();
+        });
+    }
+
+    #[gpui::test]
     fn inline_code_has_one_compact_background_and_excludes_selection(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1929,6 +2039,15 @@ mod tests {
                     );
                     assert_eq!(layout.inline_code.len(), 1);
                     let range = layout.inline_code[0].clone();
+                    assert_eq!(&p.rich.text[range.clone()], "inline code");
+                    for row in &layout.visuals {
+                        let fragments = &row.fragments;
+                        assert_eq!(fragments.first().unwrap().bytes.start, row.bytes.start);
+                        assert_eq!(fragments.last().unwrap().bytes.end, row.bytes.end);
+                        for pair in fragments.windows(2) {
+                            assert_eq!(pair[0].bytes.end, pair[1].bytes.start);
+                        }
+                    }
                     let origin = point(px(0.), px(0.));
                     let backgrounds = layout.inline_code_bounds(range.clone(), origin);
                     assert!(!backgrounds.is_empty());

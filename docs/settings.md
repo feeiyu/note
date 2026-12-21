@@ -73,7 +73,7 @@ Controls follow the setting's type:
 | `buffer_font_family` | `"DejaVu Sans"` | Font for prose, headings and tables; the picker lists installed fonts |
 | `buffer_font_size` | `16` | Integer 10–48, in logical pixels; H1–H6 scale by 2, 1.8, 1.6, 1.4, 1.2 and 1, respectively |
 | `code_font_family` | `null` | Font for source, fenced code and inline code, including code in exported PDFs |
-| `code_font_size` | `14` | Integer 10–48, for source and fenced code. Inline code inherits its paragraph's size |
+| `code_font_size` | `14` | Integer 10–48, for source and fenced code. Inline code uses 90% of the body size or the full heading size |
 | `mermaid_font_family` | `null` | Mermaid labels in previews and PDF exports |
 | `svg_font_family` | `null` | Default font for SVG images in previews and PDF exports. An explicit family in the SVG takes precedence |
 | `pdf_font_family` | `null` | Body and heading font in exported PDFs |
@@ -83,10 +83,11 @@ Code block indentation preserves existing leading whitespace when continuing a
 line; the selected style controls newly added indentation levels. Makefile recipe
 auto-indentation still uses the literal Tab required by Make syntax.
 
-Under **Typography / 排版**, code, Mermaid, SVG and PDF body fonts default to
-**Follow body font / 跟随正文字体** (`null`). Each follows `buffer_font_family`
-independently, without changing its size. Existing explicit font names are
-preserved; choose the first entry to resume following the body font.
+Under **Typography / 排版**, the default code font (`null`) uses monospace for
+inline code (Menlo on macOS, Consolas on Windows, DejaVu Sans Mono on Linux)
+and follows the body font for source and code blocks. An explicit code font
+applies to all three. Mermaid, SVG and PDF body fonts default to **Follow body
+font / 跟随正文字体** (`null`). Choose the first entry to restore each default.
 
 Line heights, block margins,
 quote border/text spacing and code padding are theme parameters under **主题排版**. That page

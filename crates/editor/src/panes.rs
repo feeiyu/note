@@ -183,7 +183,11 @@ impl StyledLabel {
                 Style::Code => {
                     fonts.push((
                         span.bytes.clone(),
-                        settings::get(cx).typography.code_family().to_owned().into(),
+                        settings::get(cx)
+                            .typography
+                            .inline_code_family()
+                            .to_owned()
+                            .into(),
                     ));
                     style.background_color = Some(rgb(theme.syntax.inline_code_background).into());
                 }

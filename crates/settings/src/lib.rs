@@ -524,7 +524,7 @@ pub struct Typography {
     pub buffer_font_family: String,
     #[serde(deserialize_with = "deserialize_font_size")]
     pub buffer_font_size: u8,
-    /// `None` follows the prose family, without inheriting its size.
+    /// `None` follows prose for source and blocks, and uses monospace inline.
     #[serde(deserialize_with = "deserialize_font_override")]
     pub code_font_family: Option<String>,
     #[serde(deserialize_with = "deserialize_font_size")]
@@ -564,6 +564,18 @@ impl Typography {
         self.code_font_family
             .as_deref()
             .unwrap_or(&self.buffer_font_family)
+    }
+
+    pub fn inline_code_family(&self) -> &str {
+        self.code_font_family
+            .as_deref()
+            .unwrap_or(if cfg!(target_os = "macos") {
+                "Menlo"
+            } else if cfg!(target_os = "windows") {
+                "Consolas"
+            } else {
+                "DejaVu Sans Mono"
+            })
     }
 
     pub fn mermaid_family(&self) -> &str {

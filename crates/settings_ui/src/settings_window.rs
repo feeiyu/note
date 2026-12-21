@@ -489,7 +489,8 @@ impl Field {
     fn inherited_font_label(self) -> Option<&'static str> {
         match self {
             Self::MathFont => Some(t!("settings.follow_editor_font")),
-            Self::CodeFont | Self::MermaidFont | Self::SvgFont | Self::PdfFont => {
+            Self::CodeFont => Some(t!("settings.code_font_default")),
+            Self::MermaidFont | Self::SvgFont | Self::PdfFont => {
                 Some(t!("settings.follow_buffer_font"))
             }
             _ => None,
