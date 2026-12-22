@@ -1,9 +1,16 @@
 use super::{bubbles::CardReveal, *};
 use gpui::prelude::*;
 use note_comments::{Binding, Rows, Thread};
+use review::Round;
 use ui::Icon;
 
-fn button(id: impl Into<ElementId>, label: &'static str, theme: &theme::Theme) -> Stateful<Div> {
+mod review;
+
+fn button(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    theme: &theme::Theme,
+) -> Stateful<Div> {
     let hover = theme.button_hover;
     let id = id.into();
     div()
@@ -38,6 +45,15 @@ fn message_header(message: &Comment, actions: Option<Div>, theme: &theme::Theme)
                 .overflow_hidden()
                 .text_size(ui::u(11.))
                 .text_color(rgb(theme.muted))
+                .when(message.is_agent, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.important))
+                            .child(i18n::t!("comments.agent")),
+                    )
+                })
                 .child(
                     div()
                         .min_w_0()
@@ -122,6 +138,8 @@ struct PanelInputs {
     writable: bool,
     has_selection: bool,
     show_resolved: bool,
+    review_filter: u8,
+    review_round: Option<Uuid>,
     draft: Option<(EntityId, Target)>,
     notice: Option<Arc<str>>,
     reveal: CardReveal,
@@ -134,6 +152,8 @@ impl Editor {
             writable: self.can_write_comments(),
             has_selection: self.comment_selection_chars().is_some(),
             show_resolved: c.show_resolved,
+            review_filter: c.review_filter,
+            review_round: c.review_round,
             draft: c.draft.as_ref().map(|d| (d.input.entity_id(), d.target)),
             notice: c.notice.clone(),
             reveal: c.reveal.state(),
@@ -289,6 +309,9 @@ impl Editor {
                         })),
                 )
         };
+        if t.comments[reply.unwrap_or(0)].is_agent {
+            return row;
+        }
         if let Some(n) = reply {
             row.child(action(
                 format!("reply-edit-{index}-{n}"),
@@ -304,25 +327,35 @@ impl Editor {
             ))
         } else {
             let resolved = t.status == Status::Resolved;
-            row.child(action(
-                format!("comment-reply-{index}"),
-                Icon::Reply,
-                i18n::t!("comments.reply"),
-                CardAction::Compose(Compose::Reply(t.id)),
-            ))
-            .child(action(
-                format!("comment-edit-{index}"),
-                Icon::Rename,
-                i18n::t!("comments.edit"),
-                edit,
-            ))
-            .child(action(
-                format!("comment-delete-{index}"),
-                Icon::Trash,
-                i18n::t!("comments.delete"),
-                CardAction::Delete(Delete::Thread(t.id)),
-            ))
-            .child(
+            // Review decisions live below the last response, not above it.
+            let ordinary = t.session_id.is_none();
+            let row = row
+                .when(ordinary, |row| {
+                    row.child(action(
+                        format!("comment-reply-{index}"),
+                        Icon::Reply,
+                        i18n::t!("comments.reply"),
+                        CardAction::Compose(Compose::Reply(t.id)),
+                    ))
+                })
+                .child(action(
+                    format!("comment-edit-{index}"),
+                    Icon::Rename,
+                    i18n::t!("comments.edit"),
+                    edit,
+                ))
+                .when(ordinary || !t.comments.iter().any(|m| m.is_agent), |row| {
+                    row.child(action(
+                        format!("comment-delete-{index}"),
+                        Icon::Trash,
+                        i18n::t!("comments.delete"),
+                        CardAction::Delete(Delete::Thread(t.id)),
+                    ))
+                });
+            if !ordinary {
+                return row;
+            }
+            row.child(
                 action(
                     format!("comment-status-{index}"),
                     Icon::Check,
@@ -366,7 +399,7 @@ impl Editor {
     fn thread_card(
         &self,
         t: &Thread,
-        (index, binding): (usize, Binding),
+        (index, binding, read_only): (usize, Binding, bool),
         draft: Option<&Draft>,
         inputs: &PanelInputs,
         theme: &theme::Theme,
@@ -381,7 +414,8 @@ impl Editor {
             Binding::Loading => Some(i18n::t!("common.loading")),
         };
         let root = &t.comments[0];
-        let actions = self.message_actions(t, index, None, inputs.writable, theme, cx);
+        let actions =
+            (!read_only).then(|| self.message_actions(t, index, None, inputs.writable, theme, cx));
         let hover_border = Hsla::from(rgb(theme.panel_focused_border)).opacity(0.5);
         let revealed =
             matches!(inputs.reveal, CardReveal::Highlighted { thread, .. } if thread == id);
@@ -398,7 +432,7 @@ impl Editor {
         card(
             id,
             &index.to_string(),
-            message_header(root, Some(actions), theme),
+            message_header(root, actions, theme),
             excerpt(&t.original_quote),
             draft.is_some() || revealed,
             theme,
@@ -422,7 +456,7 @@ impl Editor {
             )
         })
         .when(
-            matches!(binding, Binding::Ambiguous | Binding::Orphaned),
+            !read_only && matches!(binding, Binding::Ambiguous | Binding::Orphaned),
             |c| {
                 c.child(
                     div().flex().px_2().pt_1().child(
@@ -451,16 +485,19 @@ impl Editor {
                 .when(revealed, |body| {
                     body.debug_selector(move || format!("comment-revealed-{index}"))
                 })
-                .child(self.message_body(root, draft, cx)),
+                .child(self.message_body(root, draft, cx))
+                .children(self.review_change_links(t, root, theme, cx)),
         )
         .children(t.comments.iter().enumerate().skip(1).map(|(n, msg)| {
-            let actions = self.message_actions(t, index, Some(n), inputs.writable, theme, cx);
+            let actions = (!read_only)
+                .then(|| self.message_actions(t, index, Some(n), inputs.writable, theme, cx));
             reply_row()
                 .id(msg.id)
                 .group(group(msg.id))
                 .debug_selector(move || format!("comment-reply-row-{index}-{n}"))
-                .child(message_header(msg, Some(actions), theme))
+                .child(message_header(msg, actions, theme))
                 .child(self.message_body(msg, draft, cx))
+                .children(self.review_change_links(t, msg, theme, cx))
         }))
         .when_some(
             draft.filter(|d| matches!(d.target, Target::Reply(_))),
@@ -472,6 +509,9 @@ impl Editor {
                 )
             },
         )
+        .when(t.session_id.is_some() && !read_only, |card| {
+            card.child(self.review_decisions(t, index, inputs.writable, theme, cx))
+        })
     }
 
     fn comment_composer(&self, draft: &Draft, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -545,15 +585,27 @@ impl Editor {
             .panel_builds
             .set(self.comments.panel_builds.get() + 1);
         let theme = theme::theme(cx);
-        let mut unhosted = self.comments.draft.as_ref();
         let show = inputs.show_resolved;
-        let threads = &self.comments.session.review().threads;
+        let review = self.comments.session.review();
+        let round = Round::selected(review, inputs);
+        let read_only = round.is_some_and(|r| r.completed);
+        // A history visit must neither display an active composer in a locked
+        // round nor discard it. The draft remains owned by this tab's editor.
+        let mut unhosted = self.comments.draft.as_ref().filter(|_| !read_only);
+        let threads = &review.threads;
         let (mut open, mut visible, mut scroll_row) = (0, 0, None);
         let mut list = div().flex_1().min_h_0().flex().flex_col().gap_2().p_2();
         for &(index, binding) in projection.map_or(&[][..], Rows::order) {
             let thread = &threads[index];
+            if thread.session_id != round.map(|r| r.id) {
+                continue;
+            }
             let composing = unhosted.filter(|d| d.belongs_to(thread));
-            if thread.status != Status::Open && !show && composing.is_none() {
+            let matches = match round {
+                Some(round) => round.includes(thread.processing_status()),
+                None => thread.status == Status::Open || show,
+            };
+            if !matches && composing.is_none() {
                 continue;
             }
             if thread.status == Status::Open {
@@ -572,7 +624,7 @@ impl Editor {
             }
             list = list.child(self.thread_card(
                 thread,
-                (index, binding),
+                (index, binding, read_only),
                 composing,
                 inputs,
                 &theme,
@@ -588,10 +640,12 @@ impl Editor {
             list = list.child(
                 div()
                     .text_color(rgb(theme.muted))
-                    .child(if projection.is_some() {
-                        i18n::t!("comments.empty")
-                    } else {
+                    .child(if projection.is_none() {
                         i18n::t!("common.loading")
+                    } else if let Some(round) = round {
+                        round.empty_label()
+                    } else {
+                        i18n::t!("comments.empty")
                     }),
             );
         }
@@ -613,6 +667,10 @@ impl Editor {
                     editor
                         .update(cx, |e, cx| {
                             if rows.current(&e.comments.session) && e.panel_inputs() == expected {
+                                // Keep a bubble or new post visible after its reveal ends.
+                                if !e.comments.session.review().sessions.is_empty() {
+                                    e.comments.select_round(round);
+                                }
                                 e.finish_comment_reveal(expected.reveal, scroll_row, cx);
                             }
                         })
@@ -654,18 +712,26 @@ impl Editor {
                     .justify_between()
                     .px_2()
                     .h(ui::u(ui::PANEL_HEADER_HEIGHT))
-                    .child(format!("{} ({open})", i18n::t!("comments.title")))
+                    .child(if review.sessions.is_empty() {
+                        div().child(format!("{} ({open})", i18n::t!("comments.title")))
+                    } else {
+                        self.review_tabs(round, &theme, cx)
+                    })
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
-                            .when(inputs.has_selection, |actions| {
+                            .when(inputs.has_selection && !read_only, |actions| {
                                 actions.child(
                                     ui::icon_button(
                                         "comment-new",
                                         Icon::Plus,
-                                        i18n::t!("comments.new"),
+                                        if round.is_none() && review.active_session().is_some() {
+                                            i18n::t!("comments.new_in_review")
+                                        } else {
+                                            i18n::t!("comments.new")
+                                        },
                                         false,
                                         false,
                                         &theme,
@@ -678,28 +744,33 @@ impl Editor {
                                     )),
                                 )
                             })
-                            .child(
-                                ui::icon_button(
-                                    "comments-filter",
-                                    if show { Icon::EyeOff } else { Icon::Eye },
-                                    if show {
-                                        i18n::t!("comments.hide_resolved")
-                                    } else {
-                                        i18n::t!("comments.show_resolved")
-                                    },
-                                    show,
-                                    false,
-                                    &theme,
+                            .when(round.is_none(), |actions| {
+                                actions.child(
+                                    ui::icon_button(
+                                        "comments-filter",
+                                        if show { Icon::EyeOff } else { Icon::Eye },
+                                        if show {
+                                            i18n::t!("comments.hide_resolved")
+                                        } else {
+                                            i18n::t!("comments.show_resolved")
+                                        },
+                                        show,
+                                        false,
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        |e, _, _, cx| {
+                                            e.comments.show_resolved = !e.comments.show_resolved;
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
-                                .on_click(cx.listener(
-                                    |e, _, _, cx| {
-                                        e.comments.show_resolved = !e.comments.show_resolved;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                            }),
                     ),
             )
+            .when_some(round, |panel, round| {
+                panel.child(self.review_controls(round, inputs, &theme, cx))
+            })
             .child(
                 list.id("comment-threads")
                     .track_scroll(&self.comments.scroll)

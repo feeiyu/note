@@ -88,6 +88,16 @@ pub fn encode(review: &Review) -> io::Result<String> {
     Ok(data)
 }
 
+pub(crate) fn check_baseline(path: &Path, expected: Baseline) -> io::Result<()> {
+    if bytes(path)?.map(|b| Sha256::digest(b).into()) != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "comments changed on disk; reload before retrying",
+        ));
+    }
+    Ok(())
+}
+
 pub fn write(path: &Path, review: &Review, expected: Baseline) -> io::Result<Baseline> {
     let data = encode(review)?;
     let mut temp = tempfile::NamedTempFile::new_in(
@@ -100,12 +110,7 @@ pub fn write(path: &Path, review: &Review, expected: Baseline) -> io::Result<Bas
     }
     temp.write_all(data.as_bytes())?;
     temp.as_file().sync_all()?;
-    if bytes(path)?.map(|b| Sha256::digest(b).into()) != expected {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "comments changed on disk; reload before retrying",
-        ));
-    }
+    check_baseline(path, expected)?;
     if expected.is_some() {
         temp.persist(path)
     } else {

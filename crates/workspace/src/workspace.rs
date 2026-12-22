@@ -876,6 +876,21 @@ impl Workspace {
                         .detach();
                     }
                     EditorEvent::NewFile => workspace.add_tab(None, window, cx),
+                    EditorEvent::ReviewDiff { session, change } => {
+                        let editor = editor.read(cx);
+                        if let (Some(path), Some(current)) =
+                            (editor.path(), editor.markdown_snapshot())
+                        {
+                            workspace.show_review_diff(
+                                *session,
+                                *change,
+                                path.to_owned(),
+                                current,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
                     EditorEvent::ShowComments { focus_draft } => {
                         if workspace.active == id {
                             workspace.exit_immersive(cx);

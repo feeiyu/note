@@ -343,6 +343,7 @@ impl Workspace {
         let left = base.unwrap_or(id);
         let right = (view || base.is_some()).then_some(id);
         let current = Input {
+            review_label: None,
             path: path.clone(),
             version: None,
             unsaved: editor.read(cx).is_dirty(),
@@ -376,6 +377,7 @@ impl Workspace {
         let result = self.timeline.enqueue(move |store| {
             let history = |id, label| -> io::Result<Input> {
                 Ok(Input {
+                    review_label: None,
                     path: target.clone(),
                     version: Some((id, label)),
                     unsaved: false,

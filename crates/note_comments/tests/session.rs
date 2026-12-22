@@ -55,6 +55,26 @@ fn undo_and_redo_restore_only_positions_including_a_post_in_flight() {
 }
 
 #[test]
+fn explicit_replacement_only_overrides_the_live_binding() {
+    let mut session = Session::default();
+    let rope = Rope::from_str("abc");
+    let add = session.begin_write(Change::Add(1..2, Comment::local("note".into())));
+    let (_, posted) = session.finish_write(add.run(None, &rope)).unwrap();
+    let id = posted.unwrap().thread;
+    session.rebase(0, edit(1, 2, 3), None, Some(0));
+    let rows = session.row_request(&Rope::from_str("aXXc"), None).project();
+    session.set_review_location(id, Some(1..3));
+    assert!(!rows.current(&session));
+    assert_eq!(session.locations()[&id], Location::Attached(1..3));
+    session.rebase(1, edit(1, 3, 2), Some(0), None);
+    assert_eq!(session.locations()[&id], Location::Attached(1..2));
+    session.rebase(2, edit(1, 2, 3), Some(1), Some(2));
+    assert_eq!(session.locations()[&id], Location::Attached(1..3));
+    session.set_review_location(id, None);
+    assert_eq!(session.locations()[&id], Location::Deleted);
+}
+
+#[test]
 fn recovery_and_checkpoint_use_captured_ranges_without_rewinding_live_edits() {
     let dir = tempfile::tempdir().unwrap();
     let document = dir.path().join("note.md");

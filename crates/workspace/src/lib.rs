@@ -19,6 +19,8 @@ mod project_panel;
 mod project_search;
 mod project_search_panel;
 mod prompt;
+mod review;
+mod review_history;
 mod session;
 mod tab_menu;
 mod timeline;

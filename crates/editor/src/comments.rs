@@ -134,6 +134,8 @@ pub(super) struct Comments {
     notice: Option<Arc<str>>,
     draft: Option<Draft>,
     show_resolved: bool,
+    review_filter: u8,
+    review_round: Option<Uuid>,
     scroll: ScrollHandle,
 }
 
@@ -210,7 +212,7 @@ impl Editor {
     }
 
     pub(super) fn has_untitled_comments(&self) -> bool {
-        self.path.is_none() && !self.comments.session.review().threads.is_empty()
+        self.path.is_none() && !self.comments.session.review().is_empty()
     }
 
     pub(super) fn untitled_comments(&self) -> Option<CommentSnapshot> {
@@ -219,8 +221,7 @@ impl Editor {
     }
 
     pub fn comments_saving(&self) -> bool {
-        self.comments.writing()
-            || (self.saving && !self.comments.session.review().threads.is_empty())
+        self.comments.writing() || (self.saving && !self.comments.session.review().is_empty())
     }
 
     fn can_write_comments(&self) -> bool {
@@ -255,7 +256,7 @@ impl Editor {
     pub(super) fn comment_checkpoint(&mut self) -> Option<CommentSnapshot> {
         self.comments.generation += 1;
         ((self.path.is_none() || self.comments.state == SidecarState::Ready)
-            && !self.comments.session.review().threads.is_empty())
+            && !self.comments.session.review().is_empty())
         .then(|| self.comments.session.snapshot())
     }
 
@@ -581,14 +582,65 @@ impl Editor {
         .detach();
     }
 
+    pub fn review(&self) -> &Review {
+        self.comments.session.review()
+    }
+
+    pub fn review_location(&self, id: Uuid) -> Option<Range<usize>> {
+        match self.comments.session.locations().get(&id)? {
+            Location::Attached(range) => Some(range.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_review_location(&mut self, id: Uuid, range: Option<Range<usize>>) {
+        self.comments.session.set_review_location(id, range);
+        self.comments.rebuild_highlights();
+    }
+
+    fn request_review_diff(&mut self, session: Uuid, change: Option<Uuid>, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::ReviewDiff { session, change });
+    }
+
+    pub fn review_ready(&self) -> bool {
+        self.path.is_some()
+            && self.can_write_comments()
+            && self.external.pending.is_none()
+            && !self.external.missing
+            && self.marked.is_none()
+    }
+
+    pub fn review_baseline_current(&self) -> bool {
+        self.comment_path()
+            .is_some_and(|p| self.comments.session.check_baseline(&p).is_ok())
+    }
+
+    pub fn show_active_review(&mut self, cx: &mut Context<Self>) {
+        self.comments.review_filter = 0;
+        self.comments.review_round = None;
+        cx.emit(EditorEvent::ShowComments { focus_draft: false });
+        cx.notify();
+    }
+
     fn write_comment(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.submit_comment(change, false, cx).detach();
+    }
+
+    // All writers share one sidecar baseline. An agent completion must never
+    // consume or retarget the user's in-progress comment composer.
+    pub fn submit_comment(
+        &mut self,
+        change: Change,
+        agent: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<MessageKey>, String>> {
         if !self.can_write_comments() {
             self.comments
                 .notice
                 .get_or_insert_with(|| i18n::t!("comments.not_ready").into());
             self.refresh_comments(cx);
             cx.notify();
-            return;
+            return Task::ready(Err("document_busy".into()));
         }
         let path = self.comment_path();
         self.comments.generation += 1;
@@ -598,19 +650,21 @@ impl Editor {
             .comments
             .draft
             .as_ref()
+            .filter(|_| !agent)
             .map(|d| d.input.read(cx).revision());
         let request = self.comments.session.begin_write(change);
         let snapshot = self.buffer.snapshot();
         let task = cx
             .background_executor()
             .spawn(async move { request.run(path.as_deref(), &snapshot.rope) });
+        cx.notify();
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             entity
                 .update(cx, |editor, cx| {
                     let previous =
                         std::mem::replace(&mut editor.comments.state, SidecarState::Ready);
-                    match editor.comments.session.finish_write(result) {
+                    let posted = match editor.comments.session.finish_write(result) {
                         Ok((index_changed, posted)) => {
                             if index_changed {
                                 editor.comments.rebuild_highlights();
@@ -633,19 +687,23 @@ impl Editor {
                                         bubbles::CardReveal::ScrollTo(key.thread);
                                 }
                             }
+                            Ok(posted)
                         }
-                        Err(err) => editor.comment_error(err, cx),
-                    }
+                        Err(err) => {
+                            let error = err.to_string();
+                            editor.comment_error(err, cx);
+                            Err(error)
+                        }
+                    };
                     if let SidecarState::WritingThenSave { save_as } = previous {
                         editor.save_document(save_as, cx);
                     } else {
                         editor.refresh_comments(cx);
                     }
                     cx.notify();
+                    posted
                 })
-                .ok();
+                .map_err(|_| "document_closed".to_string())?
         })
-        .detach();
-        cx.notify();
     }
 }

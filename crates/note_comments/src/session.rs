@@ -1,12 +1,13 @@
 //! One document's posted discussions and live byte ranges. Only the ranges
 //! participate in text history, never replies, resolutions or disk baselines.
 use crate::{
-    Locations, Review, Thread, Uuid,
+    Location, Locations, Review, Thread, Uuid,
     storage::{self, Baseline},
 };
 use std::{
     collections::{HashMap, VecDeque},
     io,
+    ops::Range,
     path::Path,
     sync::Arc,
 };
@@ -89,6 +90,19 @@ impl Session {
 
     pub fn locations(&self) -> &Arc<Locations> {
         &self.locations
+    }
+
+    /// An explicit replacement range supersedes the generic span mapping for
+    /// this edit only. Undo must still restore the pre-edit binding.
+    pub fn set_review_location(&mut self, id: Uuid, range: Option<Range<usize>>) {
+        let location = range.map_or(Location::Deleted, Location::Attached);
+        Arc::make_mut(&mut self.locations).insert(id, location);
+        self.row_revision += 1;
+    }
+
+    /// Check the same disk precondition as a comment write before changing text.
+    pub fn check_baseline(&self, sidecar: &Path) -> io::Result<()> {
+        storage::check_baseline(sidecar, self.saved.baseline)
     }
 
     pub fn snapshot(&self) -> CommentSnapshot {
@@ -273,7 +287,7 @@ fn binding_updates(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Comment, Location, Status};
+    use crate::{Comment, Status};
     use std::collections::HashSet;
 
     #[test]

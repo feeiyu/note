@@ -1,21 +1,28 @@
 // Like Zed, keep the console for debugging but not for Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cli;
+#[cfg(target_os = "linux")]
+mod review_ipc;
 mod updates;
 
 use gpui::*;
 use workspace::Workspace;
 
 fn main() {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if matches!(
+        args.peek().and_then(|s| s.to_str()),
+        Some("review" | "skills")
+    ) {
+        std::process::exit(cli::run(args));
+    }
     env_logger::Builder::from_env(
         env_logger::Env::default()
             .default_filter_or("warn,note=info,gpui_renderer_wgpu=info,gpui_platform_linux=info"),
     )
     .init();
-    let paths = std::env::args_os()
-        .skip(1)
-        .map(std::path::PathBuf::from)
-        .collect();
+    let paths = args.map(std::path::PathBuf::from).collect();
     gpui_platform::application()
         .with_assets(ui::UiAssets)
         .run(move |cx: &mut App| {
@@ -70,6 +77,8 @@ fn main() {
             cx.spawn(async move |cx| {
                 let window = window.await.expect("open GPUI window");
                 cx.update(|cx| {
+                    #[cfg(target_os = "linux")]
+                    start_review_server(window, cx);
                     updates::start(window, cx);
                     cx.activate(true);
                 });
@@ -82,4 +91,40 @@ fn main() {
             })
             .detach();
         });
+}
+
+#[cfg(target_os = "linux")]
+fn start_review_server(window: WindowHandle<Workspace>, cx: &mut App) {
+    let (tx, rx) = async_channel::bounded(1);
+    let server = match review_ipc::Server::bind() {
+        Ok(server) => server,
+        Err(error) => {
+            log::warn!("Note review unavailable: {error:#}");
+            return;
+        }
+    };
+    let mut task = Some(cx.background_executor().spawn(async move {
+        if let Err(error) = server.serve(tx).await {
+            log::warn!("Note review server stopped: {error:#}");
+        }
+    }));
+    cx.on_app_quit(move |_| {
+        task.take();
+        async {}
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        while let Ok((request, reply)) = rx.recv().await {
+            if reply.is_closed() {
+                continue;
+            }
+            let Ok(task) = window.update(cx, |workspace, window, cx| {
+                workspace.review_request(request, window, cx)
+            }) else {
+                break;
+            };
+            let _ = reply.try_send(task.await);
+        }
+    })
+    .detach();
 }

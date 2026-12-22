@@ -7,6 +7,7 @@
 | Markdown 编辑 / Markdown editing | [编辑模式、格式和输入行为](markdown-editing.md) |
 | PDF 导出 / PDF export | [将当前 Markdown 文档导出为 PDF](markdown-editing.md#导出为-pdf) |
 | 评论 / Comments | [选区评论、回复、重新关联与 JSON 文件格式](comments.md) |
+| AI 审阅 / AI review | [从命令行发起审阅、安装 Skill 和处理评论](agent-cli.md) · [检查修改与验收](comments.md#ai-审阅) |
 | 表格 / Tables | [单元格导航、行列操作与尺寸限制](tables.md) |
 | 代码块 / Code blocks | [语言与别名、高亮、自动缩进](code-highlighting.md) |
 | 查找与替换 / Find and replace | [文件内查找](search.md) · [全局查找](project-search.md) |
@@ -28,6 +29,7 @@
 | --- | --- |
 | 安装与运行 / Install and run | [快速开始](getting-started.md) · [发布与安装](releases.md) |
 | 代码结构 / Source layout | [架构和 crate 职责](architecture.md) |
+| 初始设计 / Original proposal | [Markdown 双文件对比与审阅修改记录](markdown-compare.md) |
 | 大文件 / Large files | [性能模型与实测](performance.md) · [编辑器基准](editor-benchmark.md) |
 | 验证 / Validation | [测试与实机诊断](testing.md) · [Markdown 渲染回归](markdown-compatibility.md) |
 
