@@ -1,4 +1,4 @@
-//! Window-level ownership. Each tab owns a text, drawing, or image view,
+//! Window-level ownership. Each tab owns a text, drawing, comparison, or image view,
 //! including independent content, history, selection and viewport state.
 use super::*;
 use crate::commands::RecentKind;
@@ -376,6 +376,7 @@ impl Workspace {
                     }
                     DocumentSnapshot::Drawing(snapshot)
                 }
+                DocumentRef::Compare(_) => continue,
                 DocumentRef::Image(view) => {
                     DocumentSnapshot::file_reference(view.path(), Default::default())
                 }
@@ -556,7 +557,7 @@ impl Workspace {
             }
             tab.requested_path = Some(path.clone());
             if self.active == id {
-                self.folders.selected = Some(path.clone());
+                self.folders.select_one(Some(path.clone()));
                 self.reveal_selected(cx);
             }
             self.file_loaded(id);
@@ -650,13 +651,12 @@ impl Workspace {
             }
             return;
         }
-        // Text and drawing editors handle these shortcuts themselves. A
-        // focused image has no editor key handler, just like the empty view.
-        let image_focused = matches!(
-            self.active_menu_document(),
-            Some(DocumentView::Image(view)) if view.read(cx).focus_handle().is_focused(window)
-        );
-        if (!self.tabs.is_empty() && !image_focused)
+        // Read-only views delegate workspace shortcuts to the host.
+        let readonly_focused = self.active_menu_document().is_some_and(|document| {
+            matches!(document, DocumentView::Image(_) | DocumentView::Compare(_))
+                && document.read(cx).focus_handle().is_focused(window)
+        });
+        if (!self.tabs.is_empty() && !readonly_focused)
             || !(event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
             || event.keystroke.modifiers.alt
             || (event.keystroke.modifiers.shift && event.keystroke.key != "tab")
@@ -683,11 +683,11 @@ impl Workspace {
                 cx.stop_propagation();
                 self.open_file_dialog(window, cx);
             }
-            "w" if image_focused => {
+            "w" if readonly_focused => {
                 self.close_tab(self.active, window, cx);
                 cx.stop_propagation();
             }
-            "tab" if image_focused => {
+            "tab" if readonly_focused => {
                 self.cycle_tab(
                     if event.keystroke.modifiers.shift {
                         -1
@@ -981,7 +981,7 @@ impl Workspace {
         );
     }
 
-    fn register_tab<T: 'static>(
+    pub(super) fn register_tab<T: 'static>(
         &mut self,
         view: &Entity<T>,
         document: impl FnOnce(Entity<T>) -> DocumentView,
@@ -1055,6 +1055,7 @@ impl Workspace {
             match &tab.editor {
                 DocumentView::Text(e) => e.update(cx, |e, cx| e.retry_open(&path, cx)),
                 DocumentView::Drawing(e) => e.update(cx, drawing_ui::DrawingEditor::retry_open),
+                DocumentView::Compare(_) => unreachable!("comparison tabs have no file path"),
                 DocumentView::Image(e) => e.update(cx, ImageView::retry_open),
             }
             self.activate(tab.id, window, cx);
@@ -1080,7 +1081,8 @@ impl Workspace {
         self.record_tab_switch(id, cx);
         self.docks.dismiss();
         self.active = id;
-        self.folders.selected = self.tabs[index].path(cx).map(ToOwned::to_owned);
+        self.folders
+            .select_one(self.tabs[index].path(cx).map(ToOwned::to_owned));
         self.reveal_selected(cx);
         self.scroll_to_tab(index);
         window.focus(&self.tabs[index].editor.read(cx).focus_handle(), cx);
@@ -1308,7 +1310,7 @@ impl Workspace {
         }
         if self.tabs.is_empty() {
             // Closing a document is not a request to close its window.
-            self.folders.selected = None;
+            self.folders.select_one(None);
             self.tab_scroll.set_offset(point(px(0.), px(0.)));
             window.focus(&self.empty_focus, cx);
         } else if self.active == id {
@@ -1393,11 +1395,7 @@ impl Render for Workspace {
         let media_overlay = document
             .as_ref()
             .and_then(|document| document.media_overlay(cx));
-        self.docks.sync(
-            editor.is_some_and(|editor| editor.read(cx).is_markdown()),
-            matches!(document, Some(DocumentView::Drawing(_))),
-            cx,
-        );
+        self.docks.sync(self.menu_panels(cx), cx);
         self.sync_project_search(window, cx);
         let palette_open = self.command_palette.is_some();
         let content = div()
@@ -1444,6 +1442,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_entry_file))
             .on_action(cx.listener(Self::new_entry_directory))
             .on_action(cx.listener(Self::new_entry_whiteboard))
+            .on_action(cx.listener(Self::compare_selected))
+            .on_action(cx.listener(Self::select_for_compare))
             .on_action(cx.listener(Self::copy_relative_path))
             .on_action(cx.listener(Self::copy_absolute_path))
             .on_action(cx.listener(Self::open_in_file_manager))
@@ -1578,32 +1578,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = theme::theme(cx);
-        let markdown = document
-            .and_then(DocumentView::text)
-            .filter(|editor| editor.read(cx).is_markdown());
-        let drawing = document.and_then(DocumentView::drawing);
-        let is_markdown = markdown.is_some();
-        let is_drawing = drawing.is_some();
-        if let Some(drawing) = drawing {
+        let kind = docks::DockDocument::of(document, cx);
+        if let Some(drawing) = document.and_then(DocumentView::drawing) {
             let visible = self.docks.drawing_tools_visible();
             drawing.update(cx, |editor, cx| {
                 editor.set_workspace_properties_visible(visible, cx);
             });
         }
-        let left = self.dock(settings::PanelPosition::Left, markdown, drawing, window, cx);
-        let right = self.dock(
-            settings::PanelPosition::Right,
-            markdown,
-            drawing,
-            window,
-            cx,
-        );
+        let left = self.dock(settings::PanelPosition::Left, document, kind, window, cx);
+        let right = self.dock(settings::PanelPosition::Right, document, kind, window, cx);
         let flat = !ui::card_layout(cx);
         // In flat layout the dock's border is also the document's side border.
         let shared_left_border = flat && left.is_some();
         let shared_right_border = flat && right.is_some();
-        let status = self.status_bar(document, is_markdown, window, cx);
-        let menu = self.panel_menu(is_markdown, is_drawing, cx);
+        let status = self.status_bar(document, kind, window, cx);
+        let menu = self.panel_menu(kind, cx);
         content
             .child(
                 div()
@@ -1658,7 +1647,7 @@ impl Workspace {
                             ),
                     )
                     .children(right)
-                    .children(self.dock_handles(is_markdown, is_drawing, window, cx)),
+                    .children(self.dock_handles(kind, window, cx)),
             )
             .child(status)
             .children(menu)

@@ -350,6 +350,21 @@ impl Projection {
         result
     }
 
+    /// Map syntax highlighting from the source onto the visible code, including expanded tabs.
+    pub fn apply_code_spans(&mut self, spans: &[Span]) {
+        self.rich.spans = spans
+            .iter()
+            .filter_map(|span| {
+                let bytes = self.source_to_display(span.bytes.start)
+                    ..self.source_to_display(span.bytes.end);
+                (!bytes.is_empty()).then_some(Span {
+                    bytes,
+                    style: span.style,
+                })
+            })
+            .collect();
+    }
+
     /// Shape Tabs as spaces while retaining a single source-character
     /// boundary. Native text shapers do not provide consistent Tab geometry.
     pub fn expand_tabs(&mut self, width: usize) {

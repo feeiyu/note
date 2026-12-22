@@ -80,6 +80,42 @@ impl FormulaPaint {
     }
 }
 
+impl markdown_paint::MarkdownRenderer<'_> {
+    pub fn formula(
+        &self,
+        lines: Range<usize>,
+        image: FormulaImage,
+        width: Pixels,
+        selected: bool,
+    ) -> impl IntoElement + use<> {
+        let theme = *self.theme;
+        let mut preview = FormulaPaint::new(
+            lines,
+            0,
+            image,
+            Point::default(),
+            width,
+            Presentation::Collapsed,
+        );
+        let height = preview.bounds.size.height;
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                preview.move_to(bounds.origin);
+                preview.paint(&theme, window);
+                if selected {
+                    window.paint_quad(
+                        crate::surface::formula_selection_outline(bounds, &theme)
+                            .corner_radii(crate::surface::block_corners(true, true)),
+                    );
+                }
+            },
+        )
+        .w(width)
+        .h(height)
+    }
+}
+
 impl Editor {
     /// In rendered mode, a formula edit owns its source rows even when the
     /// Markdown parser interprets the unfinished body as another block.

@@ -179,6 +179,13 @@ enum Navigate {
 struct Initialized;
 impl Global for Initialized {}
 
+// Only explicit file clicks participate in Ctrl selection. A path revealed
+// by activating a tab must not silently become the first comparison input.
+enum TreeSelection {
+    Focus(PathBuf),
+    Files(Vec<PathBuf>),
+}
+
 #[derive(Default)]
 pub(super) struct Folders {
     pub(super) roots: Vec<PathBuf>,
@@ -187,7 +194,9 @@ pub(super) struct Folders {
     pub(super) directories: BTreeMap<PathBuf, Directory>,
     dialog_pending: bool,
     pub(super) error: Option<i18n::Message>,
-    pub(super) selected: Option<PathBuf>,
+    selection: Option<TreeSelection>,
+    // Independent of focus and Ctrl selection, so navigating the tree keeps the base.
+    pub(super) comparison_base: Option<PathBuf>,
     pub(super) focus: Option<FocusHandle>,
     pub(super) menu: Option<Point<Pixels>>,
     pub(super) editing: Option<super::project_actions::NameEdit>,
@@ -202,6 +211,55 @@ pub(super) struct Folders {
 }
 
 impl Folders {
+    pub(super) fn select_one(&mut self, path: Option<PathBuf>) {
+        self.selection = path.map(TreeSelection::Focus);
+    }
+
+    pub(super) fn selected(&self) -> Option<&PathBuf> {
+        match self.selection.as_ref()? {
+            TreeSelection::Focus(path) => Some(path),
+            TreeSelection::Files(files) => files.last(),
+        }
+    }
+
+    pub(super) fn marked(&self) -> &[PathBuf] {
+        match &self.selection {
+            Some(TreeSelection::Files(files)) => files,
+            _ => &[],
+        }
+    }
+
+    fn toggle_file(&mut self, path: &PathBuf) {
+        let Some(TreeSelection::Files(files)) = &mut self.selection else {
+            self.selection = Some(TreeSelection::Files(vec![path.clone()]));
+            return;
+        };
+        if let Some(i) = files.iter().position(|p| p == path) {
+            files.remove(i);
+        } else {
+            files.push(path.clone());
+        }
+    }
+
+    pub(super) fn comparison_paths(&self) -> Option<[&PathBuf; 2]> {
+        let paths = match self.marked() {
+            [first, second] => [first, second],
+            [] | [_] => {
+                let base = self.comparison_base.as_ref()?;
+                let target = self.selected()?;
+                if base == target || !base.is_file() || !target.is_file() {
+                    return None;
+                }
+                [base, target]
+            }
+            _ => return None,
+        };
+        paths
+            .iter()
+            .all(|p| DocumentKind::for_path(p) == DocumentKind::Markdown)
+            .then_some(paths)
+    }
+
     // Match folder_rows' preorder and retain cached entries during refresh.
     // Loading placeholders are not selectable.
     fn visible_entries(&self) -> Vec<(PathBuf, bool)> {
@@ -235,7 +293,7 @@ impl Folders {
                 .filter(|root| file.starts_with(root))
                 .max_by_key(|root| root.components().count())
         })
-        .map(PathBuf::as_path)
+        .map(|path| path.as_path())
     }
 }
 
@@ -350,7 +408,7 @@ impl Workspace {
         }
         let current = rows
             .iter()
-            .position(|(path, _)| Some(path) == self.folders.selected.as_ref());
+            .position(|(path, _)| Some(path) == self.folders.selected());
         let index = match action {
             Navigate::First => 0,
             Navigate::Last => rows.len() - 1,
@@ -362,7 +420,7 @@ impl Workspace {
         let mut selected = path.clone();
         match action {
             Navigate::Open if !is_dir => {
-                self.folders.selected = Some(selected);
+                self.folders.select_one(Some(selected));
                 self.open_path(path.clone(), window, cx);
                 return;
             }
@@ -403,7 +461,7 @@ impl Workspace {
             }
             _ => {}
         }
-        self.folders.selected = Some(selected);
+        self.folders.select_one(Some(selected));
         self.folders.reveal.set(true);
         cx.notify();
     }
@@ -418,7 +476,7 @@ impl Workspace {
         if self.folders.busy {
             return;
         }
-        let Some(selected) = self.folders.selected.clone() else {
+        let Some(selected) = self.folders.selected().cloned() else {
             return;
         };
         if !selected.is_dir() {
@@ -447,7 +505,7 @@ impl Workspace {
         if self.folders.busy {
             return;
         }
-        let Some(selected) = self.folders.selected.clone() else {
+        let Some(selected) = self.folders.selected().cloned() else {
             return;
         };
         if self.folders.roots.contains(&selected) {
@@ -601,7 +659,18 @@ impl Workspace {
                     }
                     let previous = workspace.folders.directories.remove(&path);
                     let state = match result {
-                        Ok(entries) => Directory::Loaded(entries),
+                        Ok(entries) => {
+                            let folders = &mut workspace.folders;
+                            let still_listed = |file: &PathBuf| file.parent() != Some(path.as_path())
+                                || entries.iter().any(|entry| !entry.is_dir && entry.path == *file);
+                            folders.comparison_base.take_if(|base| !still_listed(base));
+                            if let Some(TreeSelection::Files(files)) = &mut folders.selection {
+                                let count = files.len();
+                                files.retain(still_listed);
+                                if count != files.len() { folders.menu = None; }
+                            }
+                            Directory::Loaded(entries)
+                        },
                         Err(error) => {
                             workspace.folders.expand_pending.remove(&path);
                             workspace.show_project_error(
@@ -668,8 +737,7 @@ impl Workspace {
                 cx.listener(|workspace, event: &MouseDownEvent, window, cx| {
                     let root = workspace
                         .folders
-                        .selected
-                        .as_ref()
+                        .selected()
                         .and_then(|selected| {
                             workspace
                                 .folders
@@ -681,7 +749,7 @@ impl Workspace {
                         .or_else(|| workspace.folders.roots.first())
                         .cloned();
                     workspace.folders.menu = root.as_ref().map(|_| event.position);
-                    workspace.folders.selected = root;
+                    workspace.folders.select_one(root);
                     window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
                     cx.stop_propagation();
                     cx.notify();
@@ -765,7 +833,8 @@ impl Workspace {
             .editing
             .as_ref()
             .is_some_and(|edit| edit.is_creation());
-        let selected = !creating && self.folders.selected.as_ref() == Some(path);
+        let current = self.folders.selected() == Some(path);
+        let selected = !creating && (current || self.folders.marked().contains(path));
         let tooltip = i18n::display_path(path);
         let target = path.clone();
         let context_target = path.clone();
@@ -777,7 +846,7 @@ impl Workspace {
             .editing
             .as_ref()
             .is_some_and(|edit| edit.renames(path));
-        if selected && self.folders.reveal.get() {
+        if current && !creating && self.folders.reveal.get() {
             self.folders.scroll.scroll_to_item(row_index);
             self.folders.reveal.set(false);
         }
@@ -839,7 +908,9 @@ impl Workspace {
                         if renaming {
                             return;
                         }
-                        workspace.folders.selected = Some(context_target.clone());
+                        if !workspace.folders.marked().contains(&context_target) {
+                            workspace.folders.select_one(Some(context_target.clone()));
+                        }
                         workspace.folders.menu = Some(event.position);
                         window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
                         cx.stop_propagation();
@@ -877,8 +948,16 @@ impl Workspace {
                         }
                         workspace.folders.menu = None;
                         workspace.folders.reveal.set(false);
-                        workspace.folders.selected = Some(target.clone());
+                        let modifiers = event.modifiers();
+                        if !is_dir && (modifiers.control || modifiers.platform) {
+                            workspace.folders.toggle_file(&target);
+                            window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
                         if is_dir {
+                            workspace.folders.select_one(Some(target.clone()));
                             window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
                             if !workspace.folders.expanded.remove(&target) {
                                 workspace.folders.expanded.insert(target.clone());
@@ -893,6 +972,8 @@ impl Workspace {
                             cx.notify();
                         } else {
                             workspace.open_path(target.clone(), window, cx);
+                            workspace.folders.selection =
+                                Some(TreeSelection::Files(vec![target.clone()]));
                             // Single click keeps tree commands available; double click
                             // transfers focus to the document for immediate typing.
                             if event.click_count() < 2 {
@@ -1018,13 +1099,17 @@ impl Workspace {
         cx: &App,
     ) -> Vec<AnyElement> {
         let theme = theme::theme(cx);
-        let active_parent = self.folders.selected.as_deref().and_then(|selected| {
-            if self.folders.expanded.contains(selected) {
-                Some(selected)
-            } else {
-                selected.parent()
-            }
-        });
+        let active_parent =
+            self.folders
+                .selected()
+                .map(|path| path.as_path())
+                .and_then(|selected| {
+                    if self.folders.expanded.contains(selected) {
+                        Some(selected)
+                    } else {
+                        selected.parent()
+                    }
+                });
         (0..depth)
             .map(|level| {
                 let active = path.ancestors().nth(depth - level) == active_parent;
@@ -1063,7 +1148,7 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::new(vec![root.path().into()], window, cx));
         visual.run_until_parked();
         workspace.update_in(visual, |workspace, window, cx| {
-            workspace.folders.selected = Some(root.path().into());
+            workspace.folders.select_one(Some(root.path().into()));
             window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
             cx.notify();
         });
@@ -1091,7 +1176,7 @@ mod tests {
 
         // Creating a file opens it in the editor; commands require tree focus.
         workspace.update_in(visual, |workspace, window, cx| {
-            workspace.folders.selected = Some(file.clone());
+            workspace.folders.select_one(Some(file.clone()));
             window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
             cx.notify();
         });
@@ -1134,7 +1219,7 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::new(vec![root.path().into()], window, cx));
         visual.run_until_parked();
         workspace.update_in(visual, |workspace, window, cx| {
-            workspace.folders.selected = None;
+            workspace.folders.select_one(None);
             window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
             cx.notify();
         });
@@ -1144,7 +1229,11 @@ mod tests {
                 visual.run_until_parked();
                 visual.update(|_, cx| {
                     assert_eq!(
-                        workspace.read(cx).folders.selected.as_deref(),
+                        workspace
+                            .read(cx)
+                            .folders
+                            .selected()
+                            .map(|path| path.as_path()),
                         Some($path.as_ref()),
                         "keys: {}",
                         $keys
@@ -1356,7 +1445,7 @@ mod tests {
             visual.simulate_click(leaf.center(), Default::default());
             visual.run_until_parked();
             workspace.read_with(visual, |workspace, _| {
-                assert_eq!(workspace.folders.selected.as_ref(), Some(&file));
+                assert_eq!(workspace.folders.selected(), Some(&file));
                 assert_eq!(workspace.tabs.len(), 1);
             });
         }
@@ -1558,7 +1647,7 @@ mod tests {
         visual.run_until_parked();
         visual.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
-                workspace.folders.selected = Some(root.path().join("a"));
+                workspace.folders.select_one(Some(root.path().join("a")));
                 workspace.expand_all(&ExpandAll, window, cx);
             })
         });
@@ -1578,7 +1667,7 @@ mod tests {
             workspace.update(cx, |workspace, cx| {
                 workspace.collapse_all(&CollapseAll, window, cx);
                 assert!(!workspace.folders.expanded.contains(&nested));
-                workspace.folders.selected = Some(root.path().into());
+                workspace.folders.select_one(Some(root.path().into()));
                 workspace.expand_all(&ExpandAll, window, cx);
                 workspace.collapse_all(&CollapseAll, window, cx);
             })

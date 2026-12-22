@@ -80,6 +80,23 @@ impl ImagePaint {
     }
 
     pub fn paint(&self, selected: bool, theme: &theme::Theme, window: &mut Window, cx: &mut App) {
+        self.paint_content(selected, theme, window, cx);
+        if let Some(controls) = self.hover_controls() {
+            controls.paint(
+                controls.bounds.contains(&window.mouse_position()),
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn paint_content(
+        &self,
+        selected: bool,
+        theme: &theme::Theme,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         if self.failed {
             window.paint_quad(
                 fill(self.bounds, rgb(theme.code_block))
@@ -119,13 +136,6 @@ impl ImagePaint {
                 fill(self.content_bounds, rgba(0x00000000))
                     .border_widths(crate::surface::block_selection_border(true, true, true))
                     .border_color(rgb(theme.accent)),
-            );
-        }
-        if let Some(controls) = self.hover_controls() {
-            controls.paint(
-                controls.bounds.contains(&window.mouse_position()),
-                window,
-                cx,
             );
         }
     }
@@ -170,6 +180,20 @@ impl Editor {
                 None,
             ),
         };
+        ImagePaint::layout(embed, result, drawing_path, origin, width, window, theme)
+    }
+}
+
+impl ImagePaint {
+    fn layout(
+        embed: &ImageEmbed,
+        result: Result<Option<ImageContent>, i18n::Message>,
+        drawing_path: Option<PathBuf>,
+        origin: Point<Pixels>,
+        width: Pixels,
+        window: &mut Window,
+        theme: &theme::Theme,
+    ) -> Self {
         let html = matches!(embed.syntax, ImageSyntax::Html { .. });
         let available = if html {
             width
@@ -256,7 +280,42 @@ impl Editor {
             }
         }
     }
+}
 
+impl markdown_paint::MarkdownRenderer<'_> {
+    pub fn image(
+        &self,
+        embed: &ImageEmbed,
+        result: Result<Option<LoadedImage>, i18n::Message>,
+        width: Pixels,
+        selected: bool,
+        window: &mut Window,
+    ) -> impl IntoElement + use<> {
+        let theme = *self.theme;
+        let mut image = ImagePaint::layout(
+            embed,
+            result.map(|value| value.map(ImageContent::Raster)),
+            None,
+            Point::default(),
+            width,
+            window,
+            &theme,
+        );
+        let height = image.bounds.size.height;
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                image.bounds.origin = bounds.origin;
+                image.content_bounds.origin += bounds.origin;
+                image.paint_content(selected, &theme, window, cx);
+            },
+        )
+        .w(width)
+        .h(height)
+    }
+}
+
+impl Editor {
     pub(crate) fn image_at(&self, row: usize) -> Option<ImageEmbed> {
         let snapshot = self.buffer.snapshot();
         if self.editing_properties_at(row) {

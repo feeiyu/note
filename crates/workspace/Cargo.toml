@@ -10,11 +10,13 @@ benchmarks = ["dep:profiling", "gpui_platform/text-system", "editor/benchmarks"]
 [dependencies]
 chrono.workspace = true
 i18n.workspace = true
+editor_layout.workspace = true
 editor.workspace = true
 file_paths.workspace = true
 drawing_ui.workspace = true
 drawing.workspace = true
 media.workspace = true
+mermaid.workspace = true
 pdf_export.workspace = true
 onboarding.workspace = true
 theme.workspace = true
@@ -25,6 +27,9 @@ gpui.workspace = true
 profiling = { workspace = true, optional = true, features = ["profile-with-tracing"] }
 notify.workspace = true
 ignore.workspace = true
+imara-diff.workspace = true
+language.workspace = true
+unicode-segmentation.workspace = true
 globset.workspace = true
 grep-matcher.workspace = true
 grep-regex.workspace = true

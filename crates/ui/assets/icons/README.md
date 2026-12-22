@@ -13,6 +13,10 @@ the SVG's intrinsic 24-unit size is not the button's hit target.
 `note.svg` is the existing Note brand mark, not a Lucide asset. It and all
 `../app/` platform icons are intentionally unchanged.
 
+`compare_files` and `select_for_compare` are local 24-unit file-tree icons.
+Two populated columns represent comparison. A dashed second column indicates
+that the other file has yet to be selected.
+
 ## Compact designs
 
 These assets use 16-unit geometry:
@@ -21,6 +25,8 @@ These assets use 16-unit geometry:
 | --- | --- |
 | case_sensitive, whole_word, regex | Familiar search option symbols |
 | replace, replace_next, replace_all | Distinct replacement controls |
+| plus_minus, split_columns, split_rows, swap, arrow_up, arrow_down | Comparison tab, layout, swap and navigation controls |
+| outline_left, outline_right | Filled half identifies the file shown in the comparison outline |
 | copy | Original compact copy control shared by tables and code blocks |
 | preview_code, maximize | Original preview source-edit and expand controls |
 | arrow_up_right | Local drawing-link icon with the same 1.2-unit stroke as `preview_code` |

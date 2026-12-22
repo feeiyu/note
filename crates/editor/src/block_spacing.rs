@@ -4,7 +4,7 @@ use language::{BlockContext, BlockKind, RowBoundary};
 use theme::BlockMargin;
 
 #[derive(Default)]
-pub(super) struct RowSpacing {
+pub struct RowSpacing {
     pub leading: Pixels,
     pub list_item: Pixels,
     pub joined_before: bool,
@@ -78,6 +78,31 @@ impl Editor {
         if self.hides_block_separator(row, context) {
             return None;
         }
+        Some(RowSpacing::resolve(
+            context,
+            row,
+            column,
+            active_setext,
+            &self.typography.document,
+            |start| analysis.row(start).map(|r| r.block.flow.before),
+            |range| ::mermaid::Diagram::is_preview(snapshot, range),
+            cx,
+        ))
+    }
+}
+
+impl RowSpacing {
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve(
+        context: &BlockContext,
+        row: usize,
+        column: usize,
+        active_setext: Option<usize>,
+        style: &theme::DocumentStyle,
+        boundary: impl FnOnce(usize) -> Option<RowBoundary>,
+        diagram: impl Fn(Range<usize>) -> bool,
+        cx: &App,
+    ) -> Self {
         let flow = context.flow;
         let mut spacing = RowSpacing {
             fence_joined_after: flow.fence_joined_after,
@@ -92,10 +117,10 @@ impl Editor {
                 && let Some(lines) = &context.fence_lines
                 && lines.len() > 2
                 && row == lines.start + 1
-                && let Some(opening) = analysis.row(lines.start)
-                && matches!(opening.block.flow.before, RowBoundary::ListGap { .. })
+                && let Some(opening) = boundary(lines.start)
+                && matches!(opening, RowBoundary::ListGap { .. })
             {
-                before = opening.block.flow.before;
+                before = opening;
             }
             match before {
                 RowBoundary::BlockGap {
@@ -110,8 +135,9 @@ impl Editor {
                         }
                         _ => kind,
                     };
-                    spacing.leading = self.boundary_height(
-                        snapshot,
+                    spacing.leading = Self::boundary_height(
+                        style,
+                        diagram,
                         visible_kind(left),
                         visible_kind(right),
                         quote_depth,
@@ -119,16 +145,15 @@ impl Editor {
                     );
                 }
                 RowBoundary::ListGap { quote_depth } => {
-                    spacing.list_item = self.prose_gap(quote_depth);
+                    spacing.list_item = Self::prose_gap(style, quote_depth);
                 }
                 _ => {}
             }
         }
-        Some(spacing)
+        spacing
     }
 
-    fn prose_gap(&self, quote_depth: usize) -> Pixels {
-        let style = &self.typography.document;
+    fn prose_gap(style: &theme::DocumentStyle, quote_depth: usize) -> Pixels {
         px(f32::from(if quote_depth == 0 {
             style.paragraph_margin
         } else {
@@ -137,8 +162,8 @@ impl Editor {
     }
 
     fn boundary_height(
-        &self,
-        snapshot: &text::Snapshot,
+        style: &theme::DocumentStyle,
+        diagram: impl Fn(Range<usize>) -> bool,
         left: BlockKind,
         right: BlockKind,
         quote_depth: usize,
@@ -153,20 +178,15 @@ impl Editor {
             BlockKind::Heading | BlockKind::Setext { .. } => BlockMargin::Heading,
             BlockKind::Quote => BlockMargin::Quote,
             BlockKind::Table => BlockMargin::Table,
-            BlockKind::Fence { start, end }
-                if ::mermaid::Diagram::is_preview(snapshot, start..end) =>
-            {
-                BlockMargin::Mermaid
-            }
+            BlockKind::Fence { start, end } if diagram(start..end) => BlockMargin::Mermaid,
             BlockKind::Code | BlockKind::Fence { .. } => BlockMargin::Code,
             BlockKind::Rule => BlockMargin::Rule,
             BlockKind::Formula => BlockMargin::Formula,
             BlockKind::Image => BlockMargin::Image,
         };
-        let style = &self.typography.document;
         let (left, right) = (block_margin(left), block_margin(right));
         if left == BlockMargin::Paragraph && right == BlockMargin::Paragraph {
-            return self.prose_gap(quote_depth);
+            return Self::prose_gap(style, quote_depth);
         }
         // Prose and lists use one spacing rule. A specialized block owns
         // its edge against either, even with a zero override.

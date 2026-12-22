@@ -23,3 +23,50 @@ pub use interface::{
     scale, scaled, u, workspace_background,
 };
 pub use release_channel::APP_NAME;
+
+/// Capture a divider or scrollbar drag even when the pointer leaves its bounds.
+pub enum DragEvent {
+    Move(gpui::Point<gpui::Pixels>),
+    Release,
+    Cancel,
+}
+
+/// Register during paint. Return true only while the host owns the drag.
+pub fn observe_drag<T: 'static>(
+    window: &mut gpui::Window,
+    owner: gpui::WeakEntity<T>,
+    handle: impl Fn(&mut T, DragEvent, &mut gpui::Window, &mut gpui::Context<T>) -> bool
+    + Clone
+    + 'static,
+) {
+    use gpui::{App, DispatchPhase, MouseButton, MouseMoveEvent, MouseUpEvent, Window};
+    let dispatch = move |event, window: &mut Window, cx: &mut App| {
+        owner
+            .update(cx, |host, cx| {
+                if handle(host, event, window, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            })
+            .ok();
+    };
+    let moving = dispatch.clone();
+    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture {
+            moving(
+                if e.dragging() {
+                    DragEvent::Move(e.position)
+                } else {
+                    DragEvent::Cancel
+                },
+                window,
+                cx,
+            );
+        }
+    });
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+            dispatch(DragEvent::Release, window, cx);
+        }
+    });
+}

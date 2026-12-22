@@ -81,7 +81,7 @@ pub(crate) struct Targets(Rc<RefCell<Vec<Target>>>);
 #[derive(Clone)]
 pub(crate) enum BlockContent {
     Text(Rc<editor_layout::BlockCursorText>),
-    Checkbox(crate::surface::TaskCheckbox, gpui::Rgba),
+    Checkbox(crate::markdown_layout::TaskCheckbox, gpui::Rgba),
 }
 
 impl BlockContent {

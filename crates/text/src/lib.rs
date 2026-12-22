@@ -434,7 +434,7 @@ pub fn word_range(text: &str, byte: usize) -> Range<usize> {
 
 /// Extend a pointer selection by whole units, keeping the initial word or line
 /// selected even when the drag reverses. An empty seed is a normal caret.
-pub fn selection_endpoints(seed: &Range<usize>, target: &Range<usize>) -> (usize, usize) {
+pub fn selection_endpoints<T: Copy + Ord>(seed: &Range<T>, target: &Range<T>) -> (T, T) {
     if target.start < seed.start {
         (seed.end, target.start)
     } else {

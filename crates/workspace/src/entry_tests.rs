@@ -335,7 +335,7 @@ fn welcome_dialogs_cancel_open_and_return_from_folder_only_workspace(cx: &mut Te
     visual.simulate_keystrokes("ctrl-w");
     assert!(visual.debug_bounds("welcome-page").is_none());
     workspace.update_in(visual, |workspace, window, cx| {
-        workspace.folders.selected = Some(directory.path().into());
+        workspace.folders.select_one(Some(directory.path().into()));
         workspace.remove_folder(&crate::project_actions::RemoveFolder, window, cx);
     });
     assert_entry_chrome(visual, "welcome-page");
@@ -559,7 +559,7 @@ fn recent_folders_are_ordered_deduplicated_and_survive_restart(cx: &mut TestAppC
     workspace.update_in(visual, |workspace, window, cx| {
         for path in &paths {
             workspace.add_folder(path.clone(), cx);
-            workspace.folders.selected = Some(path.clone());
+            workspace.folders.select_one(Some(path.clone()));
             workspace.remove_folder(&crate::project_actions::RemoveFolder, window, cx);
         }
         assert_eq!(
@@ -581,7 +581,7 @@ fn recent_folders_are_ordered_deduplicated_and_survive_restart(cx: &mut TestAppC
         assert_eq!(workspace.recent_folders[0], paths[4]);
         assert_eq!(workspace.recent_folders.len(), paths.len());
         assert!(workspace.tabs.is_empty());
-        workspace.folders.selected = Some(paths[4].clone());
+        workspace.folders.select_one(Some(paths[4].clone()));
         workspace.remove_folder(&crate::project_actions::RemoveFolder, window, cx);
     });
     let expected = workspace.read_with(visual, |workspace, _| workspace.recent_folders.clone());

@@ -1333,6 +1333,36 @@ pub fn line_window(snapshot: &Snapshot, line: usize, column: usize) -> String {
         .to_owned()
 }
 
+pub struct DocumentRows {
+    pub lines: Vec<RichLine>,
+    pub formulae: DisplayMathIndex,
+    pub outline: Arc<Vec<Heading>>,
+}
+
+/// Analyze an immutable document on a background thread. Unlike the editor's
+/// viewport, a read-only comparison needs the entire source of every row.
+pub fn document_rows(snapshot: &Snapshot) -> DocumentRows {
+    let tree = parse(&mut markdown_parser(), snapshot, None);
+    let viewport = Viewport::new(0..snapshot.rope.len_lines(), 0);
+    let mut highlighter = Highlighter::new();
+    let structure = highlighter
+        .structure(snapshot, &tree, Scope::Document, &mut || false)
+        .expect("uncancelled document analysis");
+    let rows = indexed_rows(
+        &tree,
+        snapshot,
+        &viewport,
+        &mut highlighter,
+        &structure,
+        true,
+    );
+    DocumentRows {
+        lines: rows,
+        formulae: structure.formulae().in_viewport(&viewport),
+        outline: structure.outline.clone(),
+    }
+}
+
 #[cfg(test)]
 fn render_rows(
     tree: &Tree,
@@ -1353,15 +1383,37 @@ fn render_indexed_rows(
     highlighter: &mut Highlighter,
     structure: &EffectiveStructure,
 ) -> Vec<RichLine> {
+    indexed_rows(tree, snapshot, viewport, highlighter, structure, false)
+}
+
+fn indexed_rows(
+    tree: &Tree,
+    snapshot: &Snapshot,
+    viewport: &Viewport,
+    highlighter: &mut Highlighter,
+    structure: &EffectiveStructure,
+    source: bool,
+) -> Vec<RichLine> {
     let mut table_hint = None;
     viewport
         .ranges()
         .flatten()
         .map(|row| {
-            let text = line_window(snapshot, row, viewport.column);
             if row >= snapshot.rope.len_lines() {
                 return RichLine::default();
             }
+            let text = if source {
+                let mut line = snapshot.rope.line(row).to_string();
+                if line.ends_with('\n') {
+                    line.pop();
+                    if line.ends_with('\r') {
+                        line.pop();
+                    }
+                }
+                line
+            } else {
+                line_window(snapshot, row, viewport.column)
+            };
             if structure.formulae().at(row).is_some() {
                 return RichLine {
                     text,
@@ -1384,6 +1436,12 @@ fn render_indexed_rows(
                     spans,
                     code: true,
                     block,
+                }
+            } else if source {
+                RichLine {
+                    text,
+                    block,
+                    ..Default::default()
                 }
             } else {
                 let mut rich = inline_preview(&text);

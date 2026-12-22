@@ -161,6 +161,37 @@ impl DiagramPaint {
     }
 }
 
+impl markdown_paint::MarkdownRenderer<'_> {
+    pub fn diagram(
+        &self,
+        diagram: &Diagram,
+        view: DiagramView,
+        width: Pixels,
+        selected: bool,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let theme = *self.theme;
+        let mut preview = DiagramPaint::new(
+            view,
+            Point::default(),
+            width,
+            diagram.clone(),
+            true,
+            ui::scale(cx),
+        );
+        let height = preview.bounds.size.height;
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                preview.bounds.origin = bounds.origin;
+                preview.paint(false, selected, &theme, window, cx);
+            },
+        )
+        .w(width)
+        .h(height)
+    }
+}
+
 impl Editor {
     pub(crate) fn diagram_theme(&self, theme: &theme::Theme) -> theme::Theme {
         let mut theme = *theme;

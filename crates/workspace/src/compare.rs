@@ -1,0 +1,1160 @@
+//! A comparison owns immutable inputs. No editor, save handler or session
+//! entry is created for either side.
+mod model;
+mod outline;
+mod previews;
+mod render;
+mod selection;
+mod viewport;
+
+use super::*;
+use gpui::prelude::*;
+use i18n::t;
+use model::{Comparison, DisplayIndex};
+use std::rc::Rc;
+use ui::Icon;
+
+struct Input {
+    path: PathBuf,
+    unsaved: bool,
+    snapshot: text::Snapshot,
+}
+
+enum Source {
+    Open(Input),
+    Disk(PathBuf),
+}
+
+impl Source {
+    fn load(self) -> Result<Input, String> {
+        match self {
+            Self::Open(input) => Ok(input),
+            Self::Disk(path) => {
+                if !path.is_file() {
+                    return Err(i18n::display_path(&path));
+                }
+                let buffer = text::Buffer::open(&path)
+                    .map_err(|err| format!("{} — {err}", i18n::display_path(&path)))?;
+                Ok(Input {
+                    path,
+                    unsaved: false,
+                    snapshot: buffer.snapshot(),
+                })
+            }
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn compare_selected(
+        &mut self,
+        _: &crate::project_actions::CompareSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.folders.menu = None;
+        let Some(paths) = self.folders.comparison_paths() else {
+            return;
+        };
+        let [Some(left), Some(right)] = paths.map(|path| {
+            let path = path.clone();
+            let canonical = crate::workspace::canonical_path(path.clone());
+            let editor = self
+                .tabs
+                .iter()
+                .find(|tab| tab.path(cx) == Some(canonical.as_path()))
+                .and_then(|tab| tab.editor.text());
+            match editor {
+                Some(editor) => {
+                    let editor = editor.read(cx);
+                    Some(Source::Open(Input {
+                        path,
+                        unsaved: editor.is_dirty(),
+                        snapshot: editor.markdown_snapshot()?,
+                    }))
+                }
+                None => Some(Source::Disk(path)),
+            }
+        }) else {
+            // Do not substitute stale disk contents for a pending editor.
+            self.show_transient_notice(i18n::Message::new("files.busy"), cx);
+            return;
+        };
+        // Opening a comparison does not open the two documents as editor tabs.
+        cx.spawn_in(window, async move |workspace, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { Ok::<_, String>([left.load()?, right.load()?]) })
+                .await;
+            workspace
+                .update_in(cx, |this, window, cx| match result {
+                    Ok(inputs) => {
+                        let view = cx.new(|cx| Compare::new(inputs, window, cx));
+                        this.register_tab(
+                            &view,
+                            DocumentView::Compare,
+                            None,
+                            window,
+                            cx,
+                            |_, _, _| Subscription::new(|| {}),
+                        );
+                    }
+                    Err(error) => {
+                        drop(window.prompt(
+                            PromptLevel::Warning,
+                            t!("files.open_failed"),
+                            Some(&error),
+                            &[t!("common.ok")],
+                            cx,
+                        ));
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+}
+
+// Only one navigation intent can own the scroll position at a time.
+#[derive(Clone, Copy)]
+enum Navigation {
+    FollowScroll,
+    Heading(usize),
+    RevealChange,
+}
+
+pub(super) struct Compare {
+    pub(super) focus: FocusHandle,
+    viewport: viewport::Viewport,
+    outline: outline::Outline,
+    inputs: [Input; 2],
+    loading: bool,
+    navigation: Navigation,
+    generation: usize,
+    diff: Rc<Comparison>,
+    previews: previews::Previews,
+    selection: selection::Selection,
+    index: Rc<DisplayIndex>,
+    list: ListState,
+    current: usize,
+    split: bool,
+    source: bool,
+    typography: settings::Typography,
+}
+
+impl Compare {
+    fn new(inputs: [Input; 2], window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut view = Self {
+            focus,
+            viewport: viewport::Viewport::new(window.viewport_size().width),
+            outline: Default::default(),
+            inputs,
+            loading: false,
+            navigation: Navigation::FollowScroll,
+            generation: 0,
+            diff: Rc::default(),
+            previews: Default::default(),
+            selection: Default::default(),
+            index: Rc::default(),
+            list: ListState::new(0, ListAlignment::Top, px(160.)),
+            current: 0,
+            split: window.viewport_size().width >= px(860.),
+            source: false,
+            typography: settings::get(cx).resolved_typography(&theme::theme(cx)),
+        };
+        cx.on_release(|this, cx| this.previews.clear(cx)).detach();
+        let owner = cx.weak_entity();
+        view.list.set_scroll_handler(move |_, _, cx| {
+            owner
+                .update(cx, |this, cx| {
+                    this.navigation = Navigation::FollowScroll;
+                    cx.notify();
+                })
+                .ok();
+        });
+        view.compute(cx);
+        view
+    }
+
+    pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.selection.end_drag();
+        self.end_drag();
+        cx.notify();
+    }
+
+    fn compute(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let snapshots = self.inputs.each_ref().map(|input| input.snapshot.clone());
+        self.generation += 1;
+        let generation = self.generation;
+        self.selection.clear();
+        self.navigation = Navigation::FollowScroll;
+        self.loading = true;
+        cx.spawn(async move |view, cx| {
+            let diff = cx
+                .background_executor()
+                .spawn(async move { Comparison::new(snapshots) })
+                .await;
+            view.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.loading = false;
+                this.current = 0;
+                this.previews.clear(cx);
+                this.diff = Rc::new(diff);
+                this.rebuild();
+                this.jump(0);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn rebuild(&mut self) {
+        self.selection.clear();
+        self.end_drag();
+        self.index = Rc::new(DisplayIndex::new(&self.diff, self.split, self.source));
+        self.list.reset_with_uniform_height(
+            self.index.len,
+            px(f32::from(self.typography.document.line_height)),
+        );
+    }
+
+    // Use a source line as the anchor across both folding and reordering.
+    fn anchor(&self, item: usize) -> Option<(usize, usize)> {
+        let (i, only) = self.index.item(item);
+        let pair = self.diff.pairs(self.source).get(i)?;
+        let side = only.unwrap_or_else(|| usize::from(pair.rows[0].is_none()));
+        Some((side, pair.rows[side]?))
+    }
+
+    // A language label moves between the closing and opening fence. Map only
+    // the active change, leaving the viewport anchored to the same source row.
+    fn change_anchor(&self, source: bool) -> Option<(usize, usize)> {
+        let item = self.index.changes.get(self.current)?.start;
+        let (side, row) = self.anchor(item)?;
+        if source != self.source
+            && let Some(lines) = &self.diff.lines[side][row].block.fence_lines
+        {
+            let (open, close) = (lines.start, lines.end - 1);
+            let (from, to) = if source { (close, open) } else { (open, close) };
+            if row == from
+                && self
+                    .diff
+                    .pairs(false)
+                    .iter()
+                    .any(|pair| pair.languages.is_some() && pair.rows[side] == Some(close))
+            {
+                return Some((side, to));
+            }
+        }
+        Some((side, row))
+    }
+
+    fn set_layout(&mut self, split: bool, source: bool, cx: &mut Context<Self>) {
+        if (split, source) == (self.split, self.source) {
+            return;
+        }
+        if self.split == split && !self.diff.has_rendered_index() {
+            self.source = source;
+            self.selection.clear();
+            self.list.remeasure();
+        } else {
+            let top = self.anchor(self.list.logical_scroll_top().item_ix);
+            let current = self.change_anchor(source);
+            self.split = split;
+            self.source = source;
+            self.rebuild();
+            let position = |(side, row)| self.index.position(side, row);
+            if let Some(item) = current.and_then(position) {
+                self.current = self
+                    .index
+                    .changes
+                    .partition_point(|change| change.end <= item)
+                    .min(self.index.changes.len().saturating_sub(1));
+            }
+            let item = self
+                .target_item()
+                .or_else(|| top.and_then(position))
+                .unwrap_or(0);
+            self.scroll_to(item);
+        }
+        cx.notify();
+    }
+
+    fn scroll_to(&self, item_ix: usize) {
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
+    }
+
+    fn jump(&mut self, direction: isize) {
+        let count = self.index.changes.len();
+        if count == 0 {
+            return;
+        }
+        self.navigation = Navigation::RevealChange;
+        self.current = (self.current as isize + direction).rem_euclid(count as isize) as usize;
+        self.scroll_to(self.index.changes[self.current].start.saturating_sub(3));
+    }
+
+    pub(super) fn names(&self) -> [String; 2] {
+        self.inputs.each_ref().map(|input| {
+            input
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+
+    pub(super) fn display_name(&self) -> String {
+        self.names().join(" <-> ")
+    }
+
+    pub(super) fn tab_tooltip(&self) -> String {
+        let paths = self.inputs.each_ref().map(|input| {
+            let mut path = i18n::display_path(&input.path);
+            if input.unsaved {
+                path.push_str(&format!("  ({})", t!("compare.unsaved")));
+            }
+            path
+        });
+        format!(
+            "{}  {}\n{}  {}",
+            t!("compare.old"),
+            paths[0],
+            t!("compare.new"),
+            paths[1]
+        )
+    }
+
+    fn toolbar(&self, ready: bool, cx: &Context<Self>) -> impl IntoElement {
+        let theme = theme::theme(cx);
+        let changes = self.index.changes.len();
+        let can_jump = ready && changes > 0;
+        let button = |key, icon, label, selected, disabled| {
+            ui::icon_button(key, icon, label, selected, disabled, &theme).size(ui::u(26.))
+        };
+        let separator = || div().mx_1().w_px().h(ui::u(16.)).bg(rgb(theme.border));
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(ui::u(36.))
+            .flex_none()
+            .px_2()
+            .bg(rgb(theme.title_bar))
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .children(
+                [
+                    ("compare.split", Icon::SplitColumns, true),
+                    ("compare.unified", Icon::SplitRows, false),
+                ]
+                .map(|(key, icon, split)| {
+                    button(key, icon, t!(key), self.split == split, false).on_click(
+                        cx.listener(move |this, _, _, cx| this.set_layout(split, this.source, cx)),
+                    )
+                }),
+            )
+            .child(separator())
+            .child(
+                button(
+                    "compare.source",
+                    Icon::PreviewCode,
+                    if self.source {
+                        t!("compare.rendered")
+                    } else {
+                        t!("compare.source")
+                    },
+                    self.source,
+                    false,
+                )
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.set_layout(this.split, !this.source, cx)),
+                ),
+            )
+            .child(separator())
+            .child(
+                button("compare-swap", Icon::Swap, t!("compare.swap"), false, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.inputs.swap(0, 1);
+                        this.outline.swap();
+                        this.compute(cx)
+                    }),
+                ),
+            )
+            .child(div().flex_1())
+            .when(ready && changes == 0, |el| {
+                el.child(div().text_color(rgb(theme.muted)).child(t!("compare.same")))
+            })
+            .when(ready, |el| {
+                el.children([(1, "+"), (0, "-")].map(|(side, sign)| {
+                    div()
+                        .mx_1()
+                        .text_color(render::ink(side, theme))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{sign}{}", self.diff.counts[side]))
+                }))
+            })
+            .children(
+                [
+                    ("compare.prev", Icon::ArrowUp, -1),
+                    ("compare.next", Icon::ArrowDown, 1),
+                ]
+                .map(|(key, icon, direction)| {
+                    button(key, icon, t!(key), false, !can_jump).when(can_jump, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            this.jump(direction);
+                            cx.notify();
+                        }))
+                    })
+                }),
+            )
+    }
+}
+
+impl Render for Compare {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme::theme(cx);
+        let typography = settings::get(cx).resolved_typography(&theme);
+        if self.typography != typography {
+            self.typography = typography.clone();
+            self.list.remeasure();
+        }
+        let ready = !self.loading;
+        let mut root = div()
+            .debug_selector(|| "compare-view".into())
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme.background))
+            .font(ui::font(cx))
+            .text_size(ui::u(13.))
+            .text_color(rgb(theme.text))
+            .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if matches!(
+                    key.key.as_str(),
+                    "home" | "end" | "down" | "up" | "pageup" | "pagedown"
+                ) {
+                    this.navigation = Navigation::FollowScroll;
+                }
+                match key.key.as_str() {
+                    "escape" => this.selection.clear(),
+                    "c" if key.modifiers.control || key.modifiers.platform => {
+                        this.execute(editor::Command::Copy, cx)
+                    }
+                    "a" if key.modifiers.control || key.modifiers.platform => {
+                        this.execute(editor::Command::SelectAll, cx)
+                    }
+                    "/" | "slash"
+                        if (key.modifiers.control || key.modifiers.platform)
+                            && !key.modifiers.alt
+                            && !key.modifiers.shift =>
+                    {
+                        this.set_layout(this.split, !this.source, cx);
+                    }
+                    "f7" => this.jump(if key.modifiers.shift { -1 } else { 1 }),
+                    "home" => this.scroll_to(0),
+                    "end" => this.list.scroll_to_end(),
+                    "down" => this.list.scroll_by(px(36.)),
+                    "up" => this.list.scroll_by(px(-36.)),
+                    "pageup" => this
+                        .list
+                        .scroll_by(-this.list.viewport_bounds().size.height * 0.9),
+                    "pagedown" => this
+                        .list
+                        .scroll_by(this.list.viewport_bounds().size.height * 0.9),
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(self.toolbar(ready, cx));
+        if ready {
+            let diff = self.diff.clone();
+            let index = self.index.clone();
+            self.previews.begin_frame(&typography, cx);
+            let view = render::Layout {
+                selection: self.selection.clone(),
+                owner: cx.weak_entity(),
+                widths: self.widths(cx),
+                markers: Default::default(),
+                tables: Default::default(),
+                snapshots: self.inputs.each_ref().map(|i| i.snapshot.clone()),
+                split: self.split,
+                source: self.source,
+                current: self.current,
+                theme,
+                typography: Rc::new(typography),
+            };
+            root = root.child(
+                self.viewport(
+                    self.selectable_list(
+                        list(self.list.clone(), move |i, window, cx| {
+                            view.item(i, &diff, index.item(i), window, cx)
+                        })
+                        .flex_1()
+                        .min_h_0()
+                        .w_full(),
+                        cx,
+                    ),
+                    cx,
+                ),
+            );
+        } else {
+            root = root.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_col()
+                    .gap_2()
+                    .text_color(rgb(theme.muted))
+                    .child(t!("compare.loading")),
+            );
+        }
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Compare, Workspace};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    pub(super) fn input(path: impl Into<std::path::PathBuf>, text: &str) -> super::Input {
+        super::Input {
+            path: path.into(),
+            unsaved: false,
+            snapshot: text::Buffer::new(text::Rope::from_str(text)).snapshot(),
+        }
+    }
+
+    fn clipboard(visual: &mut VisualTestContext) -> String {
+        visual.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap())
+    }
+
+    pub(super) fn click(visual: &mut VisualTestContext, selector: &'static str) {
+        let bounds = visual.debug_bounds(selector).unwrap();
+        visual.simulate_click(bounds.center(), Default::default());
+        visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn tree_comparison_preserves_click_order_and_is_read_only(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let before = dir.path().join("原稿.md");
+        let after = dir.path().join("修订.md");
+        let old = "# 中文\n原文\n相同\n末尾\n";
+        let new = "# 中文\n新文\n相同\n末尾\n新增\n";
+        std::fs::write(&before, old).unwrap();
+        std::fs::write(&after, new).unwrap();
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![dir.path().into()], window, cx));
+        visual.run_until_parked();
+        // The tree sorts 修订 before 原稿. Compare in click order, not tree order.
+        toggle_file(visual, "directory-row-2");
+        toggle_file(visual, "directory-row-1");
+        right_click(visual, "directory-row-1");
+        assert!(visual.debug_bounds("directory-focus-border-1").is_some());
+        assert!(visual.debug_bounds("directory-focus-border-2").is_some());
+        assert!(visual.debug_bounds("project-command-1").is_none());
+        assert!(workspace.read_with(visual, |w, _| w.tabs.is_empty()));
+        click(visual, "project-command-0");
+        let view = workspace.read_with(visual, |w, _| {
+            assert_eq!(w.tabs.len(), 1);
+            let super::DocumentView::Compare(view) = &w.tabs[0].editor else {
+                panic!()
+            };
+            view.clone()
+        });
+        click(visual, "compare.split");
+        view.read_with(visual, |v, _| {
+            assert_eq!(v.display_name(), "原稿.md <-> 修订.md");
+            assert_eq!(v.diff.counts, [1, 2]);
+            assert_eq!(v.index.len, 5);
+            assert!(!v.source && v.split);
+        });
+        click(visual, "compare.next");
+        click(visual, "compare.unified");
+        click(visual, "compare.source");
+        view.read_with(visual, |v, _| {
+            assert_eq!(v.current, 1);
+            assert!(v.source && !v.split);
+            assert_eq!(v.index.len, 6);
+        });
+        visual.simulate_keystrokes("f7");
+        assert_eq!(view.read_with(visual, |v, _| v.current), 0);
+        click(visual, "compare.prev");
+        assert_eq!(view.read_with(visual, |v, _| v.current), 1);
+        click(visual, "compare-swap");
+        visual.simulate_keystrokes("a backspace ctrl-s");
+        assert_eq!(view.read_with(visual, |v, _| v.diff.counts), [2, 1]);
+        assert_eq!(
+            view.read_with(visual, |v, _| v.display_name()),
+            "修订.md <-> 原稿.md"
+        );
+        assert!(visual.debug_bounds("compare-copy").is_none());
+        let tooltip = view.read_with(visual, |v, _| v.tab_tooltip());
+        let mut lines = tooltip.lines();
+        assert!(lines.next().unwrap().ends_with(&i18n::display_path(&after)));
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .ends_with(&i18n::display_path(&before))
+        );
+        visual.simulate_keystrokes("escape");
+        assert_eq!(std::fs::read_to_string(before).unwrap(), old);
+        assert_eq!(std::fs::read_to_string(after).unwrap(), new);
+    }
+
+    #[gpui::test]
+    fn outline_follows_the_chosen_file_across_layouts_and_source(cx: &mut TestAppContext) {
+        use crate::{commands::Command, docks::Panel};
+        use gpui::{px, size};
+
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let tail = "普通段落\n\n".repeat(45);
+        for (file, title, extra) in [("a.md", "旧版", ""), ("b.md", "新版", "新增说明\n\n")]
+        {
+            let text = format!(
+                "# 文档\n\n```md\n# 示例\n```\n\n| 名称 |\n| --- |\n| 内容 |\n\n{extra}{tail}## **{title}**\n\n### 子标题\n\n{tail}"
+            );
+            std::fs::write(dir.path().join(file), text).unwrap();
+        }
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![dir.path().into()], window, cx));
+        visual.simulate_resize(size(px(1200.), px(720.)));
+        visual.run_until_parked();
+        toggle_file(visual, "directory-row-1");
+        toggle_file(visual, "directory-row-2");
+        right_click(visual, "directory-row-2");
+        click(visual, "project-command-0");
+        let view = workspace.read_with(visual, |w, cx| {
+            assert!(Command::TogglePanel(Panel::Outline).enabled(w, cx));
+            assert!(!Command::TogglePanel(Panel::Comments).enabled(w, cx));
+            let super::DocumentView::Compare(view) = &w.tabs[0].editor else {
+                panic!()
+            };
+            view.clone()
+        });
+        assert!(visual.debug_bounds("toggle-comments").is_none());
+        visual.simulate_keystrokes("ctrl-shift-o");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("outline-card").is_some());
+        let check = |visual: &mut VisualTestContext, side: usize, title: &str| {
+            view.read_with(visual, |v, _| {
+                let top = v.list.logical_scroll_top().item_ix;
+                assert_eq!(v.target_item(), Some(top));
+                let (index, only) = v.index.item(top);
+                assert!(only.is_none_or(|s| s == side));
+                let headings = &v.diff.outlines[side];
+                assert_eq!(headings.len(), 3);
+                assert_eq!(headings[1].title, title);
+                assert_eq!(
+                    v.diff.pairs(v.source)[index].rows[side],
+                    Some(headings[1].line)
+                );
+            });
+        };
+        click(visual, "outline-heading-1");
+        check(visual, 1, "新版");
+        assert!(visual.debug_bounds("outline-heading-2").is_some());
+        click(visual, "compare.unified");
+        check(visual, 1, "新版");
+        visual.simulate_keystrokes("ctrl-/");
+        visual.run_until_parked();
+        check(visual, 1, "新版");
+        let switch_outline = |visual: &mut VisualTestContext| {
+            let body = visual.debug_bounds("outline-card").unwrap().center();
+            visual.simulate_mouse_move(body, None, Default::default());
+            visual.run_until_parked();
+            click(visual, "compare-outline-switch");
+        };
+        switch_outline(visual);
+        assert!(visual.debug_bounds("outline-heading-2").is_none());
+        click(visual, "outline-heading-1");
+        check(visual, 0, "旧版");
+        click(visual, "compare.source");
+        check(visual, 0, "旧版");
+        switch_outline(visual);
+        click(visual, "outline-heading-1");
+        check(visual, 1, "新版");
+        switch_outline(visual);
+        click(visual, "compare-swap");
+        click(visual, "outline-heading-1");
+        check(visual, 0, "新版");
+        click(visual, "toggle-outline-panel");
+        assert!(visual.debug_bounds("outline-card").is_none());
+    }
+
+    #[gpui::test]
+    fn copy_uses_the_selected_column_and_rendered_or_literal_bytes(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, point, px};
+        cx.update(theme::init);
+        let sources = ["**中文**初稿\n第二行\n", "**中文**修订\n第二行\n"];
+        let tabs = sources.map(|text| input("稿件.md", text));
+        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(tabs, window, cx));
+        visual.run_until_parked();
+        click(visual, "compare.split");
+        let (start, end) = view.read_with(visual, |v, _| {
+            let hits = v.selection.hits.borrow();
+            let cell = hits
+                .iter()
+                .find(|h| h.side == 0 && h.start.item == 0)
+                .unwrap();
+            let next = hits
+                .iter()
+                .find(|h| h.side == 0 && h.start.item == 1)
+                .unwrap();
+            (
+                point(cell.bounds.left() + px(1.), cell.bounds.center().y),
+                point(next.bounds.right() - px(2.), next.bounds.center().y),
+            )
+        });
+        visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        visual.simulate_keystrokes("ctrl-c");
+        assert_eq!(clipboard(visual), "中文初稿\n第二行");
+        click(visual, "compare.source");
+        visual.simulate_keystrokes("ctrl-a ctrl-c");
+        assert_eq!(clipboard(visual), sources[0]);
+        click(visual, "compare.unified");
+        visual.simulate_keystrokes("ctrl-/");
+        visual.simulate_keystrokes("ctrl-a ctrl-c");
+        assert_eq!(clipboard(visual), "中文初稿\n中文修订\n第二行");
+    }
+
+    #[gpui::test]
+    fn changed_code_blocks_hide_fences_and_keep_body_blank_lines(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let source = "说明\n\n```bash\necho one\n\necho two\n```\n\n结束";
+        for side in 0..2 {
+            let mut inputs = [input("旧.md", ""), input("新.md", "")];
+            inputs[side] = input("示例.md", source);
+            let (view, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+            visual.run_until_parked();
+            for mode in ["compare.split", "compare.unified"] {
+                click(visual, mode);
+                let check = |visual: &mut VisualTestContext, rows: &[&str]| {
+                    view.read_with(visual, |v, _| {
+                        let hits = v.selection.hits.borrow();
+                        let visible: Vec<_> = hits
+                            .iter()
+                            .filter(|h| h.side == side)
+                            .map(|h| h.content.text.as_str())
+                            .collect();
+                        assert_eq!(visible, rows);
+                    });
+                };
+                check(visual, &["说明", "echo one", "", "echo two", "结束"]);
+                if side == 1 || mode == "compare.unified" {
+                    visual.simulate_keystrokes("ctrl-a ctrl-c");
+                    assert_eq!(clipboard(visual), "说明\n\necho one\n\necho two\n\n结束");
+                }
+                click(visual, "compare.source");
+                check(visual, &source.lines().collect::<Vec<_>>());
+                click(visual, "compare.source");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn language_change_shows_both_footers_and_preserves_literal_fences(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let inputs = ["rust", "c++"]
+            .map(|lang| input("示例.md", &format!("```{lang}\nstruct Demo {{}}\n```")));
+        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+        visual.run_until_parked();
+        for mode in ["compare.split", "compare.unified"] {
+            click(visual, mode);
+            assert!(visual.debug_bounds("compare-language-0").is_some());
+            assert!(visual.debug_bounds("compare-language-1").is_some());
+            visual.simulate_keystrokes("ctrl-a ctrl-c");
+            assert_eq!(clipboard(visual), "struct Demo {}");
+            click(visual, "compare.source");
+            assert!(visual.debug_bounds("compare-language-1").is_none());
+            view.read_with(visual, |v, _| {
+                assert!(v.source);
+                assert!(
+                    v.selection
+                        .hits
+                        .borrow()
+                        .iter()
+                        .any(|h| h.content.text == "```c++")
+                );
+            });
+            click(visual, "compare.source");
+        }
+    }
+
+    #[gpui::test]
+    fn copy_uses_displayed_table_columns_even_for_ragged_rows(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let text = "| 名称 | 版本 |\n| --- | --- |\n| 甲 | **乙** | 隐藏 |\n| 丁 |\n| 戊 | 己 |";
+        let inputs = ["原稿.md", "修订.md"].map(|name| input(name, text));
+        let (_, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+        visual.run_until_parked();
+        for mode in ["compare.split", "compare.unified"] {
+            click(visual, mode);
+            visual.simulate_keystrokes("ctrl-a ctrl-c");
+            assert_eq!(clipboard(visual), "名称\t版本\n甲\t乙\n丁\t\n戊\t己");
+        }
+        visual.simulate_keystrokes("ctrl-/ ctrl-a ctrl-c");
+        assert_eq!(clipboard(visual), text);
+    }
+
+    #[gpui::test]
+    fn multi_click_selects_visible_words_and_rows_in_both_layouts(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+
+        cx.update(theme::init);
+        let inputs = ["原稿", "修订"].map(|name| input(format!("{name}.md"), &format!(
+                "- **Python** {name}指南\n\n| 名称 | 版本 | 平台 |\n| --- | --- | --- |\n| Linux | **24** {name} | x86 |"
+            )));
+        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+        visual.run_until_parked();
+        let select = |visual: &mut VisualTestContext, side, line: &str, word: &str, click_count| {
+            let position = view.read_with(visual, |v, _| {
+                let hits = v.selection.hits.borrow();
+                let hit = hits
+                    .iter()
+                    .find(|h| h.side == side && h.content.text.contains(line))
+                    .unwrap();
+                // Hit the trailing edge of the word, near the next insertion point.
+                let end = hit.content.text.find(word).unwrap() + word.len();
+                hit.content.origin + hit.content.layout.position(end) + point(px(-1.), px(5.))
+            });
+            visual.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                click_count,
+                modifiers: Default::default(),
+                first_mouse: false,
+            });
+            visual.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                click_count,
+                modifiers: Default::default(),
+            });
+            visual.simulate_keystrokes("ctrl-c");
+            clipboard(visual)
+        };
+        for mode in ["compare.split", "compare.unified"] {
+            click(visual, mode);
+            assert_eq!(select(visual, 0, "原稿", "Python", 2), "Python");
+            assert_eq!(select(visual, 1, "修订", "修", 2), "修");
+            assert_eq!(select(visual, 1, "修订", "订", 3), "• Python 修订指南");
+            assert_eq!(select(visual, 0, "Linux", "Linux", 3), "Linux");
+            assert_eq!(select(visual, 1, "24", "24", 3), "24 修订");
+            assert_eq!(select(visual, 0, "24", "24", 3), "24 原稿");
+            assert_eq!(select(visual, 1, "x86", "x86", 3), "x86");
+            assert_eq!(select(visual, 1, "版本", "版", 3), "版本");
+            click(visual, "compare.source");
+            assert_eq!(select(visual, 0, "原稿", "Python", 2), "Python");
+            assert_eq!(select(visual, 0, "原稿", "原", 3), "- **Python** 原稿指南");
+            click(visual, "compare.source");
+        }
+    }
+
+    #[gpui::test]
+    fn relative_images_and_math_render_and_copy_in_both_layouts(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let tabs = ["1", "2"].map(|n| {
+            let folder = dir.path().join(n);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join(format!("plot-{n}.svg")),
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="12"><rect width="20" height="12" fill="blue"/></svg>"#).unwrap();
+            let source = format!("参数 $x^{n}$\n\n![图](plot-{n}.svg)\n\n$$\ny = x^{n}\n$$\n");
+            input(folder.join("公式.md"), &source)
+        });
+        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(tabs, window, cx));
+        visual.run_until_parked();
+        for mode in ["compare.split", "compare.unified"] {
+            click(visual, mode);
+            view.read_with(visual, |v, _| {
+                assert_eq!(v.diff.counts, [3, 3]);
+                for side in 0..2 {
+                    assert!(
+                        v.selection
+                            .hits
+                            .borrow()
+                            .iter()
+                            .any(|hit| hit.side == side && !hit.objects.is_empty())
+                    );
+                }
+            });
+            assert!(visual.debug_bounds("compare-image-0").is_some());
+            assert!(visual.debug_bounds("compare-formula-1").is_some());
+            for (target, expected) in [
+                ("compare-image-1", "![图](plot-2.svg)"),
+                ("compare-formula-0", "$$\ny = x^1\n$$"),
+            ] {
+                click(visual, target);
+                visual.simulate_keystrokes("ctrl-c");
+                assert_eq!(clipboard(visual), expected);
+            }
+            click(visual, "compare.source");
+            assert!(visual.debug_bounds("compare-image-1").is_none());
+            assert!(visual.debug_bounds("compare-formula-0").is_none());
+            view.read_with(visual, |v, _| {
+                assert_eq!(v.diff.ranges(v.source).last(), Some(&(5..6)));
+                assert!(
+                    v.selection
+                        .hits
+                        .borrow()
+                        .iter()
+                        .all(|hit| hit.objects.is_empty())
+                );
+            });
+            click(visual, "compare.source");
+        }
+    }
+
+    #[gpui::test]
+    fn mermaid_renders_both_versions_and_copies_fenced_source(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let tabs = ["旧版", "新版"].map(|label| {
+            let source = format!("```mermaid\nflowchart LR\nA[开始] --> B[{label}]\n```\n\n说明");
+            input("图.md", &source)
+        });
+        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(tabs, window, cx));
+        visual.run_until_parked();
+        for mode in ["compare.split", "compare.unified"] {
+            click(visual, mode);
+            assert!(visual.debug_bounds("compare-diagram-0").is_some());
+            click(visual, "compare-diagram-1");
+            visual.simulate_keystrokes("ctrl-c");
+            let copied = clipboard(visual);
+            assert_eq!(copied, "```mermaid\nflowchart LR\nA[开始] --> B[新版]\n```");
+        }
+        click(visual, "compare.source");
+        assert!(visual.debug_bounds("compare-diagram-1").is_none());
+        view.read_with(visual, |v, _| {
+            let ranges = v.diff.ranges(v.source);
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(ranges[0], 2..3);
+        });
+    }
+
+    fn toggle_file(visual: &mut VisualTestContext, row: &'static str) {
+        let center = visual.debug_bounds(row).unwrap().center();
+        visual.simulate_click(
+            center,
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        visual.run_until_parked();
+    }
+
+    fn right_click(visual: &mut VisualTestContext, row: &'static str) {
+        let center = visual.debug_bounds(row).unwrap().center();
+        visual.simulate_mouse_down(center, gpui::MouseButton::Right, Default::default());
+        visual.simulate_mouse_up(center, gpui::MouseButton::Right, Default::default());
+        visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn tree_comparison_uses_current_edits_and_preserves_tab_focus(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        std::fs::write(&file, "原稿").unwrap();
+        std::fs::write(dir.path().join("b.md"), "修订").unwrap();
+        let (workspace, visual) = cx.add_window_view(|window, cx| {
+            Workspace::new(vec![dir.path().into(), file.clone()], window, cx)
+        });
+        visual.run_until_parked();
+        visual.simulate_input("未保存");
+        click(visual, "directory-row-1");
+        toggle_file(visual, "directory-row-2");
+        right_click(visual, "directory-row-1");
+        click(visual, "project-command-0");
+        let compare = workspace.read_with(visual, |workspace, cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert_eq!(workspace.tabs.len(), 2);
+            let super::DocumentView::Compare(view) = workspace.active_menu_document().unwrap()
+            else {
+                panic!()
+            };
+            view.clone()
+        });
+        compare.read_with(visual, |view, _| {
+            assert_eq!(view.diff.lines[0][0].text, "未保存原稿");
+            assert_eq!(view.diff.lines[1][0].text, "修订");
+            assert!(view.inputs[0].unsaved);
+            assert!(!view.inputs[1].unsaved);
+        });
+        assert!(
+            visual
+                .debug_bounds("tab-icon-1-icons/plus_minus.svg")
+                .is_some()
+        );
+        assert!(visual.debug_bounds("compare-files").is_none());
+        click(visual, "toggle-project-panel");
+        visual.simulate_keystrokes("ctrl-/");
+        assert!(compare.read_with(visual, |view, _| view.source));
+        visual.simulate_keystrokes("ctrl-w");
+        visual.update(|window, cx| {
+            let workspace = workspace.read(cx);
+            assert_eq!(workspace.tabs.len(), 1);
+            let editor = workspace.tabs[0].editor.read(cx);
+            assert!(editor.is_dirty());
+            assert!(editor.focus_handle().is_focused(window));
+        });
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "原稿");
+    }
+
+    #[gpui::test]
+    fn context_comparison_can_replace_the_base_without_opening_files(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.md", "b.md", "c.md", "d.excalidraw.md"] {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![dir.path().into()], window, cx));
+        visual.run_until_parked();
+        let label = visual.debug_bounds("directory-label-1").unwrap();
+        right_click(visual, "directory-row-1");
+        assert!(visual.debug_bounds("project-command-10").is_none());
+        click(visual, "project-command-4");
+        assert_eq!(visual.debug_bounds("directory-label-1").unwrap(), label);
+        workspace.read_with(visual, |w, _| {
+            assert_eq!(w.folders.comparison_base, Some(dir.path().join("a.md")));
+        });
+        right_click(visual, "directory-row-1");
+        assert!(visual.debug_bounds("project-command-10").is_none());
+        visual.simulate_keystrokes("escape");
+        right_click(visual, "directory-row-4");
+        assert!(visual.debug_bounds("project-command-9").is_none());
+        visual.simulate_keystrokes("escape");
+
+        right_click(visual, "directory-row-3");
+        let manager = visual.debug_bounds("project-command-3").unwrap();
+        let compare = visual.debug_bounds("project-command-4").unwrap();
+        let select = visual.debug_bounds("project-command-5").unwrap();
+        let copy = visual.debug_bounds("project-command-6").unwrap();
+        assert!(manager.bottom() < compare.top());
+        assert_eq!(compare.bottom(), select.top());
+        assert!(select.bottom() < copy.top());
+        click(visual, "project-command-5");
+        workspace.read_with(visual, |w, _| {
+            assert_eq!(w.folders.comparison_base, Some(dir.path().join("c.md")));
+            assert!(w.tabs.is_empty());
+        });
+        right_click(visual, "directory-row-2");
+        click(visual, "project-command-4");
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.tabs.len(), 1);
+            let super::DocumentView::Compare(view) = &w.tabs[0].editor else {
+                panic!()
+            };
+            assert_eq!(view.read(cx).display_name(), "c.md <-> b.md");
+        });
+
+        // Ctrl selection takes precedence without replacing the comparison base.
+        toggle_file(visual, "directory-row-2");
+        toggle_file(visual, "directory-row-1");
+        right_click(visual, "directory-row-1");
+        assert!(visual.debug_bounds("project-command-1").is_none());
+        click(visual, "project-command-0");
+        workspace.read_with(visual, |w, cx| {
+            let super::DocumentView::Compare(view) = w.active_menu_document().unwrap() else {
+                panic!()
+            };
+            assert_eq!(view.read(cx).display_name(), "b.md <-> a.md");
+        });
+        right_click(visual, "directory-row-3");
+        visual.simulate_keystrokes("escape");
+        workspace.read_with(visual, |w, _| {
+            assert_eq!(w.folders.comparison_base, Some(dir.path().join("c.md")));
+        });
+        visual.simulate_keystrokes("escape");
+        assert!(workspace.read_with(visual, |w, _| w.folders.comparison_base.is_none()));
+    }
+
+    #[gpui::test]
+    fn comparison_base_follows_rename_and_clears_on_removal(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.md"), "示例").unwrap();
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![dir.path().into()], window, cx));
+        visual.run_until_parked();
+        right_click(visual, "directory-row-1");
+        click(visual, "project-command-4");
+        visual.simulate_keystrokes("f2");
+        visual.simulate_input("renamed");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        workspace.read_with(visual, |w, _| {
+            assert_eq!(
+                w.folders.comparison_base,
+                Some(dir.path().join("renamed.md"))
+            );
+        });
+        right_click(visual, "directory-row-1");
+        click(visual, "project-command-9");
+        visual.simulate_prompt_answer(i18n::t!("files.permanent"));
+        visual.run_until_parked();
+        assert!(workspace.read_with(visual, |w, _| w.folders.comparison_base.is_none()));
+    }
+
+    #[gpui::test]
+    fn only_a_pair_of_markdown_files_can_be_compared(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.md", "b.md", "c.md", "d.excalidraw.md"] {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![dir.path().into()], window, cx));
+        visual.run_until_parked();
+        for row in ["directory-row-1", "directory-row-2", "directory-row-3"] {
+            toggle_file(visual, row);
+        }
+        right_click(visual, "directory-row-1");
+        assert!(visual.debug_bounds("project-command-0").is_none());
+        visual.simulate_keystrokes("escape");
+        toggle_file(visual, "directory-row-3");
+        assert!(workspace.read_with(visual, |w, _| w.folders.comparison_paths().is_some()));
+        toggle_file(visual, "directory-row-2");
+        toggle_file(visual, "directory-row-4");
+        right_click(visual, "directory-row-4");
+        assert!(visual.debug_bounds("project-command-0").is_none());
+        visual.simulate_keystrokes("escape");
+        right_click(visual, "directory-row-3");
+        assert!(visual.debug_bounds("project-command-6").is_some());
+        workspace.read_with(visual, |w, _| {
+            assert!(w.folders.marked().is_empty());
+            assert!(w.tabs.is_empty());
+        });
+    }
+}

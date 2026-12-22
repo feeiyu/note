@@ -2,6 +2,7 @@
 //! platform window gestures and native minimize/zoom, not simulated window state.
 use super::window_icon::{WindowIcon, icon, window_button};
 use super::{file_icons, *};
+use crate::document_view::DocumentRef;
 use gpui::prelude::*;
 
 const TAB_MAX_WIDTH: f32 = 240.;
@@ -299,7 +300,18 @@ impl Workspace {
             .group(group)
             .debug_selector(move || format!("file-tab-{id}"))
             .relative()
-            .max_w(ui::u(TAB_MAX_WIDTH))
+            .max_w(ui::u(if matches!(editor, DocumentRef::Compare(_)) {
+                380.
+            } else {
+                TAB_MAX_WIDTH
+            }))
+            .map(|tab| match editor {
+                DocumentRef::Compare(view) => {
+                    let title = view.tab_tooltip();
+                    tab.tooltip(move |_, cx| ui::text_tooltip(title.clone(), cx))
+                }
+                _ => tab,
+            })
             .h_full()
             .flex_none()
             .flex()
@@ -363,7 +375,19 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .text_size(ui::u(12.))
-                    .child(name),
+                    .map(|label| match editor {
+                        DocumentRef::Compare(view) => {
+                            let [left, right] = view.names();
+                            label
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().min_w_0().truncate().child(left))
+                                .child(div().flex_none().child("<->"))
+                                .child(div().min_w_0().truncate().child(right))
+                        }
+                        _ => label.child(name),
+                    }),
             )
             .child(
                 tab_action_slot(pinned, dirty, reveal_close_on_hover, theme)

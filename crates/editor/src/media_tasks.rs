@@ -1,6 +1,6 @@
 //! Run admitted preview jobs and deliver each ticket back to its cache.
 use super::*;
-use ::media::{PreviewJob, PreviewSlot};
+use ::media::PreviewQueue;
 
 impl Editor {
     pub(super) fn poll_media(&mut self, cx: &mut Context<Self>) {
@@ -9,62 +9,23 @@ impl Editor {
         }
         self.poll_drawings(cx); // Native whiteboard reads have their own budget.
         self.poll_mermaid_detail(cx);
-        while let Some((slot, job)) =
-            self.media_tasks
-                .next_job(&mut self.images, &mut self.mermaid, &mut self.formulae)
-        {
-            match job {
-                PreviewJob::Image(job) => {
-                    let background = job.clone();
-                    spawn(
-                        slot,
-                        cx,
-                        move || background.run(),
-                        move |e, result| e.images.finish(job, result, &mut e.retired_images),
-                    );
-                }
-                PreviewJob::Mermaid(job) => {
-                    let background = job.clone();
-                    spawn(
-                        slot,
-                        cx,
-                        move || background.run(),
-                        move |e, result| e.mermaid.finish(job, result, &mut e.retired_images),
-                    );
-                }
-                PreviewJob::Formula(job) => {
-                    let renderer = cx.svg_renderer();
-                    let background = job.clone();
-                    spawn(
-                        slot,
-                        cx,
-                        move || background.run(&renderer),
-                        move |e, result| e.formulae.finish(job, result, &mut e.retired_images),
-                    );
-                }
-            }
-        }
-    }
-}
-
-fn spawn<T: Send + 'static>(
-    slot: PreviewSlot,
-    cx: &mut Context<Editor>,
-    run: impl FnOnce() -> T + Send + 'static,
-    finish: impl FnOnce(&mut Editor, T) -> bool + 'static,
-) {
-    let task = cx.background_spawn(async move { (slot, run()) });
-    cx.spawn(async move |editor, cx| {
-        let (_slot, result) = task.await;
-        editor
-            .update(cx, |editor, cx| {
-                if finish(editor, result) {
+        PreviewQueue::poll(
+            self,
+            cx,
+            |e| PreviewQueue {
+                scheduler: &mut e.media_tasks,
+                images: &mut e.images,
+                mermaid: &mut e.mermaid,
+                formulae: &mut e.formulae,
+                retired: &mut e.retired_images,
+            },
+            |_, changed, cx| {
+                if changed {
                     cx.notify();
                 }
-            })
-            .ok();
-    })
-    .detach();
+            },
+        );
+    }
 }
 
 #[cfg(test)]

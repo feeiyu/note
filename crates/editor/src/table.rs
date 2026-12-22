@@ -7,7 +7,8 @@ use language::{
 const MIN_COLUMN_WIDTH: f32 = 80.;
 // Leave room for a short phrase in descriptive columns, without stretching IDs.
 const BODY_MIN_WIDTH_CAP: f32 = 160.;
-pub(super) const CELL_PADDING_X: f32 = 10.;
+pub const CELL_PADDING_X: f32 = 10.;
+pub(crate) const CELL_PADDING_Y: f32 = 4.;
 // Keep ordinary headers on one line in narrow panes, but don't force
 // horizontal scrolling for the entire length of an unusually long header.
 const MAX_HEADER_MIN_WIDTH: f32 = 600. + 2. * CELL_PADDING_X;
@@ -73,10 +74,44 @@ fn project_cell_source(
     }
 }
 
+/// Measure the same bounded sample in editors and read-only views.
+pub fn measure_columns(
+    table: &TableInfo,
+    snapshot: &text::Snapshot,
+    mut measure: impl FnMut(&TableCell, bool) -> Pixels,
+) -> (Vec<f32>, Vec<f32>) {
+    let mut widths = vec![MIN_COLUMN_WIDTH; table.alignments.len()];
+    let mut minimums = widths.clone();
+    // Stable, bounded sampling across the whole table (including both ends)
+    // prevents scrolling from changing widths or scanning huge documents.
+    let rows = table.lines.len();
+    let samples = rows
+        .min(128)
+        .min((MAX_WIDTH_SAMPLE_CELLS / table.alignments.len().max(1)).max(2));
+    for sample in 0..samples {
+        let row =
+            table.lines.start + sample * rows.saturating_sub(1) / samples.saturating_sub(1).max(1);
+        let Some(cells) = table.cells(snapshot, row) else {
+            continue;
+        };
+        for cell in &cells {
+            let measured =
+                f32::from(measure(cell, row == table.lines.start)).ceil() + 2. * CELL_PADDING_X;
+            widths[cell.column] = widths[cell.column].max(measured);
+            if row == table.lines.start {
+                minimums[cell.column] = widths[cell.column].min(MAX_HEADER_MIN_WIDTH);
+            } else {
+                minimums[cell.column] = minimums[cell.column].max(measured.min(BODY_MIN_WIDTH_CAP));
+            }
+        }
+    }
+    (widths, minimums)
+}
+
 /// Shrink to the document width without stretching beyond content size.
 /// Preserve the header minimum and a usable column width. Only tables whose
 /// minimum widths exceed the viewport need horizontal scrolling.
-fn fit_columns(natural: &[f32], minimums: &[f32], available: f32) -> Vec<f32> {
+pub fn fit_columns(natural: &[f32], minimums: &[f32], available: f32) -> Vec<f32> {
     let preferred: f32 = natural.iter().sum();
     if preferred <= available {
         return natural.to_vec();
@@ -200,44 +235,22 @@ impl Editor {
                 .map(px)
                 .collect();
         }
-        let mut widths = vec![MIN_COLUMN_WIDTH; table.alignments.len()];
-        let mut minimums = widths.clone();
-        // Stable, bounded sampling across the whole table (including both ends)
-        // prevents scrolling from changing widths or scanning huge documents.
-        let rows = table.lines.len();
-        let samples = rows
-            .min(128)
-            .min((MAX_WIDTH_SAMPLE_CELLS / table.alignments.len().max(1)).max(2));
-        for sample in 0..samples {
-            let row = table.lines.start
-                + sample * rows.saturating_sub(1) / samples.saturating_sub(1).max(1);
-            let Some(cells) = table.cells(&snapshot, row) else {
-                continue;
-            };
-            for cell in cells {
-                let (_, layout) = self.cached_cell_shape(
-                    CellKey {
-                        text: snapshot.rope.byte_slice(cell.bytes).to_string(),
-                        reveal: None,
-                        width: f32::MAX.to_bits(),
-                        alignment: language::Alignment::Left,
-                        header: row == table.lines.start,
-                    },
-                    None,
-                    None,
-                    window,
-                    theme,
-                );
-                let measured = f32::from(layout.unwrapped_width()).ceil() + 2. * CELL_PADDING_X;
-                widths[cell.column] = widths[cell.column].max(measured);
-                if row == table.lines.start {
-                    minimums[cell.column] = widths[cell.column].min(MAX_HEADER_MIN_WIDTH);
-                } else {
-                    minimums[cell.column] =
-                        minimums[cell.column].max(measured.min(BODY_MIN_WIDTH_CAP));
-                }
-            }
-        }
+        let (widths, minimums) = measure_columns(table, &snapshot, |cell, header| {
+            let (_, layout) = self.cached_cell_shape(
+                CellKey {
+                    text: snapshot.rope.byte_slice(cell.bytes.clone()).to_string(),
+                    reveal: None,
+                    width: f32::MAX.to_bits(),
+                    alignment: language::Alignment::Left,
+                    header,
+                },
+                None,
+                None,
+                window,
+                theme,
+            );
+            layout.unwrapped_width()
+        });
         if self.table_widths.entries.len() == 16 {
             self.table_widths.entries.pop_front();
         }
@@ -585,23 +598,15 @@ impl Editor {
             editing.clone(),
             &definitions,
         ));
-        let mut typography = self.typography.clone();
-        typography.document.line_height = typography
-            .document
-            .table_line_height
-            .unwrap_or(typography.document.line_height);
-        let mut layout = TextLayout::with_pending_input(
-            &projection.rich,
-            0,
-            false,
-            key.header,
-            px(f32::from_bits(key.width)),
-            key.alignment,
-            window,
-            theme,
-            &typography,
-            pending.map(|(byte, text)| (projection.source_to_display(byte), text)),
-        );
+        let mut layout = markdown_paint::MarkdownRenderer::new(theme, &self.typography)
+            .table_layout(
+                &projection,
+                key.header,
+                px(f32::from_bits(key.width)),
+                key.alignment,
+                window,
+                pending,
+            );
         // Measure columns from stable text, but request image jobs only for
         // visible cells. Never cache a transient pending/ready media layout.
         let preview = visible_start.is_some()

@@ -222,7 +222,133 @@ impl Render for StyledLabel {
     }
 }
 
-fn outline_disclosure(item: &outline_tree::Row, color: Hsla, cx: &mut Context<Editor>) -> Div {
+/// Shared outline presentation for editable documents and read-only comparisons.
+pub trait OutlineHost: Sized + 'static {
+    fn outline_tree(&mut self) -> &mut OutlineTree;
+    fn outline_heading(&self, index: usize) -> (&Heading, Option<&str>);
+    fn open_heading(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>);
+}
+
+impl OutlineHost for Editor {
+    fn outline_tree(&mut self) -> &mut OutlineTree {
+        &mut self.panes.tree
+    }
+
+    fn outline_heading(&self, index: usize) -> (&Heading, Option<&str>) {
+        let heading = &self.outline[index];
+        (heading, self.section_number(heading.line))
+    }
+
+    fn open_heading(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.jump_to_heading(line, window, cx);
+    }
+}
+
+impl OutlineTree {
+    pub fn panel<T: OutlineHost>(
+        &self,
+        width: Pixels,
+        controls: impl IntoElement,
+        scroll: &gpui::UniformListScrollHandle,
+        active: Option<usize>,
+        cx: &mut Context<T>,
+    ) -> AnyElement {
+        let theme = theme::theme(cx);
+        ui::panel(&theme, theme.outline_background, cx)
+            .id("outline-card")
+            .group("outline-card")
+            .debug_selector(|| "outline-card".into())
+            .w(width)
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("outline-header")
+                    .group("outline-header")
+                    .debug_selector(|| "outline-header".into())
+                    .h(ui::u(ui::PANEL_HEADER_HEIGHT))
+                    .flex_none()
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(Hsla::from(rgb(theme.border)).opacity(0.35))
+                    .text_color(rgb(theme.muted))
+                    .child(i18n::t!("editor.outline"))
+                    .child(controls),
+            )
+            .child(
+                uniform_list(
+                    "outline",
+                    self.rows.len(),
+                    cx.processor(move |editor, range: Range<usize>, _, cx| {
+                        let theme = theme::theme(cx);
+                        range
+                            .map(|position| {
+                                let item = editor.outline_tree().rows[position].clone();
+                                let index = item.index;
+                                let (heading, number) = editor.outline_heading(index);
+                                let row = heading.line;
+                                let collapsed_path = item
+                                    .branch
+                                    .as_ref()
+                                    .and_then(|(path, expanded)| (!expanded).then(|| path.clone()));
+                                let title = StyledLabel::from_heading(heading, number);
+                                div()
+                                    .id(("heading", index))
+                                    .debug_selector(move || format!("outline-heading-{index}"))
+                                    .h(ui::u(30.))
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .pl(ui::u(4. + item.depth as f32 * 12.))
+                                    .pr_2()
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .when(active == Some(position), |row| {
+                                        row.bg(rgb(theme.outline_selected))
+                                    })
+                                    .when(active != Some(position), |row| {
+                                        row.hover(move |style| style.bg(rgb(theme.outline_hover)))
+                                    })
+                                    .child(outline_disclosure(&item, rgb(theme.muted).into(), cx))
+                                    .child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("outline-title-{index}")
+                                            })
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(title.styled_text(cx)),
+                                    )
+                                    .tooltip(move |_, cx| cx.new(|_| title.clone()).into())
+                                    .on_click(cx.listener(move |editor, _, window, cx| {
+                                        if let Some(path) = &collapsed_path {
+                                            editor.outline_tree().set_expanded(path, true);
+                                        }
+                                        editor.open_heading(row, window, cx);
+                                    }))
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(scroll)
+                .flex_1(),
+            )
+            .into_any_element()
+    }
+}
+
+fn outline_disclosure<T: OutlineHost>(
+    item: &outline_tree::Row,
+    color: Hsla,
+    cx: &mut Context<T>,
+) -> Div {
     let slot = div().w(ui::u(18.)).flex_none();
     let Some((path, expanded)) = &item.branch else {
         return slot;
@@ -246,7 +372,7 @@ fn outline_disclosure(item: &outline_tree::Row, color: Hsla, cx: &mut Context<Ed
             .child(icon.element(color).size(ui::u(12.)))
             .on_click(cx.listener(move |editor, _, _, cx| {
                 cx.stop_propagation();
-                editor.panes.tree.set_expanded(&path, expand_on_click);
+                editor.outline_tree().set_expanded(&path, expand_on_click);
                 cx.notify();
             })),
     )
@@ -290,115 +416,33 @@ impl Editor {
         self.reveal_outline_caret();
         let theme = theme::theme(cx);
         let numbered = self.section_numbers.is_some();
-        ui::panel(&theme, theme.outline_background, cx)
-            .id("outline-card")
-            .debug_selector(|| "outline-card".into())
-            .w(width)
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id("outline-header")
-                    .group("outline-header")
-                    .debug_selector(|| "outline-header".into())
-                    .h(ui::u(ui::PANEL_HEADER_HEIGHT))
-                    .flex_none()
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(Hsla::from(rgb(theme.border)).opacity(0.35))
-                    .text_color(rgb(theme.muted))
-                    .child(i18n::t!("editor.outline"))
-                    .child(
-                        ui::icon_button(
-                            "outline-section-numbers",
-                            ui::Icon::ListOrdered,
-                            if numbered {
-                                i18n::t!("editor.hide_section_numbers")
-                            } else {
-                                i18n::t!("editor.show_section_numbers")
-                            },
-                            numbered,
-                            false,
-                            &theme,
-                        )
-                        .when(!numbered, |button| {
-                            button
-                                .invisible()
-                                .group_hover("outline-header", |style| style.visible())
-                        })
-                        .on_click(cx.listener(|editor, _, _, cx| {
-                            editor.toggle_section_numbers(cx);
-                        })),
-                    ),
-            )
-            .child(
-                uniform_list(
-                    "outline",
-                    self.panes.tree.rows.len(),
-                    cx.processor(|editor, range: Range<usize>, _, cx| {
-                        let theme = theme::theme(cx);
-                        let active = editor.active_outline_position();
-                        range
-                            .map(|position| {
-                                let item = &editor.panes.tree.rows[position];
-                                let index = item.index;
-                                let heading = &editor.outline[index];
-                                let row = heading.line;
-                                let collapsed_path = item
-                                    .branch
-                                    .as_ref()
-                                    .and_then(|(path, expanded)| (!expanded).then(|| path.clone()));
-                                let title =
-                                    StyledLabel::from_heading(heading, editor.section_number(row));
-                                div()
-                                    .id(("heading", index))
-                                    .debug_selector(move || format!("outline-heading-{index}"))
-                                    .h(ui::u(30.))
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .pl(ui::u(4. + item.depth as f32 * 12.))
-                                    .pr_2()
-                                    .overflow_hidden()
-                                    .cursor_pointer()
-                                    .when(active == Some(position), |row| {
-                                        row.bg(rgb(theme.outline_selected))
-                                    })
-                                    .when(active != Some(position), |row| {
-                                        row.hover(move |style| style.bg(rgb(theme.outline_hover)))
-                                    })
-                                    .child(outline_disclosure(item, rgb(theme.muted).into(), cx))
-                                    .child(
-                                        div()
-                                            .debug_selector(move || {
-                                                format!("outline-title-{index}")
-                                            })
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(title.styled_text(cx)),
-                                    )
-                                    .tooltip(move |_, cx| cx.new(|_| title.clone()).into())
-                                    .on_click(cx.listener(move |editor, _, window, cx| {
-                                        if let Some(path) = &collapsed_path {
-                                            editor.panes.tree.set_expanded(path, true);
-                                        }
-                                        editor.jump_to_heading(row, window, cx);
-                                    }))
-                            })
-                            .collect()
-                    }),
-                )
-                .track_scroll(&self.panes.outline_scroll)
-                .flex_1(),
-            )
-            .into_any_element()
+        let controls = ui::icon_button(
+            "outline-section-numbers",
+            ui::Icon::ListOrdered,
+            if numbered {
+                i18n::t!("editor.hide_section_numbers")
+            } else {
+                i18n::t!("editor.show_section_numbers")
+            },
+            numbered,
+            false,
+            &theme,
+        )
+        .when(!numbered, |button| {
+            button
+                .invisible()
+                .group_hover("outline-header", |style| style.visible())
+        })
+        .on_click(cx.listener(|editor, _, _, cx| {
+            editor.toggle_section_numbers(cx);
+        }));
+        self.panes.tree.panel(
+            width,
+            controls,
+            &self.panes.outline_scroll,
+            self.active_outline_position(),
+            cx,
+        )
     }
 
     pub(super) fn jump_to_heading(
@@ -476,43 +520,21 @@ impl Editor {
                         }
                     })
                     .ok();
-                let moving = entity.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture {
-                        return;
+                ui::observe_drag(window, entity, move |editor, event, _, _| {
+                    let Some((start, width)) = editor.panes.drag else {
+                        return false;
+                    };
+                    if let ui::DragEvent::Move(pos) = event {
+                        editor.panes.preferred = PaneLayout::clamp_scaled(
+                            width + f32::from(pos.x - start),
+                            f32::from(bounds.size.width),
+                            editor.panes.scale,
+                            editor.panes.padding,
+                        ) / editor.panes.scale;
+                    } else {
+                        editor.panes.drag = None;
                     }
-                    moving
-                        .update(cx, |editor, cx| {
-                            if let Some((start, width)) = editor.panes.drag {
-                                if event.dragging() {
-                                    editor.panes.preferred = PaneLayout::clamp_scaled(
-                                        width + f32::from(event.position.x - start),
-                                        f32::from(bounds.size.width),
-                                        editor.panes.scale,
-                                        editor.panes.padding,
-                                    ) / editor.panes.scale;
-                                } else {
-                                    editor.panes.drag = None;
-                                }
-                                cx.notify();
-                                cx.stop_propagation();
-                            }
-                        })
-                        .ok();
-                });
-                let releasing = entity.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
-                        return;
-                    }
-                    releasing
-                        .update(cx, |editor, cx| {
-                            if editor.panes.drag.take().is_some() {
-                                cx.notify();
-                                cx.stop_propagation();
-                            }
-                        })
-                        .ok();
+                    true
                 });
             },
         )

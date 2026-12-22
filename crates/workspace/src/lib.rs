@@ -4,6 +4,7 @@ mod command_palette;
 mod commands;
 #[cfg(test)]
 mod comments_tests;
+mod compare;
 mod docks;
 mod document_view;
 mod export_pdf;

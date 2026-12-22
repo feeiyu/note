@@ -5,6 +5,8 @@ use gpui::prelude::*;
 
 // The copy control overlays the block without reserving text layout space.
 const COPY_MARGIN: f32 = 6.;
+const LANGUAGE_WIDTH: f32 = 112.;
+const LANGUAGE_HEIGHT: f32 = 20.;
 
 fn language_choices(query: &str) -> Vec<&'static str> {
     let query = query.to_ascii_lowercase();
@@ -26,7 +28,7 @@ pub(crate) struct LanguagePicker {
 }
 
 /// Adjacent fences retain one blank editable row; otherwise only the body is visible.
-pub(crate) fn hidden_fence(block: &language::BlockContext) -> bool {
+pub fn hidden_fence(block: &language::BlockContext) -> bool {
     block.closed_fence
         && match (&block.fence, &block.fence_lines) {
             (Some(language::FenceRole::Close), _) => true,
@@ -71,11 +73,68 @@ impl PaintedRow {
         }
         let block = self.code_background_bounds(style);
         // The external overlay never contributes to the block's measured spacing.
-        let width = px(112. * scale).min(block.size.width);
+        let width = px(LANGUAGE_WIDTH * scale).min(block.size.width);
         Some(Bounds::new(
             point(block.right() - width, block.bottom() + px(2. * scale)),
-            size(width, px(20. * scale)),
+            size(width, px(LANGUAGE_HEIGHT * scale)),
         ))
+    }
+}
+
+fn language_label(
+    value: &str,
+    scale: f32,
+    pending: Option<(usize, &str)>,
+    theme: &theme::Theme,
+    window: &mut Window,
+    cx: &App,
+) -> editor_layout::TextLayout {
+    let display = if value.is_empty() && pending.is_none() {
+        i18n::t!("editor.code_plain_text")
+    } else {
+        value
+    };
+    editor_layout::TextLayout::label(
+        display,
+        px(LANGUAGE_HEIGHT * scale),
+        scale,
+        pending,
+        theme,
+        window,
+        cx,
+    )
+}
+
+impl markdown_paint::MarkdownRenderer<'_> {
+    /// The read-only footer uses the editor label without the language picker.
+    pub fn code_language(
+        &self,
+        value: &str,
+        color: Hsla,
+        window: &mut Window,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let mut theme = *self.theme;
+        theme.muted = u32::from(Rgba::from(color)) >> 8;
+        let label = language_label(value, 1., None, &theme, window, cx);
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let x = ((bounds.size.width - label.unwrapped_width()) / 2.).max(px(4.));
+                window.paint_quad(
+                    fill(
+                        bounds,
+                        rgb(theme.code_block).blend(color.opacity(0.15).into()),
+                    )
+                    .corner_radii(px(4.)),
+                );
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    label.paint_text(bounds.origin + point(x, px(0.)), window, cx);
+                });
+            },
+        )
+        .w(px(LANGUAGE_WIDTH))
+        .h(px(LANGUAGE_HEIGHT))
     }
 }
 
@@ -869,14 +928,8 @@ impl Editor {
             .map(|_| rope.char_to_byte(self.cursor));
         let value = rope.byte_slice(bytes.clone()).to_string();
         let pending = caret.and_then(|_| self.vim_pending_input(window));
-        let display = if value.is_empty() && pending.is_none() {
-            i18n::t!("editor.code_plain_text")
-        } else {
-            &value
-        };
-        let layout = editor_layout::TextLayout::label(
-            display,
-            bounds.size.height,
+        let layout = language_label(
+            &value,
             self.code_language_scale(),
             caret
                 .zip(pending.as_deref())

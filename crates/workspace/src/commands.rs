@@ -496,9 +496,9 @@ impl Command {
                         || !workspace.recent_folders.is_empty()
                         || !workspace.closed_files.is_empty())
             }
-            Save | SaveAs => {
-                document.is_some_and(|document| !matches!(document, DocumentView::Image(_)))
-            }
+            Save | SaveAs => document.is_some_and(|document| {
+                matches!(document, DocumentView::Text(_) | DocumentView::Drawing(_))
+            }),
             ExportPdf => {
                 !workspace.exporting_pdf && text().and_then(Editor::markdown_snapshot).is_some()
             }
@@ -512,7 +512,8 @@ impl Command {
             Cycle(_) => document.is_some() && workspace.tabs.len() > 1,
             TogglePinTab => document.is_some(),
             Edit(command, canvas) => {
-                text().is_some_and(|editor| editor.supports_command(*command))
+                matches!(document, Some(DocumentView::Compare(view)) if view.read(cx).supports(*command))
+                    || text().is_some_and(|editor| editor.supports_command(*command))
                     || (canvas.is_some()
                         && document
                             .and_then(DocumentView::drawing)
@@ -522,8 +523,8 @@ impl Command {
             SearchMatch(_) => text().is_some_and(Editor::can_navigate_search),
             ProjectSearch => workspace.entry_page().is_none(),
             TogglePanel(panel) => {
-                let (is_markdown, is_drawing) = workspace.menu_panels(cx);
-                workspace.entry_page().is_none() && panel.available(is_markdown, is_drawing)
+                let kind = workspace.menu_panels(cx);
+                workspace.entry_page().is_none() && panel.available(kind)
             }
             _ => true,
         }
@@ -532,11 +533,8 @@ impl Command {
     pub fn checked(&self, workspace: &Workspace, cx: &App) -> bool {
         match self {
             Self::TogglePanel(panel) => {
-                let (is_markdown, is_drawing) = workspace.menu_panels(cx);
-                !workspace.immersive(cx)
-                    && workspace
-                        .docks
-                        .is_panel_visible(*panel, is_markdown, is_drawing)
+                let kind = workspace.menu_panels(cx);
+                !workspace.immersive(cx) && workspace.docks.is_panel_visible(*panel, kind)
             }
             Self::Edit(TextCommand::Writing(mode), _) => workspace
                 .active_menu_document()
@@ -603,12 +601,8 @@ impl Workspace {
             .map(|tab| &tab.editor)
     }
 
-    pub(super) fn menu_panels(&self, cx: &App) -> (bool, bool) {
-        match self.active_menu_document() {
-            Some(DocumentView::Text(editor)) => (editor.read(cx).is_markdown(), false),
-            Some(DocumentView::Drawing(_)) => (false, true),
-            Some(DocumentView::Image(_)) | None => (false, false),
-        }
+    pub(super) fn menu_panels(&self, cx: &App) -> docks::DockDocument {
+        docks::DockDocument::of(self.active_menu_document(), cx)
     }
 
     pub(super) fn run_app_menu_command(
@@ -659,6 +653,9 @@ impl Workspace {
                         });
                     }
                 }
+                Some(DocumentView::Compare(view)) => {
+                    view.update(cx, |view, cx| view.execute(text, cx))
+                }
                 Some(DocumentView::Image(_)) | None => {}
             },
             Search(replace) | SearchMatch(replace) => {
@@ -675,11 +672,11 @@ impl Workspace {
                 cx,
             ),
             TogglePanel(panel) => {
-                let (is_markdown, is_drawing) = self.menu_panels(cx);
+                let kind = self.menu_panels(cx);
                 if self.exit_immersive(cx) {
-                    self.docks.show(panel, is_drawing);
+                    self.docks.show(panel, kind == docks::DockDocument::Drawing);
                 } else {
-                    self.docks.toggle(panel, is_markdown, is_drawing);
+                    self.docks.toggle(panel, kind);
                 }
                 cx.notify();
             }

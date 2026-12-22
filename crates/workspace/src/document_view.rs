@@ -1,4 +1,5 @@
 //! Suffix routing and the workspace operations common to all document tabs.
+use super::compare::Compare;
 use super::*;
 use crate::image_view::ImageView;
 use drawing_ui::DrawingEditor;
@@ -36,6 +37,7 @@ pub(super) enum DocumentView {
     Text(Entity<Editor>),
     Drawing(Entity<DrawingEditor>),
     Image(Entity<ImageView>),
+    Compare(Entity<Compare>),
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +45,7 @@ pub(super) enum DocumentRef<'a> {
     Text(&'a Editor),
     Drawing(&'a DrawingEditor),
     Image(&'a ImageView),
+    Compare(&'a Compare),
 }
 
 impl DocumentView {
@@ -50,6 +53,7 @@ impl DocumentView {
         match self {
             Self::Text(entity) => DocumentRef::Text(entity.read(cx)),
             Self::Drawing(entity) => DocumentRef::Drawing(entity.read(cx)),
+            Self::Compare(entity) => DocumentRef::Compare(entity.read(cx)),
             Self::Image(entity) => DocumentRef::Image(entity.read(cx)),
         }
     }
@@ -69,6 +73,7 @@ impl DocumentView {
         match self {
             Self::Text(entity) => entity.clone().into_any_element(),
             Self::Drawing(entity) => entity.clone().into_any_element(),
+            Self::Compare(entity) => entity.clone().into_any_element(),
             Self::Image(entity) => entity.clone().into_any_element(),
         }
     }
@@ -76,7 +81,7 @@ impl DocumentView {
         match self {
             Self::Text(entity) => entity.read(cx).workspace_media_overlay().map(Into::into),
             Self::Drawing(entity) => Some(entity.read(cx).markdown_media_overlay(cx)?.view),
-            Self::Image(_) => None,
+            Self::Image(_) | Self::Compare(_) => None,
         }
     }
     pub fn save(&self, save_as: bool, window: &mut Window, cx: &mut App) {
@@ -85,7 +90,7 @@ impl DocumentView {
             Self::Drawing(entity) => {
                 entity.update(cx, |editor, cx| editor.save(save_as, window, cx))
             }
-            Self::Image(_) => {}
+            Self::Image(_) | Self::Compare(_) => {}
         }
     }
     pub fn dismiss_popups(&self, window: &mut Window, cx: &mut App) {
@@ -94,6 +99,7 @@ impl DocumentView {
             Self::Drawing(entity) => {
                 entity.update(cx, |editor, cx| editor.dismiss_markdown_media(window, cx))
             }
+            Self::Compare(view) => view.update(cx, |view, cx| view.dismiss(cx)),
             Self::Image(_) => {}
         }
     }
@@ -101,6 +107,7 @@ impl DocumentView {
         match self {
             Self::Text(entity) => entity.update(cx, |editor, cx| editor.lock_path_operation(cx)),
             Self::Drawing(entity) => entity.update(cx, |editor, _| editor.lock_path_operation()),
+            Self::Compare(_) => {}
             Self::Image(entity) => entity.update(cx, |view, _| view.lock_path_operation()),
         }
     }
@@ -112,6 +119,7 @@ impl DocumentView {
             Self::Drawing(entity) => {
                 entity.update(cx, |editor, cx| editor.finish_path_operation(path, cx))
             }
+            Self::Compare(_) => {}
             Self::Image(entity) => {
                 entity.update(cx, |view, cx| view.finish_path_operation(path, cx))
             }
@@ -132,6 +140,7 @@ impl<'a> DocumentRef<'a> {
         match self {
             Self::Text(e) => e.path(),
             Self::Drawing(e) => e.path(),
+            Self::Compare(_) => None,
             Self::Image(e) => Some(e.path()),
         }
     }
@@ -139,6 +148,7 @@ impl<'a> DocumentRef<'a> {
         match self {
             Self::Text(e) => e.display_name(),
             Self::Drawing(e) => e.display_name(),
+            Self::Compare(view) => view.display_name(),
             Self::Image(e) => e.display_name(),
         }
     }
@@ -146,13 +156,14 @@ impl<'a> DocumentRef<'a> {
         match self {
             Self::Text(e) => e.is_dirty(),
             Self::Drawing(e) => e.is_dirty(),
-            Self::Image(_) => false,
+            Self::Image(_) | Self::Compare(_) => false,
         }
     }
     pub fn status_summary(self, cx: &App) -> Option<String> {
         match self {
             Self::Text(e) => Some(e.status_summary()),
             Self::Drawing(e) => e.status_summary(cx),
+            Self::Compare(_) => None,
             Self::Image(e) => e.status_summary(cx),
         }
     }
@@ -160,6 +171,7 @@ impl<'a> DocumentRef<'a> {
         match self {
             Self::Text(e) => e.focus_handle(),
             Self::Drawing(e) => e.focus_handle(),
+            Self::Compare(view) => view.focus.clone(),
             Self::Image(e) => e.focus_handle(),
         }
     }
@@ -167,6 +179,7 @@ impl<'a> DocumentRef<'a> {
         match self {
             Self::Text(e) => e.recovery_pending(),
             Self::Drawing(e) => e.recovery_pending(),
+            Self::Compare(_) => false,
             Self::Image(e) => e.recovery_pending(),
         }
     }
@@ -174,6 +187,7 @@ impl<'a> DocumentRef<'a> {
         match self {
             Self::Text(e) => e.path_operation_ready(),
             Self::Drawing(e) => e.path_operation_ready(),
+            Self::Compare(_) => false,
             Self::Image(e) => e.path_operation_ready(),
         }
     }

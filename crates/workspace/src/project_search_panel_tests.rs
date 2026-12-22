@@ -380,7 +380,7 @@ fn search_scope_tracks_tabs_and_roots_without_restarting_on_redraw(cx: &mut Test
     });
     assert_eq!(results(visual).count, 3);
     workspace.update_in(visual, |workspace, window, cx| {
-        workspace.folders.selected = Some(root);
+        workspace.folders.select_one(Some(root));
         workspace.remove_folder(&crate::project_actions::RemoveFolder, window, cx);
     });
     assert_eq!(results(visual).count, 2);

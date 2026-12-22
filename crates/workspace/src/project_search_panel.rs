@@ -225,12 +225,10 @@ fn search_input(key: &'static str, cx: &mut Context<TextInput>) -> TextInput {
 
 impl Workspace {
     pub(super) fn project_search_visible(&self, cx: &App) -> bool {
-        let (is_markdown, is_drawing) = self.menu_panels(cx);
+        let kind = self.menu_panels(cx);
         self.entry_page().is_none()
             && !self.immersive(cx)
-            && self
-                .docks
-                .is_panel_visible(Panel::Search, is_markdown, is_drawing)
+            && self.docks.is_panel_visible(Panel::Search, kind)
     }
 
     pub(super) fn sync_project_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

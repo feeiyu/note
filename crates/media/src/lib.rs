@@ -21,4 +21,4 @@ pub use inspector::{DetailJob, Inspector, InspectorEvent, InspectorPlacement};
 pub use mermaid::{DiagramImage, DiagramJob, DiagramView, MermaidCache, print_diagram_svg};
 pub use preview_controls::{PreviewButton, PreviewControls, PreviewOpen};
 pub use retired::RetiredImages;
-pub use scheduler::{PreviewJob, PreviewScheduler, PreviewSlot};
+pub use scheduler::{PreviewJob, PreviewQueue, PreviewScheduler, PreviewSlot};

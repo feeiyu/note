@@ -1,7 +1,8 @@
 use super::*;
+use crate::markdown_layout::{TaskCheckbox, alert_icon_width};
 use editor_layout::{TextLayout, paint_selection_row};
 use gpui::prelude::*;
-use language::{AlertKind, Alignment, Projection, ROW_CHARS, RichLine, TableInfo};
+use language::{Alignment, Projection, ROW_CHARS, RichLine, TableInfo};
 
 const DIAGRAM_FOOTER_GAP: f32 = 8.;
 
@@ -17,22 +18,7 @@ fn visible_tables(rows: &[PaintedRow]) -> impl Iterator<Item = Bounds<Pixels>> +
     })
 }
 
-fn alert_style(kind: AlertKind, theme: &theme::Theme) -> (ui::Icon, u32) {
-    match kind {
-        AlertKind::Note => (ui::Icon::Info, theme.accent),
-        AlertKind::Tip => (ui::Icon::Lightbulb, theme.tip),
-        AlertKind::Important => (ui::Icon::MessageSquareWarning, theme.important),
-        AlertKind::Warning => (ui::Icon::Warning, theme.warning),
-        AlertKind::Caution => (ui::Icon::OctagonAlert, theme.caution),
-    }
-}
-
-fn alert_icon_width(font_size: u8) -> Pixels {
-    // One em for the icon and half an em before the title.
-    px(f32::from(font_size) * 1.5)
-}
-
-fn formula_selection_outline(bounds: Bounds<Pixels>, theme: &theme::Theme) -> PaintQuad {
+pub(super) fn formula_selection_outline(bounds: Bounds<Pixels>, theme: &theme::Theme) -> PaintQuad {
     outline(bounds, rgb(theme.accent), BorderStyle::Solid)
 }
 
@@ -179,7 +165,7 @@ impl PaintedRow {
         self.bounds.top() - self.leading_gap
     }
 
-    fn section_number_text_origin(&self, number: &TextLayout) -> Point<Pixels> {
+    pub(super) fn section_number_text_origin(&self, number: &TextLayout) -> Point<Pixels> {
         self.section_number_origin()
             + point(
                 px(0.),
@@ -187,7 +173,7 @@ impl PaintedRow {
             )
     }
 
-    fn section_number_origin(&self) -> Point<Pixels> {
+    pub(super) fn section_number_origin(&self) -> Point<Pixels> {
         self.origin
             - point(
                 self.section_number
@@ -207,7 +193,7 @@ impl PaintedRow {
             .map_or(px(0.), TextLayout::unwrapped_width)
     }
 
-    fn marker_bounds(&self) -> Bounds<Pixels> {
+    pub(super) fn marker_bounds(&self) -> Bounds<Pixels> {
         Bounds::new(
             self.marker_origin(),
             size(self.marker_width(), px(self.layout.line_height())),
@@ -215,44 +201,19 @@ impl PaintedRow {
     }
 
     /// The marker's caret stop and the exact square used for paint and hit testing.
-    fn task_checkbox(&self, font_size: u8) -> Option<(usize, TaskCheckbox)> {
-        let (range, checked) = self.projection.task.as_ref()?;
-        let (stop, cell) = if self.projection.bullet.as_deref() == Some(Projection::TASK_CELL) {
-            self.marker.as_ref()?;
-            (self.projection.bullet_start?, self.marker_bounds())
-        } else {
-            // In a chain such as "- - [x] item", the checkbox is in the body,
-            // not in the outer bullet's gutter.
-            let glyph = self.projection.glyphs.iter().find(|g| &g.source == range)?;
-            let cell = self
-                .layout
-                .selection(glyph.display.clone(), self.origin)
-                .into_iter()
-                .next()?;
-            (range.start, cell)
-        };
-        let side = px((f32::from(font_size) * 0.8).round())
-            .min(cell.size.width)
-            .min(cell.size.height);
-        let origin = point(cell.left(), cell.center().y - side / 2.);
-        Some((
-            self.source_byte + stop,
-            TaskCheckbox {
-                bounds: Bounds::new(origin, size(side, side)),
-                checked: *checked,
-            },
-        ))
+    pub(super) fn task_checkbox(&self, font_size: u8) -> Option<(usize, TaskCheckbox)> {
+        markdown_layout::task_checkbox(
+            &self.projection,
+            &self.layout,
+            self.origin,
+            self.marker.as_ref().map(|_| self.marker_bounds()),
+            font_size,
+        )
+        .map(|(offset, checkbox)| (self.source_byte + offset, checkbox))
     }
 
-    fn marker_text_origin(&self, marker: &TextLayout) -> Point<Pixels> {
-        // Shapes share the body's visual row center; numbers share its text
-        // baseline. A fallback font in the body can change either metric.
-        let offset = if marker.has_bullets() {
-            px(self.layout.line_height() - marker.line_height()) / 2.
-        } else {
-            self.layout.first_baseline() - marker.first_baseline()
-        };
-        self.marker_origin() + point(px(0.), offset)
+    pub(super) fn marker_text_origin(&self, marker: &TextLayout) -> Point<Pixels> {
+        markdown_layout::marker_text_origin(self.marker_origin(), marker, &self.layout)
     }
 
     pub(super) fn alert_icon_bounds(&self, font_size: u8) -> Bounds<Pixels> {
@@ -419,7 +380,7 @@ impl PaintedRow {
         self.cursor_index_at(point, false)
     }
 
-    fn rule_body_bounds(&self) -> Bounds<Pixels> {
+    pub(super) fn rule_body_bounds(&self) -> Bounds<Pixels> {
         Bounds::new(
             self.origin,
             size(
@@ -477,64 +438,6 @@ impl PaintedRow {
                 .projection
                 .display_to_source(self.layout.cursor_index_at(point - self.origin, block))
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct TaskCheckbox {
-    bounds: Bounds<Pixels>,
-    checked: bool,
-}
-
-impl TaskCheckbox {
-    pub(crate) fn paint(self, outline: gpui::Rgba, window: &mut Window) {
-        let bounds = self.bounds;
-        let side = bounds.size.width;
-        let origin = bounds.origin;
-        if self.checked {
-            window.paint_quad(fill(bounds, rgb(0x007aff)).corner_radii(side * 0.16));
-            let at = |x, y| origin + point(side * x, side * y);
-            let mut tick = PathBuilder::stroke(side * 0.14);
-            tick.move_to(at(0.21, 0.50));
-            tick.line_to(at(0.42, 0.71));
-            tick.line_to(at(0.79, 0.26));
-            if let Ok(path) = tick.build() {
-                window.paint_path(path, rgb(0xffffff));
-            }
-        } else {
-            window.paint_quad(
-                fill(bounds, rgba(0))
-                    .corner_radii(side * 0.16)
-                    .border_widths(px(1.))
-                    .border_color(outline),
-            );
-        }
-    }
-}
-
-fn list_marker_layout(
-    marker: &str,
-    window: &mut Window,
-    theme: &theme::Theme,
-    typography: &settings::Typography,
-) -> TextLayout {
-    TextLayout::with_typography(
-        &RichLine {
-            text: format!("{marker} "),
-            spans: vec![language::Span {
-                bytes: 0..marker.len(),
-                style: language::Style::ListMarker,
-            }],
-            ..Default::default()
-        },
-        0,
-        false,
-        false,
-        px(f32::MAX),
-        Alignment::Left,
-        window,
-        theme,
-        typography,
-    )
 }
 
 pub(crate) struct ScrollbarDrag {
@@ -920,7 +823,7 @@ impl Editor {
         let mut row = self.top;
         let mut column = self.column;
         let mut y = bounds.top() - px(self.top_offset);
-        let mut ordered_marker_widths = std::collections::HashMap::new();
+        let mut ordered_marker_widths = markdown_layout::MarkerWidths::default();
         let mut table: Option<TableInfo> = None;
         let mut table_widths = Vec::new();
         let mut mermaid: Option<::mermaid::Diagram> = None;
@@ -1131,7 +1034,7 @@ impl Editor {
                             px(self.table_horizontal).min((total_width - width).max(px(0.)));
                         let mut x = bounds.left() + left - horizontal;
                         let mut items = Vec::new();
-                        let mut height = px(8.);
+                        let mut height = px(2. * crate::table::CELL_PADDING_Y);
                         for (index, &cell_width) in table_widths.iter().enumerate() {
                             let (source, projection, layout) = self.layout_table_cell(
                                 cells.get(index),
@@ -1141,29 +1044,15 @@ impl Editor {
                                 window,
                                 theme,
                             );
-                            height = height.max(layout.height() + px(8.));
-                            items.push(PaintedRow {
-                                layout,
-                                projection,
-                                marker: None,
-                                section_number: None,
-                                origin: point(x + px(crate::table::CELL_PADDING_X), y + px(4.)),
-                                bounds: Bounds::new(point(x, y), size(cell_width, px(0.))),
-                                leading_gap,
-                                source_byte: source.start,
-                                source_end: source.end,
-                                row,
-                                column: 0,
-                                table: Some((info.clone(), index)),
-                                diagram: None,
-                                image: None,
-                                toc: None,
-                                properties: None,
-                                formula: None,
-                                formula_source: false,
-                                code_last: false,
-                                language: None,
-                            });
+                            let mut cell =
+                                PaintedRow::cell(row, index, info, projection, layout, cell_width);
+                            height = height.max(cell.bounds.size.height);
+                            cell.origin += point(x, y);
+                            cell.bounds.origin = point(x, y);
+                            cell.leading_gap = leading_gap;
+                            cell.source_byte = source.start;
+                            cell.source_end = source.end;
+                            items.push(cell);
                             x += cell_width;
                         }
                         for mut item in items {
@@ -1216,93 +1105,21 @@ impl Editor {
                 row_typography.buffer_font_family = self.typography.code_family().to_owned();
                 row_typography.buffer_font_size = self.typography.code_font_size;
             }
-            let hanging = projection
-                .rich
-                .block
-                .list_item
-                .filter(|&item| item < row && !self.source_mode)
-                .map(|item| {
-                    language::Projection::list_markers(
-                        &language::line_window(&snapshot, item, 0),
-                        &projection.rich.block,
-                    )
-                });
-            let item_prefix = hanging.as_ref().unwrap_or(&projection);
-            let marker_text = item_prefix
-                .bullet
-                .as_deref()
-                .filter(|_| !self.source_mode && column == 0);
-            row_typography.document.line_height = if self.source_mode || projection.heading > 0 {
-                style.line_height
-            } else if marker_text.is_some() {
-                style.list_line_height.unwrap_or(style.line_height)
-            } else if projection.quote_depth > 0 {
-                style.quote_line_height.unwrap_or(style.line_height)
-            } else {
-                style.line_height
-            };
-            let marker = marker_text
-                .map(|text| Box::new(list_marker_layout(text, window, theme, &row_typography)));
-            let mut marker_column = marker
-                .as_deref()
-                .map_or(px(0.), TextLayout::unwrapped_width);
-            let digits = projection.rich.block.ordered_list_digits;
-            if digits > 0
-                && let Some(text) = marker_text
-                && let Some(delimiter) = text.chars().last().filter(|c| matches!(c, '.' | ')'))
-            {
-                marker_column = *ordered_marker_widths
-                    .entry((digits, delimiter))
-                    .or_insert_with(|| {
-                        // Size the shared column once per digit count and delimiter.
-                        // Proportional fonts need not give every digit the same width.
-                        ('0'..='9')
-                            .map(|digit| {
-                                let mut sample = digit.to_string().repeat(digits);
-                                sample.push(delimiter);
-                                list_marker_layout(&sample, window, theme, &row_typography)
-                                    .unwrapped_width()
-                            })
-                            .fold(px(0.), Pixels::max)
-                    });
-            }
-            if let Some(chain) = hanging.as_ref().filter(|p| !p.rich.text.is_empty()) {
-                marker_column += TextLayout::with_typography(
-                    &chain.rich,
-                    0,
-                    false,
-                    false,
-                    px(f32::MAX),
-                    Alignment::Left,
-                    window,
-                    theme,
-                    &row_typography,
-                )
-                .unwrapped_width();
-            }
-            let (indent, quote_inset) = if self.source_mode {
-                (px(0.), px(0.))
-            } else {
-                let column_width = px(f32::from(self.typography.buffer_font_size) / 2.);
-                let quote_width = px(projection.quote_depth as f32 * style.quote_indent());
-                // Shift the whole list by one indentation character once
-                // its separator is typed. The marker adds only one space.
-                let columns = item_prefix.indent + usize::from(marker.is_some());
-                let indent =
-                    (quote_width + column_width * columns as f32 + marker_column).min(width / 2.);
-                // The text already includes the outer indent. Move only the
-                // quote box, keeping room for its borders on narrow surfaces.
-                let quote_inset = (column_width * projection.outer_quote_indent as f32)
-                    .min((indent - quote_width).max(px(0.)));
-                (indent, quote_inset)
-            };
-            let code_padding = if !self.source_mode && projection.rich.code {
-                px(f32::from(self.typography.document.code_padding))
-            } else if formula_source {
-                px(8.)
-            } else {
-                px(0.)
-            };
+            let markdown_layout::RowPrefix {
+                marker,
+                indent,
+                quote_inset,
+            } = ordered_marker_widths.layout(
+                &projection,
+                row,
+                column,
+                self.source_mode,
+                width,
+                &mut row_typography,
+                |item| language::line_window(&snapshot, item, 0),
+                window,
+                theme,
+            );
             let caret_byte = snapshot.rope.char_to_byte(self.cursor);
             let caret = (row == caret_row
                 && caret_byte >= source_byte
@@ -1311,19 +1128,7 @@ impl Editor {
                         && source_end == snapshot.rope.char_to_byte(self.line_end(row)))))
             .then(|| projection.source_to_display(caret_byte - source_byte));
             let pending = caret.and_then(|_| self.vim_pending_input(window));
-            let title_theme;
-            let row_theme = if let Some(kind) = projection.alert.filter(|_| projection.alert_title)
-            {
-                title_theme = theme::Theme {
-                    editor_text: alert_style(kind, theme).1,
-                    ..*theme
-                };
-                &title_theme
-            } else if projection.rich.code {
-                &code_theme
-            } else {
-                theme
-            };
+            let row_theme = &markdown_layout::row_theme(&projection, theme, &code_theme);
             let section_number = if !self.source_mode && column == 0 && projection.heading > 0 {
                 self.section_number(row).map(|number| {
                     Box::new(TextLayout::with_typography(
@@ -1344,33 +1149,27 @@ impl Editor {
             } else {
                 None
             };
-            let mut prefix_width = section_number
+            let number_width = section_number
                 .as_deref()
                 .map_or(px(0.), TextLayout::unwrapped_width);
-            if projection.alert_title {
-                prefix_width += alert_icon_width(row_typography.buffer_font_size);
-            }
-            let mut layout = TextLayout::with_pending_input(
-                &projection.rich,
-                projection.heading,
-                self.source_mode,
-                projection.alert_title,
-                (width
-                    - indent
-                    - prefix_width
-                    - code_padding * 2.
-                    - px(if !self.source_mode && self.section_folded(row) {
-                        crate::folding::PLACEHOLDER_SPACE
-                    } else {
-                        0.
-                    }))
-                .max(px(20.)),
-                Alignment::Left,
-                window,
-                row_theme,
-                &row_typography,
-                caret.zip(pending.as_deref()),
-            );
+            let formula_padding = px(if formula_source && !projection.rich.code {
+                8.
+            } else {
+                0.
+            });
+            let fold_width = px(if !self.source_mode && self.section_folded(row) {
+                crate::folding::PLACEHOLDER_SPACE
+            } else {
+                0.
+            });
+            let (inset, mut layout) =
+                markdown_paint::MarkdownRenderer::new(row_theme, &row_typography).layout_text(
+                    &projection,
+                    self.source_mode,
+                    width - indent - number_width - formula_padding * 2. - fold_width,
+                    window,
+                    caret.zip(pending.as_deref()),
+                );
             if pending.is_none()
                 && let Some(byte) = caret
                 && let Some(text) = self.math_prediction(window, cx)
@@ -1438,36 +1237,14 @@ impl Editor {
                     image.collapsed = image_collapsed;
                     image
                 });
-            let code_lines = projection.rich.block.fence_lines.as_ref();
-            let code_first = !self.source_mode
-                && projection.rich.code
-                && column == 0
-                && code_lines
-                    .is_some_and(|lines| row == lines.start + usize::from(lines.len() > 2));
-            let code_last = !self.source_mode
-                && projection.rich.code
-                && projection.rich.block.closed_fence
-                && source_end >= snapshot.rope.char_to_byte(self.line_end(row))
-                && code_lines.is_some_and(|lines| row + 2 == lines.end);
-            let code_edge = |joined: bool| {
-                px(f32::from(style.code_vertical_padding)
-                    + if joined {
-                        0.
-                    } else {
-                        f32::from(style.code_margin)
-                    })
-            };
-            let top_padding = spacing.list_item
-                + if code_first {
-                    code_edge(spacing.joined_before)
-                } else {
-                    px(0.)
-                };
-            let code_bottom_padding = if code_last {
-                code_edge(spacing.fence_joined_after)
-            } else {
-                px(0.)
-            };
+            let (top_padding, code_bottom_padding, code_last) = spacing.padding(
+                &projection,
+                row,
+                column,
+                self.source_mode,
+                source_end >= snapshot.rope.char_to_byte(self.line_end(row)),
+                &style,
+            );
             let mut height = text_height
                 + toc.as_ref().map_or(px(0.), |toc| toc.bounds.size.height)
                 + top_padding
@@ -1513,10 +1290,10 @@ impl Editor {
             result.push(PaintedRow {
                 layout: Arc::new(layout),
                 projection: Arc::new(projection),
-                marker: marker.filter(|_| hanging.is_none()),
+                marker,
                 section_number,
                 origin: point(
-                    bounds.left() + left + indent + prefix_width + code_padding,
+                    bounds.left() + left + indent + number_width + formula_padding + inset,
                     y + top_padding,
                 ),
                 bounds: Bounds::new(
@@ -2044,79 +1821,24 @@ impl Editor {
                         rgb(theme.code_block),
                     ));
                 }
-                if let Some((table, column)) = &item.table {
+                let renderer = markdown_paint::MarkdownRenderer::new(theme, &self.typography);
+                let mut style = markdown_paint::BlockPaint {
+                    embedded: self.embedded.is_some(),
+                    ..Default::default()
+                };
+                if item.table.is_some() {
                     window.with_content_mask(
                         Some(ContentMask {
                             bounds: table_viewport,
                         }),
-                        |window| {
-                            let header = item.row == table.lines.start;
-                            let vertical_borders = settings::get(cx).table_vertical_borders;
-                            if (vertical_borders || self.embedded.is_some())
-                                && (header || self.embedded.is_none())
-                            {
-                                window.paint_quad(fill(
-                                    item.bounds,
-                                    rgb(if header {
-                                        theme.table_header
-                                    } else if (item.row - table.lines.start - 1) % 2 == 0 {
-                                        theme.table_alternate
-                                    } else {
-                                        theme.table_body
-                                    }),
-                                ));
-                            }
-                            let color = rgb(theme.table_border);
-                            // Each shared edge is painted once, not on both adjacent cells.
-                            // In horizontal-only mode, omit the outer bottom edge,
-                            // including a header-only table with no body rows.
-                            let last = item.row + 1 == table.lines.end
-                                || (header && table.lines.end == table.delimiter_row() + 1);
-                            if vertical_borders || !last {
-                                let thickness =
-                                    px(if header && !vertical_borders { 2. } else { 1. });
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(item.bounds.left(), item.bounds.bottom() - thickness),
-                                        size(item.bounds.size.width, thickness),
-                                    ),
-                                    color,
-                                ));
-                            }
-                            if header && vertical_borders {
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        item.bounds.origin,
-                                        size(item.bounds.size.width, px(1.)),
-                                    ),
-                                    color,
-                                ));
-                            }
-                            if vertical_borders {
-                                if *column == 0 {
-                                    window.paint_quad(fill(
-                                        Bounds::new(
-                                            item.bounds.origin,
-                                            size(px(1.), item.bounds.size.height),
-                                        ),
-                                        color,
-                                    ));
-                                }
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(item.bounds.right() - px(1.), item.bounds.top()),
-                                        size(px(1.), item.bounds.size.height),
-                                    ),
-                                    color,
-                                ));
-                            }
-                        },
+                        |window| renderer.paint_table(item, &style, window, cx),
                     );
+                } else if self.source_mode {
+                    let (label, origin) =
+                        self.source_line_number(item, bounds.left(), window, theme);
+                    label.paint(origin, window, cx);
                 } else {
-                    if projection.quote && !self.source_mode && self.embedded.is_none() {
-                        window.paint_quad(fill(item.quote_paint_bounds(0), rgb(theme.quote)));
-                    }
-                    if projection.rich.code && !self.source_mode {
+                    if projection.rich.code {
                         let role = projection.rich.block.fence;
                         let first = item.column == 0
                             && (item.code_first()
@@ -2143,113 +1865,23 @@ impl Editor {
                                     .as_ref()
                                     .and_then(|analysis| analysis.row(item.row + 1))
                                     .is_some_and(|rich| !rich.code));
-                        window.paint_quad(
-                            fill(
-                                item.code_background_bounds(&self.typography.document),
-                                rgb(theme.code_block),
-                            )
-                            .corner_radii(block_corners(first, last))
-                            .border_widths(block_selection_border(
-                                self.code_block_selected(&projection.rich.block)
-                                    || self.embedded.is_some(),
-                                first,
-                                last,
-                            ))
-                            .border_color(rgb(
-                                if self.code_block_selected(&projection.rich.block) {
-                                    theme.accent
-                                } else {
-                                    theme.border
-                                },
-                            )),
-                        );
+
+                        style.code_first = first;
+                        style.code_last = last;
+                        style.code_selected = self.code_block_selected(&projection.rich.block);
                     }
-                    if !self.source_mode {
-                        let alert = projection.alert.map(|kind| alert_style(kind, theme));
-                        let quote_color = rgb(alert.map_or(theme.quote_border, |(_, color)| color));
-                        for depth in 0..projection.quote_depth {
-                            window.paint_quad(fill(
-                                item.quote_border_bounds(depth, &theme.markdown),
-                                quote_color,
-                            ));
-                        }
-                        if projection.alert_title
-                            && let Some((icon, _)) = alert
-                        {
-                            window
-                                .paint_svg(
-                                    item.alert_icon_bounds(self.typography.buffer_font_size),
-                                    icon.path().into(),
-                                    None,
-                                    TransformationMatrix::default(),
-                                    quote_color.into(),
-                                    cx,
-                                )
-                                .ok();
-                        }
-                        if projection.rule {
-                            let body = item.rule_body_bounds();
-                            let active = self.vim.mode() == Some(vim::Mode::Normal)
-                                && self.focus.is_focused(window)
-                                && (Some(index) == caret_item || {
-                                    let start = rope.byte_to_char(item.source_byte);
-                                    let i =
-                                        additional.partition_point(|c| c.endpoints.head < start);
-                                    additional.get(i).is_some_and(|c| {
-                                        item.contains(rope.char_to_byte(c.endpoints.head))
-                                    })
-                                });
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(body.left(), body.center().y),
-                                    size(body.size.width, px(if active { 3. } else { 1. })),
-                                ),
-                                rgb(if active { theme.accent } else { theme.rule }),
-                            ));
-                        }
-                        if matches!(projection.heading, 1 | 2) {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(
-                                        item.section_number_origin().x,
-                                        item.bounds.bottom() - px(1.),
-                                    ),
-                                    size(item.bounds.size.width, px(1.)),
-                                ),
-                                rgb(theme.rule),
-                            ));
-                        }
+                    if projection.rule {
+                        style.active_rule = self.vim.mode() == Some(vim::Mode::Normal)
+                            && self.focus.is_focused(window)
+                            && (Some(index) == caret_item || {
+                                let start = rope.byte_to_char(item.source_byte);
+                                let i = additional.partition_point(|c| c.endpoints.head < start);
+                                additional.get(i).is_some_and(|c| {
+                                    item.contains(rope.char_to_byte(c.endpoints.head))
+                                })
+                            });
                     }
-                    if self.source_mode {
-                        let (label, origin) =
-                            self.source_line_number(item, bounds.left(), window, theme);
-                        label.paint(origin, window, cx);
-                    } else if let (Some(label), Some(text)) = (&item.marker, &projection.bullet) {
-                        let origin = item.marker_text_origin(label);
-                        let yanked_marker = projection.bullet_start.is_some_and(|marker| {
-                            yank_bytes
-                                .is_some_and(|bytes| bytes.contains(&(item.source_byte + marker)))
-                        });
-                        if yanked_marker {
-                            window.paint_quad(fill(
-                                item.marker_bounds(),
-                                rgba(theme.vim_yank_background),
-                            ));
-                        }
-                        if text != Projection::TASK_CELL {
-                            if yanked_marker && let Some(color) = theme.vim_yank_foreground {
-                                label.paint_highlighted_text(
-                                    origin,
-                                    0..text.len(),
-                                    rgb(color).into(),
-                                    window,
-                                    cx,
-                                );
-                            } else {
-                                label.paint(origin, window, cx);
-                            }
-                        }
-                    }
+                    renderer.paint_block(item, &style, yank_bytes, window, cx);
                 }
                 let text_bounds = if item.table.is_some() {
                     item.bounds.intersect(&table_viewport)
@@ -2287,21 +1919,7 @@ impl Editor {
                             ..projection.source_to_display(
                                 selected_bytes.end.saturating_sub(item.source_byte),
                             );
-                        item.layout
-                            .paint_inline_background(item.origin, selected, window);
-                        for span in projection
-                            .rich
-                            .spans
-                            .iter()
-                            .filter(|s| s.style == language::Style::Highlight)
-                        {
-                            for rect in item.layout.selection(span.bytes.clone(), item.origin) {
-                                window.paint_quad(fill(
-                                    rect,
-                                    Hsla::from(rgb(theme.warning)).opacity(0.38),
-                                ));
-                            }
-                        }
+                        renderer.paint_inline(item, selected, window);
                         for range in self.comments.highlights(item.source_byte..item.source_end) {
                             for bounds in item.selection_background(range) {
                                 window.paint_quad(fill(
@@ -2371,27 +1989,12 @@ impl Editor {
                             rgba(theme.vim_yank_background).into(),
                             window,
                         );
-                        if let Some(number) = &item.section_number {
-                            number.paint_text(item.section_number_text_origin(number), window, cx);
-                        }
-                        if let Some(bytes) = yank_bytes
-                            && let Some(color) = theme.vim_yank_foreground
-                            && !yank_rects[index].is_empty()
-                        {
-                            let range = projection
-                                .source_to_display(bytes.start.saturating_sub(item.source_byte))
-                                ..projection
-                                    .source_to_display(bytes.end.saturating_sub(item.source_byte));
-                            item.layout.paint_highlighted_text(
-                                item.origin,
-                                range,
-                                rgb(color).into(),
-                                window,
-                                cx,
-                            );
-                        } else {
-                            item.layout.paint_text(item.origin, window, cx);
-                        }
+                        renderer.paint_text(
+                            item,
+                            yank_bytes.filter(|_| !yank_rects[index].is_empty()),
+                            window,
+                            cx,
+                        );
                         if selection.is_empty()
                             && Some(index) == caret_item
                             && let Some((_, bounds)) = item.inline_preview_at_byte(caret_byte)
@@ -2400,11 +2003,8 @@ impl Editor {
                                 formula_selection_outline(bounds, theme).corner_radii(px(2.)),
                             );
                         }
-                        if !self.source_mode
-                            && let Some((_, checkbox)) =
-                                item.task_checkbox(self.typography.buffer_font_size)
-                        {
-                            checkbox.paint(rgb(theme.muted), window);
+                        if !self.source_mode {
+                            renderer.paint_checkbox(item, window);
                         }
                         if let Some(placeholder) = projection.placeholder {
                             let placeholder = if placeholder == "Text" {

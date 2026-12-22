@@ -1,6 +1,7 @@
 //! Admission for Markdown preview jobs. Caches own identity and stale results;
 //! all three types compete for the same editor and process slots.
 use crate::{DiagramJob, FormulaCache, FormulaJob, ImageCache, ImageJob, MermaidCache};
+use gpui::{AppContext, Context};
 use std::sync::{
     Arc, LazyLock,
     atomic::{AtomicUsize, Ordering::Relaxed},
@@ -66,6 +67,68 @@ pub enum PreviewJob {
     Image(ImageJob),
     Mermaid(DiagramJob),
     Formula(FormulaJob),
+}
+
+/// Borrow the caches for one document only while admitting or delivering jobs.
+/// A comparison shares a scheduler but uses a different diagram cache per side.
+pub struct PreviewQueue<'a> {
+    pub scheduler: &'a mut PreviewScheduler,
+    pub images: &'a mut ImageCache,
+    pub mermaid: &'a mut MermaidCache,
+    pub formulae: &'a mut FormulaCache,
+    pub retired: &'a mut crate::RetiredImages,
+}
+
+enum Completed {
+    Image(ImageJob, Result<crate::LoadedImage, i18n::Message>),
+    Mermaid(DiagramJob, Result<crate::DiagramImage, i18n::Message>),
+    Formula(FormulaJob, Option<crate::FormulaImage>),
+}
+
+impl PreviewQueue<'_> {
+    pub fn poll<T: 'static>(
+        host: &mut T,
+        cx: &mut Context<T>,
+        queue: impl Fn(&mut T) -> PreviewQueue<'_> + Copy + 'static,
+        finished: fn(&mut T, bool, &mut Context<T>),
+    ) {
+        let q = queue(host);
+        while let Some((slot, job)) = q.scheduler.next_job(q.images, q.mermaid, q.formulae) {
+            let renderer = cx.svg_renderer();
+            let task = cx.background_spawn(async move {
+                let result = match job {
+                    PreviewJob::Image(job) => {
+                        let result = job.run();
+                        Completed::Image(job, result)
+                    }
+                    PreviewJob::Mermaid(job) => {
+                        let result = job.run();
+                        Completed::Mermaid(job, result)
+                    }
+                    PreviewJob::Formula(job) => {
+                        let result = job.run(&renderer);
+                        Completed::Formula(job, result)
+                    }
+                };
+                (slot, result)
+            });
+            cx.spawn(async move |owner, cx| {
+                let (_slot, result) = task.await;
+                owner
+                    .update(cx, |host, cx| {
+                        let q = queue(host);
+                        let changed = match result {
+                            Completed::Image(job, r) => q.images.finish(job, r, q.retired),
+                            Completed::Mermaid(job, r) => q.mermaid.finish(job, r, q.retired),
+                            Completed::Formula(job, r) => q.formulae.finish(job, r, q.retired),
+                        };
+                        finished(host, changed, cx);
+                    })
+                    .ok();
+            })
+            .detach();
+        }
+    }
 }
 
 impl PreviewScheduler {

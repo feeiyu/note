@@ -1,7 +1,7 @@
 use super::*;
 use crate::vim_edit::InputKind;
 use editor_core::{CursorEdit, PlainEditBody};
-use language::{BlockContext, BlockPrefix, MarkdownLine, Projection, Span, line_window};
+use language::{BlockContext, BlockPrefix, MarkdownLine, Projection, line_window};
 
 pub(super) fn plain_ascii(ch: char) -> bool {
     ch == ' ' || ch.is_ascii_alphanumeric()
@@ -396,14 +396,8 @@ impl Editor {
                     && active_caret.is_some_and(|caret| snapshot.rope.char_to_line(caret) == row),
             )
         };
-        if !self.source_mode
-            && context.closed_fence
-            && context.fence == Some(language::FenceRole::Open)
-        {
-            projection.rich.text.clear();
-            projection.rich.spans.clear();
-            projection.glyphs.clear();
-            projection.placeholder = None;
+        if !self.source_mode {
+            crate::markdown_layout::hide_fence_info(&mut projection, &context);
         }
         if !self.source_mode
             && !self.embedded_read_only()
@@ -436,18 +430,7 @@ impl Editor {
             && analysis.is_some_and(|a| a.viewport.column == column)
             && let Some(rich) = rich
         {
-            projection.rich.spans = rich
-                .spans
-                .iter()
-                .filter_map(|span| {
-                    let start = projection.source_to_display(span.bytes.start);
-                    let end = projection.source_to_display(span.bytes.end);
-                    (start < end).then_some(Span {
-                        bytes: start..end,
-                        style: span.style,
-                    })
-                })
-                .collect();
+            projection.apply_code_spans(&rich.spans);
         }
         (start, projection)
     }

@@ -294,13 +294,7 @@ impl Editor {
             return Some(logical_line(rope, item.row));
         }
         let local = point - item.origin;
-        let mut byte = item.layout.index_at(local);
-        let caret = item.layout.position(byte);
-        // Hit the glyph under the pointer, not the nearest insertion point
-        // on its right (which might belong to the following space/word).
-        if byte > 0 && (caret.y > local.y || caret.x > local.x) {
-            byte -= 1;
-        }
+        let byte = item.layout.glyph_byte_at(local);
         let range = projected_word(&item.projection, byte);
         Some(
             rope.byte_to_char(item.source_byte + range.start)

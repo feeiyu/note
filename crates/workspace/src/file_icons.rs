@@ -17,6 +17,7 @@ pub(super) fn for_document(document: DocumentRef<'_>, path: Option<&Path>) -> Ic
         DocumentRef::Text(editor) if editor.is_markdown() => DocumentKind::Markdown,
         DocumentRef::Text(_) => DocumentKind::PlainText,
         DocumentRef::Drawing(_) => DocumentKind::Drawing,
+        DocumentRef::Compare(_) => return Icon::PlusMinus,
         DocumentRef::Image(_) => DocumentKind::Image,
     };
     resolve(kind, None)

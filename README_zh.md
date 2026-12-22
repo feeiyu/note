@@ -6,6 +6,7 @@ Note 是用 Rust 和 GPUI 构建的原生 Markdown 编辑器，不依赖 WebView
 可以直接编辑渲染后的正文、切换到 Markdown 源码，也可以在内置白板上画图。
 
 - **Markdown 编辑**：支持文字格式、任务列表、可编辑表格和代码高亮。
+- **Markdown 对比** — 在文件树中选择两个 Markdown 文件，可在源码模式或所见即所得模式下对比。
 - **[PDF 导出](docs/markdown-editing.md#导出为-pdf)**：从标题栏「文件 → 导出为 PDF…」导出当前正文，包括未保存的修改，无需安装外部工具。
 - **[文档评论](docs/comments.md)**：选中原文发起讨论、回复或解决评论，Markdown 不插入任何标记。
 - **[原生 Vim 模式](docs/vim.md)**：支持 Normal、Insert 和 Visual 三种基本模式，以及多光标编辑。

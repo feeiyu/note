@@ -76,6 +76,25 @@ pub(super) enum Panel {
     Comments,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DockDocument {
+    Markdown,
+    Compare,
+    Drawing,
+    Other,
+}
+
+impl DockDocument {
+    pub(super) fn of(document: Option<&DocumentView>, cx: &App) -> Self {
+        match document {
+            Some(DocumentView::Text(editor)) if editor.read(cx).is_markdown() => Self::Markdown,
+            Some(DocumentView::Compare(_)) => Self::Compare,
+            Some(DocumentView::Drawing(_)) => Self::Drawing,
+            _ => Self::Other,
+        }
+    }
+}
+
 impl Panel {
     // Keep this in index order: dock positions are indexed by panel.
     const ALL: [Self; 5] = [
@@ -150,11 +169,12 @@ impl Panel {
         }
     }
 
-    pub(super) fn available(self, is_markdown: bool, is_drawing: bool) -> bool {
+    pub(super) fn available(self, kind: DockDocument) -> bool {
         match self {
             Self::Project | Self::Search => true,
-            Self::Outline | Self::Comments => is_markdown,
-            Self::DrawingTools => is_drawing,
+            Self::Outline => matches!(kind, DockDocument::Markdown | DockDocument::Compare),
+            Self::Comments => kind == DockDocument::Markdown,
+            Self::DrawingTools => kind == DockDocument::Drawing,
         }
     }
 }
@@ -296,8 +316,10 @@ impl Docks {
     }
 
     pub(super) fn drawing_tools_visible(&self) -> bool {
-        self.visible_panel(self.positions[Panel::DrawingTools.index()], false, true)
-            == Some(Panel::DrawingTools)
+        self.visible_panel(
+            self.positions[Panel::DrawingTools.index()],
+            DockDocument::Drawing,
+        ) == Some(Panel::DrawingTools)
     }
 
     fn panel_tooltip(&self, panel: Panel, visible: bool) -> impl Fn(&App) -> SharedString + use<> {
@@ -330,33 +352,27 @@ impl Docks {
         }
     }
 
-    fn visible_panel(
-        &self,
-        side: PanelPosition,
-        is_markdown: bool,
-        is_drawing: bool,
-    ) -> Option<Panel> {
+    fn visible_panel(&self, side: PanelPosition, kind: DockDocument) -> Option<Panel> {
         if !self.sides[side_index(side)].open {
             return None;
         }
-        self.preferred_panel(side, is_markdown, is_drawing)
+        self.preferred_panel(side, kind)
     }
 
-    fn preferred_panel(
-        &self,
-        side: PanelPosition,
-        is_markdown: bool,
-        is_drawing: bool,
-    ) -> Option<Panel> {
+    fn preferred_panel(&self, side: PanelPosition, kind: DockDocument) -> Option<Panel> {
         let dock = &self.sides[side_index(side)];
-        if is_drawing && dock.prefer_tools && self.positions[Panel::DrawingTools.index()] == side {
+        if kind == DockDocument::Drawing
+            && dock.prefer_tools
+            && self.positions[Panel::DrawingTools.index()] == side
+        {
             return Some(Panel::DrawingTools);
         }
         // An unavailable selection (e.g. outline on an image tab) should not
         // collapse the side or overwrite the selection for the original tab.
-        dock.selected.into_iter().chain(Panel::ALL).find(|panel| {
-            self.positions[panel.index()] == side && panel.available(is_markdown, is_drawing)
-        })
+        dock.selected
+            .into_iter()
+            .chain(Panel::ALL)
+            .find(|panel| self.positions[panel.index()] == side && panel.available(kind))
     }
 
     pub(super) fn show(&mut self, panel: Panel, is_drawing: bool) {
@@ -378,20 +394,15 @@ impl Docks {
         self.dismiss();
     }
 
-    pub(super) fn is_panel_visible(
-        &self,
-        panel: Panel,
-        is_markdown: bool,
-        is_drawing: bool,
-    ) -> bool {
-        self.visible_panel(self.positions[panel.index()], is_markdown, is_drawing) == Some(panel)
+    pub(super) fn is_panel_visible(&self, panel: Panel, kind: DockDocument) -> bool {
+        self.visible_panel(self.positions[panel.index()], kind) == Some(panel)
     }
 
-    pub(super) fn toggle(&mut self, panel: Panel, is_markdown: bool, is_drawing: bool) {
-        if self.is_panel_visible(panel, is_markdown, is_drawing) {
+    pub(super) fn toggle(&mut self, panel: Panel, kind: DockDocument) {
+        if self.is_panel_visible(panel, kind) {
             self.close(panel);
         } else {
-            self.show(panel, is_drawing);
+            self.show(panel, kind == DockDocument::Drawing);
         }
     }
 
@@ -407,7 +418,7 @@ impl Docks {
         self.menu = None;
     }
 
-    pub fn sync(&mut self, is_markdown: bool, is_drawing: bool, cx: &App) {
+    pub fn sync(&mut self, kind: DockDocument, cx: &App) {
         let settings = settings::get(cx);
         let positions = Panel::ALL.map(|panel| panel.position(settings));
         if positions == self.positions {
@@ -416,7 +427,7 @@ impl Docks {
         // Resolve both sides before moving anything, including the regular
         // selection temporarily covered by drawing tools.
         let moved = [PanelPosition::Left, PanelPosition::Right].map(|side| {
-            let visible = self.visible_panel(side, is_markdown, is_drawing);
+            let visible = self.visible_panel(side, kind);
             let dock = &mut self.sides[side_index(side)];
             let leaving = |panel: &Panel| positions[panel.index()] != side;
             let selected = dock.selected.take_if(|panel| leaving(panel));
@@ -431,7 +442,7 @@ impl Docks {
         });
         self.positions = positions;
         for panel in moved.into_iter().flatten() {
-            self.show(panel, is_drawing);
+            self.show(panel, kind == DockDocument::Drawing);
         }
         self.cancel_drag();
     }
@@ -462,15 +473,11 @@ impl Workspace {
         if self.entry_page().is_some() {
             return;
         }
-        let (is_markdown, is_drawing) = self.menu_panels(cx);
+        let kind = self.menu_panels(cx);
         let was_immersive = self.exit_immersive(cx);
         let side = match *action {
             DockShortcut::ToggleSide(side) => {
-                if self
-                    .docks
-                    .preferred_panel(side, is_markdown, is_drawing)
-                    .is_none()
-                {
+                if self.docks.preferred_panel(side, kind).is_none() {
                     return;
                 }
                 let dock = &mut self.docks.sides[side_index(side)];
@@ -479,12 +486,10 @@ impl Workspace {
                 side
             }
             DockShortcut::Show(panel) => {
-                if !panel.available(is_markdown, is_drawing)
-                    || self.docks.is_panel_visible(panel, is_markdown, is_drawing)
-                {
+                if !panel.available(kind) || self.docks.is_panel_visible(panel, kind) {
                     return;
                 }
-                self.docks.show(panel, is_drawing);
+                self.docks.show(panel, kind == DockDocument::Drawing);
                 self.docks.positions[panel.index()]
             }
         };
@@ -517,14 +522,12 @@ impl Workspace {
     pub(super) fn dock(
         &mut self,
         side: PanelPosition,
-        markdown_editor: Option<&Entity<Editor>>,
-        drawing_editor: Option<&Entity<drawing_ui::DrawingEditor>>,
+        document: Option<&DocumentView>,
+        kind: DockDocument,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let panel =
-            self.docks
-                .visible_panel(side, markdown_editor.is_some(), drawing_editor.is_some())?;
+        let panel = self.docks.visible_panel(side, kind)?;
         let width = self
             .docks
             .width(side, window.viewport_size().width, ui::scale(cx));
@@ -542,14 +545,22 @@ impl Workspace {
         let content = match panel {
             Panel::Project => self.project_panel(width, window, cx).into_any_element(),
             Panel::Search => wrap_card(self.project_search_panel(card_width, window, cx)),
-            Panel::Outline => wrap_card(
-                markdown_editor?.update(cx, |editor, cx| editor.outline_panel(card_width, cx)),
-            ),
-            Panel::Comments => wrap_card(markdown_editor?.update(cx, |editor, cx| {
+            Panel::Outline => wrap_card(match document? {
+                DocumentView::Text(editor) => {
+                    editor.update(cx, |editor, cx| editor.outline_panel(card_width, cx))
+                }
+                DocumentView::Compare(view) => {
+                    view.update(cx, |view, cx| view.outline_panel(card_width, cx))
+                }
+                _ => return None,
+            }),
+            Panel::Comments => wrap_card(document?.text()?.update(cx, |editor, cx| {
                 editor.comments_panel(card_width, window, cx)
             })),
             Panel::DrawingTools => wrap_card(
-                drawing_editor?.update(cx, |editor, cx| editor.tools_panel(card_width, cx)),
+                document?
+                    .drawing()?
+                    .update(cx, |editor, cx| editor.tools_panel(card_width, cx)),
             ),
         };
         Some(
@@ -579,15 +590,14 @@ impl Workspace {
     /// and must not be painted underneath the editor's background.
     pub(super) fn dock_handles(
         &self,
-        is_markdown: bool,
-        is_drawing: bool,
+        kind: DockDocument,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         [PanelPosition::Left, PanelPosition::Right]
             .into_iter()
             .filter_map(|side| {
-                let panel = self.docks.visible_panel(side, is_markdown, is_drawing)?;
+                let panel = self.docks.visible_panel(side, kind)?;
                 let width = self
                     .docks
                     .width(side, window.viewport_size().width, ui::scale(cx));
@@ -687,51 +697,24 @@ impl Workspace {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        let moving = entity.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Capture {
-                                return;
+                        ui::observe_drag(window, entity, |workspace, event, window, cx| {
+                            let Some((_, side, start, width)) = workspace.docks.drag else {
+                                return false;
+                            };
+                            if let ui::DragEvent::Move(pos) = event {
+                                let delta = f32::from(pos.x - start)
+                                    * if side == PanelPosition::Left { 1. } else { -1. };
+                                let scale = ui::scale(cx);
+                                let width = clamp_width(
+                                    width + delta,
+                                    f32::from(window.viewport_size().width),
+                                    scale,
+                                ) / scale;
+                                workspace.docks.sides[side_index(side)].width = width;
+                            } else {
+                                workspace.docks.drag = None;
                             }
-                            moving
-                                .update(cx, |workspace, cx| {
-                                    if let Some((_, side, start, width)) = workspace.docks.drag {
-                                        if event.dragging() {
-                                            let delta = f32::from(event.position.x - start)
-                                                * if side == PanelPosition::Left {
-                                                    1.
-                                                } else {
-                                                    -1.
-                                                };
-                                            let scale = ui::scale(cx);
-                                            let width = clamp_width(
-                                                width + delta,
-                                                f32::from(window.viewport_size().width),
-                                                scale,
-                                            ) / scale;
-                                            workspace.docks.sides[side_index(side)].width = width;
-                                        } else {
-                                            workspace.docks.drag = None;
-                                        }
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }
-                                })
-                                .ok();
-                        });
-                        let releasing = entity.clone();
-                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                            if phase != DispatchPhase::Capture || event.button != MouseButton::Left
-                            {
-                                return;
-                            }
-                            releasing
-                                .update(cx, |workspace, cx| {
-                                    if workspace.docks.drag.take().is_some() {
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }
-                                })
-                                .ok();
+                            true
                         });
                     },
                 )
@@ -743,24 +726,20 @@ impl Workspace {
     pub(super) fn status_bar(
         &self,
         document: Option<&DocumentView>,
-        is_markdown: bool,
+        kind: DockDocument,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = theme::theme(cx);
         let summary = document.and_then(|document| document.read(cx).status_summary(cx));
         let drawing = document.and_then(DocumentView::drawing);
-        let is_drawing = drawing.is_some();
         let buttons = |side, cx: &mut Context<Self>| {
             let mut buttons = Vec::new();
             for panel in Panel::button_order(side, &settings::get(cx).status_bar_panel_order) {
-                if self.docks.positions[panel.index()] != side
-                    || !panel.available(is_markdown, is_drawing)
-                {
+                if self.docks.positions[panel.index()] != side || !panel.available(kind) {
                     continue;
                 }
-                let visible =
-                    self.docks.visible_panel(side, is_markdown, is_drawing) == Some(panel);
+                let visible = self.docks.visible_panel(side, kind) == Some(panel);
                 buttons.push(
                     ui::panel_button(
                         panel.button(),
@@ -779,7 +758,10 @@ impl Workspace {
                         MouseButton::Left,
                         cx.listener(|workspace, _, window, cx| {
                             // Let the dock change decide where search input focus goes.
-                            if workspace.project_search.has_focus(window, cx) {
+                            if workspace.project_search.has_focus(window, cx)
+                                || matches!(workspace.active_menu_document(),
+                                    Some(DocumentView::Compare(view)) if view.read(cx).focus.is_focused(window))
+                            {
                                 window.prevent_default();
                             }
                         }),
@@ -792,7 +774,7 @@ impl Workspace {
                                 cx,
                             );
                         } else {
-                            workspace.docks.toggle(panel, is_markdown, is_drawing);
+                            workspace.docks.toggle(panel, kind);
                             cx.notify();
                         }
                     }))
@@ -841,12 +823,11 @@ impl Workspace {
 
     pub(super) fn panel_menu(
         &self,
-        is_markdown: bool,
-        is_drawing: bool,
+        kind: DockDocument,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let panel = self.docks.menu?;
-        if !panel.available(is_markdown, is_drawing) {
+        if !panel.available(kind) {
             return None;
         }
         let theme = theme::theme(cx);
@@ -927,7 +908,7 @@ impl Workspace {
                                 Panel::DrawingTools => settings.drawing_tools_panel.dock = target,
                                 Panel::Comments => settings.comments_panel.dock = target,
                             });
-                            workspace.docks.sync(is_markdown, is_drawing, cx);
+                            workspace.docks.sync(kind, cx);
                             if settings::error(cx).is_none() {
                                 workspace.docks.menu = None;
                             }
@@ -942,7 +923,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Panel, PanelPosition, Workspace, clamp_width};
+    use super::{DockDocument, Panel, PanelPosition, Workspace, clamp_width};
     use gpui::{MouseButton, TestAppContext, point, px, size};
 
     #[gpui::test]
@@ -1167,20 +1148,20 @@ mod tests {
                 docks.show(other, false);
                 docks.show(Panel::Outline, false);
                 assert!(docks.drawing_tools_visible());
-                docks.toggle(Panel::DrawingTools, false, true);
-                assert_eq!(docks.visible_panel(side, false, true), None);
-                assert_eq!(docks.visible_panel(side, true, false), None);
-                assert!(docks.is_panel_visible(other, true, false));
+                docks.toggle(Panel::DrawingTools, DockDocument::Drawing);
+                assert_eq!(docks.visible_panel(side, DockDocument::Drawing), None);
+                assert_eq!(docks.visible_panel(side, DockDocument::Markdown), None);
+                assert!(docks.is_panel_visible(other, DockDocument::Markdown));
 
                 let mut restored = super::Docks::new(cx);
                 restored.restore(docks.snapshot());
-                assert_eq!(restored.visible_panel(side, true, false), None);
+                assert_eq!(restored.visible_panel(side, DockDocument::Markdown), None);
                 assert!(!restored.drawing_tools_visible());
-                restored.toggle(Panel::DrawingTools, false, true);
-                assert!(restored.is_panel_visible(Panel::Outline, true, false));
-                restored.toggle(Panel::Outline, true, false);
+                restored.toggle(Panel::DrawingTools, DockDocument::Drawing);
+                assert!(restored.is_panel_visible(Panel::Outline, DockDocument::Markdown));
+                restored.toggle(Panel::Outline, DockDocument::Markdown);
                 assert!(!restored.drawing_tools_visible());
-                assert!(restored.is_panel_visible(other, true, false));
+                assert!(restored.is_panel_visible(other, DockDocument::Markdown));
             }
         });
     }
@@ -1199,15 +1180,15 @@ mod tests {
             docks.restore(serde_json::from_str(legacy_state).unwrap());
             // Both panels default to the same side: only one stays active.
             assert_eq!(docks.sides[0].width, 275.);
-            assert!(docks.is_panel_visible(Panel::Outline, true, false));
+            assert!(docks.is_panel_visible(Panel::Outline, DockDocument::Markdown));
             assert!(!docks.sides[1].open);
 
             let legacy_state = r#"{"widths":[320,275],"active":["Search","Comments"],
                 "search_width":360,"comments_width":410,"drawing_tools_open":false}"#;
             docks.restore(serde_json::from_str(legacy_state).unwrap());
             assert_eq!(docks.sides.map(|dock| dock.width), [360., 410.]);
-            assert!(docks.is_panel_visible(Panel::Search, false, true));
-            assert!(docks.is_panel_visible(Panel::Comments, true, false));
+            assert!(docks.is_panel_visible(Panel::Search, DockDocument::Drawing));
+            assert!(docks.is_panel_visible(Panel::Comments, DockDocument::Markdown));
 
             let closed = r#"{"widths":[320,275],"active":[null,null],"comments_width":410}"#;
             docks.restore(serde_json::from_str(closed).unwrap());
@@ -1322,7 +1303,7 @@ mod tests {
             assert!(
                 workspace
                     .docks
-                    .is_panel_visible(Panel::Project, true, false)
+                    .is_panel_visible(Panel::Project, DockDocument::Markdown)
             );
             assert_eq!(settings::get(cx).project_panel.dock, PanelPosition::Right);
         });

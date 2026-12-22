@@ -17,6 +17,7 @@ fn expanded_by_default(path: &HeadingPath) -> bool {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OutlineFolds(Arc<BTreeSet<HeadingPath>>);
 
+#[derive(Clone)]
 pub(super) struct Row {
     pub index: usize,
     pub depth: usize,
@@ -24,10 +25,10 @@ pub(super) struct Row {
 }
 
 #[derive(Default)]
-pub(super) struct OutlineTree {
+pub struct OutlineTree {
     pub folds: OutlineFolds,
     source: Weak<Vec<Heading>>,
-    pub rows: Vec<Row>,
+    pub(super) rows: Vec<Row>,
 }
 
 impl OutlineTree {

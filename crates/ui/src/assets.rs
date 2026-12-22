@@ -68,6 +68,14 @@ mod tests {
                     | Icon::Copy
                     | Icon::PreviewCode
                     | Icon::Maximize
+                    | Icon::PlusMinus
+                    | Icon::SplitColumns
+                    | Icon::SplitRows
+                    | Icon::OutlineLeft
+                    | Icon::OutlineRight
+                    | Icon::Swap
+                    | Icon::ArrowUp
+                    | Icon::ArrowDown
                     | Icon::ArrowUpRight
                     | Icon::InsertLeft
                     | Icon::InsertRight

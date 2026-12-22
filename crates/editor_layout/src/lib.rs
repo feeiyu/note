@@ -815,6 +815,19 @@ impl TextLayout {
         self.cursor_index_at(point, false)
     }
 
+    /// A byte inside the glyph under the pointer for word selection. The
+    /// nearest insertion point can be in the following word or visual line.
+    /// This byte need not be a UTF-8 character boundary.
+    pub fn glyph_byte_at(&self, point: Point<Pixels>) -> usize {
+        let byte = self.index_at(point);
+        let caret = self.position(byte);
+        if byte > 0 && (caret.y > point.y || caret.x > point.x) {
+            byte - 1
+        } else {
+            byte
+        }
+    }
+
     pub fn visual_line_at(&self, y: Pixels) -> usize {
         ((y / px(self.line_height)).floor().max(0.) as usize)
             .min(self.visuals.len().saturating_sub(1))

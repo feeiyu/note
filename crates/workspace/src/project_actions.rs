@@ -4,6 +4,8 @@ use gpui::prelude::*;
 use std::path::{Component, Path};
 use text_input::TextInput;
 
+type ProjectMenuItem = (&'static str, ui::Icon, &'static str, Box<dyn Action>);
+
 const WHITEBOARD_SUFFIX: &str = ".excalidraw.md";
 
 actions!(
@@ -12,6 +14,8 @@ actions!(
         NewEntryFile,
         NewEntryDirectory,
         NewEntryWhiteboard,
+        CompareSelected,
+        SelectForCompare,
         CopyRelativePath,
         CopyAbsolutePath,
         OpenInFileManager,
@@ -380,7 +384,7 @@ fn move_with_comments(from: &Path, to: &Path) -> std::io::Result<()> {
 
 impl Workspace {
     pub(super) fn reveal_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.folders.selected.clone() else {
+        let Some(path) = self.folders.selected().cloned() else {
             return;
         };
         let Some(root) = self
@@ -419,7 +423,7 @@ impl Workspace {
         if self.folders.busy {
             return;
         }
-        let Some(path) = self.folders.selected.clone() else {
+        let Some(path) = self.folders.selected().cloned() else {
             return;
         };
         if !self.folders.roots.contains(&path) {
@@ -427,6 +431,9 @@ impl Workspace {
         }
         self.folders.roots.retain(|root| root != &path);
         let roots = &self.folders.roots;
+        self.folders
+            .comparison_base
+            .take_if(|base| !roots.iter().any(|root| base.starts_with(root)));
         self.folders
             .directories
             .retain(|dir, _| roots.iter().any(|root| dir.starts_with(root)));
@@ -439,7 +446,7 @@ impl Workspace {
         self.folders
             .expand_pending
             .retain(|dir| roots.iter().any(|root| dir.starts_with(root)));
-        self.folders.selected = None;
+        self.folders.select_one(None);
         self.folders.error = None;
         self.focus_workspace(window, cx);
         self.refresh_project_search(false, cx);
@@ -452,20 +459,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let editing = self.folders.editing.is_some();
         if !self.folders.busy {
             self.folders.editing = None;
         }
-        self.folders.menu = None;
+        if self.folders.menu.take().is_none() {
+            if !editing {
+                self.folders.comparison_base = None;
+            }
+            self.folders.select_one(self.folders.selected().cloned());
+        }
         window.focus(self.folders.focus.as_ref().unwrap(), cx);
         cx.notify();
     }
 
     fn begin_name(&mut self, kind: NameKind, window: &mut Window, cx: &mut Context<Self>) {
         self.folders.menu = None;
-        if self.folders.busy {
+        if self.folders.busy || self.folders.marked().len() > 1 {
             return;
         }
-        let Some(path) = self.folders.selected.clone() else {
+        let Some(path) = self.folders.selected().cloned() else {
             return;
         };
         let rename = matches!(kind, NameKind::Rename);
@@ -490,7 +503,7 @@ impl Workspace {
             if !self.folders.directories.contains_key(&parent) {
                 self.load_directory(parent.clone(), cx);
             }
-            self.folders.selected = Some(parent.clone());
+            self.folders.select_one(Some(parent.clone()));
         }
         self.reveal_selected(cx);
         // Like Zed's filename editor, blur confirms a nonempty name without
@@ -552,7 +565,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.folders.menu = None;
-        let Some(parent) = self.folders.selected.as_deref().and_then(creation_parent) else {
+        let Some(parent) = self.folders.selected().and_then(|p| creation_parent(p)) else {
             return;
         };
         self.run_operation(
@@ -573,13 +586,29 @@ impl Workspace {
         self.begin_name(NameKind::Rename, window, cx);
     }
 
+    pub(super) fn select_for_compare(
+        &mut self,
+        _: &SelectForCompare,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.folders.marked().len() <= 1
+            && let Some(path) = self.folders.selected()
+            && DocumentKind::for_path(path) == DocumentKind::Markdown
+            && path.is_file()
+        {
+            self.folders.comparison_base = Some(path.clone());
+            cx.notify();
+        }
+    }
+
     pub(super) fn copy_relative_path(
         &mut self,
         _: &CopyRelativePath,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(path) = &self.folders.selected
+        if let Some(path) = self.folders.selected()
             && let Some(relative) = PathCopy::Relative.resolve(path, &self.folders.roots)
         {
             cx.write_to_clipboard(path_clipboard_item(relative));
@@ -592,7 +621,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(path) = &self.folders.selected {
+        if let Some(path) = self.folders.selected() {
             cx.write_to_clipboard(path_clipboard_item(path));
         }
     }
@@ -603,7 +632,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(path) = self.folders.selected.clone() {
+        if let Some(path) = self.folders.selected().cloned() {
             Self::open_path_in_file_manager(path, cx);
         }
     }
@@ -690,10 +719,10 @@ impl Workspace {
 
     fn confirm_removal(&mut self, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.folders.menu = None;
-        if self.folders.busy {
+        if self.folders.busy || self.folders.marked().len() > 1 {
             return;
         }
-        let Some(path) = self.folders.selected.clone() else {
+        let Some(path) = self.folders.selected().cloned() else {
             return;
         };
         if self.folders.roots.contains(&path) {
@@ -849,6 +878,13 @@ impl Workspace {
                                     tab.requested_path = Some(path);
                                 }
                             }
+                            if let Some(base) = &workspace.folders.comparison_base
+                                && let Some(new) = path_after_move(base, from, to)
+                            {
+                                workspace.folders.comparison_base = (DocumentKind::for_path(&new)
+                                    == DocumentKind::Markdown)
+                                    .then_some(new);
+                            }
                             // Explicitly opened nested roots follow a renamed ancestor.
                             for root in &mut workspace.folders.roots {
                                 if let Some(path) = path_after_move(root, from, to) {
@@ -856,19 +892,23 @@ impl Workspace {
                                 }
                             }
                             workspace.refresh_project_search(false, cx);
-                            workspace.folders.selected = Some(to.clone());
+                            workspace.folders.select_one(Some(to.clone()));
                         }
                         Operation::File(path) if refocus => {
                             workspace.open_path(path.clone(), window, cx)
                         }
                         Operation::File(path) => {
-                            workspace.folders.selected = Some(path.clone());
+                            workspace.folders.select_one(Some(path.clone()));
                         }
                         Operation::Directory(path) => {
-                            workspace.folders.selected = Some(path.clone());
+                            workspace.folders.select_one(Some(path.clone()));
                         }
-                        Operation::Trash(_) | Operation::Delete(_) => {
-                            workspace.folders.selected = None;
+                        Operation::Trash(path) | Operation::Delete(path) => {
+                            workspace
+                                .folders
+                                .comparison_base
+                                .take_if(|base| base.starts_with(path));
+                            workspace.folders.select_one(None);
                         }
                         Operation::Whiteboard { .. } => unreachable!(),
                     }
@@ -930,11 +970,21 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn project_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let position = self.folders.menu?;
-        let path = self.folders.selected.as_ref()?;
-        let theme = theme::theme(cx);
-        let mut items: Vec<(&str, ui::Icon, &str, Box<dyn Action>)> = vec![
+    fn project_menu_items(&self, path: &Path) -> (Vec<ProjectMenuItem>, Vec<usize>) {
+        // Never offer a single-entry command for a multi-selection.
+        if self.folders.marked().len() > 1 {
+            let mut items: Vec<ProjectMenuItem> = Vec::new();
+            if self.folders.comparison_paths().is_some() {
+                items.push((
+                    i18n::t!("files.compare_selected"),
+                    ui::Icon::PlusMinus,
+                    "",
+                    Box::new(CompareSelected),
+                ));
+            }
+            return (items, Vec::new());
+        }
+        let mut items: Vec<ProjectMenuItem> = vec![
             (
                 i18n::t!("files.new_file"),
                 ui::Icon::FilePlus,
@@ -960,7 +1010,25 @@ impl Workspace {
                 Box::new(OpenInFileManager),
             ),
         ];
-        let copy_group_start = items.len();
+        let is_dir = path.is_dir();
+        let mut separators = vec![items.len()];
+        if !is_dir && DocumentKind::for_path(path) == DocumentKind::Markdown {
+            if self.folders.comparison_paths().is_some() {
+                items.push((
+                    i18n::t!("files.compare_with_selected"),
+                    ui::Icon::CompareFiles,
+                    "",
+                    Box::new(CompareSelected),
+                ));
+            }
+            items.push((
+                i18n::t!("files.select_for_compare"),
+                ui::Icon::SelectForCompare,
+                "",
+                Box::new(SelectForCompare),
+            ));
+            separators.push(items.len());
+        }
         items.extend(PathCopy::ALL.map(|kind| {
             let action: Box<dyn Action> = match kind {
                 PathCopy::Relative => Box::new(CopyRelativePath),
@@ -968,8 +1036,8 @@ impl Workspace {
             };
             (i18n::t!(kind.label()), kind.icon(), "", action)
         }));
-        let edit_group_start = items.len();
-        if self.folders.roots.contains(path) {
+        separators.push(items.len());
+        if self.folders.roots.iter().any(|root| root == path) {
             items.push((
                 i18n::t!("files.remove"),
                 ui::Icon::FolderMinus,
@@ -998,8 +1066,8 @@ impl Workspace {
                 ),
             ]);
         }
-        let tree_group_start = items.len();
-        if path.is_dir() {
+        if is_dir {
+            separators.push(items.len());
             items.extend([
                 (
                     i18n::t!("files.expand"),
@@ -1015,6 +1083,14 @@ impl Workspace {
                 ),
             ]);
         }
+        (items, separators)
+    }
+
+    pub(super) fn project_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let position = self.folders.menu?;
+        let path = self.folders.selected()?;
+        let theme = theme::theme(cx);
+        let (items, separators) = self.project_menu_items(path);
         Some(
             deferred(
                 anchored()
@@ -1045,22 +1121,26 @@ impl Workspace {
                                 workspace.folders.menu = None;
                                 cx.notify();
                             }))
+                            .when(items.is_empty(), |menu| {
+                                menu.child(
+                                    div()
+                                        .p_2()
+                                        .text_color(rgb(theme.muted))
+                                        .child(i18n::t!("files.compare_hint")),
+                                )
+                            })
                             .children(items.into_iter().enumerate().map(
                                 |(index, (label, icon, shortcut, action))| {
                                     div()
-                                        .when(
-                                            [copy_group_start, edit_group_start, tree_group_start]
-                                                .contains(&index),
-                                            |group| {
-                                                group.child(
-                                                    div()
-                                                        .h(px(1.))
-                                                        .mx(ui::u(4.))
-                                                        .my(ui::u(4.))
-                                                        .bg(rgb(theme.border_variant)),
-                                                )
-                                            },
-                                        )
+                                        .when(separators.contains(&index), |group| {
+                                            group.child(
+                                                div()
+                                                    .h(px(1.))
+                                                    .mx(ui::u(4.))
+                                                    .my(ui::u(4.))
+                                                    .bg(rgb(theme.border_variant)),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .id(("project-command", index))
@@ -1432,7 +1512,7 @@ mod tests {
         visual.simulate_mouse_up(row, MouseButton::Right, Default::default());
         assert!(visual.debug_bounds("project-context-menu").is_some());
         // The menu dispatches RenameEntry rather than calling an independent path.
-        let rename = visual.debug_bounds("project-command-6").unwrap().center();
+        let rename = visual.debug_bounds("project-command-7").unwrap().center();
         visual.simulate_click(rename, Default::default());
         let input_bounds = visual.debug_bounds("project-name-input").unwrap();
         assert_eq!(
@@ -1462,7 +1542,7 @@ mod tests {
         // Removing a root never deletes files or closes dirty tabs.
         visual.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
-                workspace.folders.selected = Some(root.path().into());
+                workspace.folders.select_one(Some(root.path().into()));
                 workspace.remove_folder(&RemoveFolder, window, cx);
                 assert!(workspace.folders.roots.is_empty());
                 assert!(workspace.is_dirty(cx));
@@ -1554,8 +1634,8 @@ mod tests {
             visual.simulate_mouse_up(row, MouseButton::Right, Default::default());
         };
         for (command, expected) in [
-            ("project-command-4", Path::new("nested").join("note.md")),
-            ("project-command-5", file.clone()),
+            ("project-command-5", Path::new("nested").join("note.md")),
+            ("project-command-6", file.clone()),
         ] {
             open_menu(visual);
             let item = visual.debug_bounds(command).unwrap().center();
@@ -1570,11 +1650,13 @@ mod tests {
         open_menu(visual);
         let create = visual.debug_bounds("project-command-2").unwrap();
         let file_manager = visual.debug_bounds("project-command-3").unwrap();
-        let relative = visual.debug_bounds("project-command-4").unwrap();
-        let absolute = visual.debug_bounds("project-command-5").unwrap();
-        let rename = visual.debug_bounds("project-command-6").unwrap();
+        let select = visual.debug_bounds("project-command-4").unwrap();
+        let relative = visual.debug_bounds("project-command-5").unwrap();
+        let absolute = visual.debug_bounds("project-command-6").unwrap();
+        let rename = visual.debug_bounds("project-command-7").unwrap();
         assert_eq!(create.bottom(), file_manager.top());
-        assert!(file_manager.bottom() < relative.top());
+        assert!(file_manager.bottom() < select.top());
+        assert!(select.bottom() < relative.top());
         assert_eq!(relative.bottom(), absolute.top());
         assert!(absolute.bottom() < rename.top());
         visual.simulate_click(create.center(), Default::default());
@@ -1740,7 +1822,7 @@ mod tests {
         visual.run_until_parked();
         workspace.read_with(visual, |workspace, _| {
             assert!(workspace.folders.expanded.contains(&nested));
-            assert_eq!(workspace.folders.selected.as_ref(), Some(&file));
+            assert_eq!(workspace.folders.selected(), Some(&file));
         });
         visual.update(|window, _| window.remove_window());
     }
@@ -1759,7 +1841,7 @@ mod tests {
         let before = visual.debug_bounds("directory-row-2").unwrap();
         visual.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
-                workspace.folders.selected = Some(file.clone());
+                workspace.folders.select_one(Some(file.clone()));
                 workspace.begin_name(NameKind::Rename, window, cx);
             })
         });
@@ -1859,7 +1941,7 @@ mod tests {
             visual.update(|_, cx| {
                 workspace.update(cx, |workspace, cx| {
                     workspace.folders.menu = None;
-                    workspace.folders.selected = selected;
+                    workspace.folders.select_one(selected);
                     cx.notify();
                 });
             });
@@ -1870,7 +1952,7 @@ mod tests {
             visual.simulate_mouse_up(blank, MouseButton::Right, Default::default());
             visual.run_until_parked();
             workspace.read_with(visual, |workspace, _| {
-                assert_eq!(workspace.folders.selected.as_ref(), Some(&expected));
+                assert_eq!(workspace.folders.selected(), Some(&expected));
                 assert!(workspace.folders.menu.is_some());
             });
             assert!(visual.debug_bounds("panel-position-menu").is_none());
@@ -1894,7 +1976,7 @@ mod tests {
             workspace.update(cx, |workspace, cx| {
                 workspace.folders.expanded.insert(assets.clone());
                 workspace.load_directory(assets.clone(), cx);
-                workspace.folders.selected = Some(root.path().into());
+                workspace.folders.select_one(Some(root.path().into()));
                 workspace.begin_name(NameKind::File, window, cx);
             })
         });
@@ -1932,7 +2014,7 @@ mod tests {
         visual.run_until_parked();
         visual.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
-                workspace.folders.selected = Some(parent.clone());
+                workspace.folders.select_one(Some(parent.clone()));
                 workspace.begin_name(NameKind::Directory, window, cx);
             })
         });
@@ -2027,7 +2109,9 @@ mod tests {
         let (harness, visual) = cx.add_window_view(|window, cx| Harness {
             workspace: cx.new(|cx| {
                 let mut workspace = Workspace::new(Vec::new(), window, cx);
-                workspace.folders.selected = Some(root.path().join("note.md"));
+                workspace
+                    .folders
+                    .select_one(Some(root.path().join("note.md")));
                 workspace.folders.menu = Some(point(px(40.), px(60.)));
                 workspace
             }),
