@@ -1,7 +1,7 @@
 //! Posted changes are serialized by the host. Text edits may continue while
 //! the worker validates and writes the next review.
 use super::{SavedReview, Session};
-use crate::{Comment, Location, Review, Status, Uuid, storage};
+use crate::{Comment, Location, Review, Status, Uuid, invalid, storage};
 use std::{io, ops::Range, path::Path, sync::Arc};
 use text::Rope;
 
@@ -29,6 +29,8 @@ pub enum Delete {
 }
 
 pub enum Change {
+    Start(Uuid),
+    Complete(Uuid),
     Add(Range<usize>, Comment),
     Reply(Uuid, Comment),
     Edit(MessageKey, String),
@@ -39,6 +41,7 @@ pub enum Change {
 
 pub struct WriteRequest {
     previous: SavedReview,
+    review_locations: Option<Arc<crate::Locations>>,
     change: Change,
     provisional: Option<Uuid>,
 }
@@ -71,6 +74,11 @@ impl Session {
         };
         WriteRequest {
             previous: self.saved.clone(),
+            // A reply or completion may be durable before the Markdown is saved.
+            // Capture the matching live ranges, never the subsequent UI state.
+            review_locations: (matches!(change, Change::Complete(_) | Change::Reply(..))
+                && self.review().active_session().is_some())
+            .then(|| self.locations.clone()),
             change,
             provisional,
         }
@@ -117,10 +125,15 @@ impl WriteRequest {
 
     fn write(self, sidecar: Option<&Path>, rope: &Rope) -> io::Result<Written> {
         let mut file = self.previous.file.as_ref().clone();
+        if let Some(locations) = self.review_locations {
+            file.checkpoint_round(rope, &locations)?;
+        }
         let mut rebound = None;
         let mut removed = None;
         let mut posted = None;
         match self.change {
+            Change::Start(id) => file.start_session(id)?,
+            Change::Complete(id) => file.complete_session(id)?,
             Change::Add(range, comment) => {
                 let message = comment.id;
                 let thread = file.add(rope, range, comment)?;
@@ -132,32 +145,61 @@ impl WriteRequest {
                     thread,
                     message: comment.id,
                 });
-                file.thread_mut(thread)?.comments.push(comment);
+                let thread = file.thread_mut(thread)?;
+                if comment.is_agent {
+                    if thread.session_id.is_none() || thread.status != Status::Open {
+                        return Err(invalid("agent replies require an open review request"));
+                    }
+                    if comment.reply_revision != Some(thread.request_revision) {
+                        return Err(invalid("review request changed; read it before replying"));
+                    }
+                } else {
+                    thread.request_changed()?;
+                }
+                thread.comments.push(comment);
             }
             Change::Edit(key, body) => {
-                let existing = file
-                    .thread_mut(key.thread)?
+                let thread = file.thread_mut(key.thread)?;
+                let existing = thread
                     .comments
                     .iter_mut()
                     .find(|c| c.id == key.message)
                     .ok_or_else(|| io::Error::other("comment no longer exists"))?;
-                existing.body = body;
+                if existing.is_agent {
+                    return Err(invalid("agent comments cannot be edited"));
+                }
+                if existing.body != body {
+                    existing.body = body;
+                    thread.request_changed()?;
+                }
                 posted = Some(key);
             }
             Change::Delete(Delete::Thread(id)) => {
+                file.thread_mut(id)?;
                 file.threads.retain(|t| t.id != id);
                 removed = Some(id);
             }
             Change::Delete(Delete::Reply(key)) => {
-                let messages = &mut file.thread_mut(key.thread)?.comments;
-                let at = messages
+                let thread = file.thread_mut(key.thread)?;
+                let at = thread
+                    .comments
                     .iter()
                     .position(|c| c.id == key.message)
                     .filter(|i| *i > 0)
                     .ok_or_else(|| io::Error::other("reply no longer exists"))?;
-                messages.remove(at);
+                if thread.comments[at].is_agent {
+                    return Err(invalid("agent replies cannot be deleted"));
+                }
+                thread.comments.remove(at);
+                thread.request_changed()?;
             }
-            Change::Status(id, status) => file.thread_mut(id)?.status = status,
+            Change::Status(id, status) => {
+                let thread = file.thread_mut(id)?;
+                if thread.status == Status::Resolved && status == Status::Open {
+                    thread.request_changed()?;
+                }
+                thread.status = status;
+            }
             Change::Reattach(id, range) => {
                 file.reattach(id, rope, range)?;
                 rebound = Some(id);

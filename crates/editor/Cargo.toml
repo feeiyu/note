@@ -31,6 +31,7 @@ drawing_ui.workspace = true
 vim.workspace = true
 gpui.workspace = true
 chrono.workspace = true
+imara-diff.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde.features = ["rc"]

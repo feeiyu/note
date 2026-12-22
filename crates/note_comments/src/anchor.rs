@@ -31,7 +31,7 @@ pub enum Location {
 }
 pub type Locations = HashMap<Uuid, Location>;
 
-pub(super) fn fingerprint(rope: &Rope) -> String {
+pub fn fingerprint(rope: &Rope) -> String {
     let mut hash = Sha256::new();
     for chunk in rope.chunks() {
         hash.update(chunk.as_bytes());

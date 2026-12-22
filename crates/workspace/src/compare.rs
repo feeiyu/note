@@ -11,13 +11,55 @@ use super::*;
 use gpui::prelude::*;
 use i18n::t;
 use model::{Comparison, DisplayIndex};
+use note_comments::Uuid;
 use std::rc::Rc;
 use ui::Icon;
 
 struct Input {
     path: PathBuf,
     unsaved: bool,
+    review_label: Option<&'static str>,
     snapshot: text::Snapshot,
+}
+
+impl Input {
+    fn review_pair(
+        stored: review_history::Snapshots,
+        path: PathBuf,
+        current: text::Snapshot,
+    ) -> [Self; 2] {
+        // Keep real paths for relative media. Labels follow their snapshots
+        // when swapping the two sides, independently of the layout.
+        let original = stored.path.unwrap_or_else(|| path.clone());
+        let (left, right, revised, after) = match stored.after {
+            Some(after) => (
+                "compare.review_before",
+                "compare.review_after",
+                original.clone(),
+                after,
+            ),
+            None => (
+                "compare.review_start",
+                "compare.review_current",
+                path,
+                current,
+            ),
+        };
+        [
+            Self {
+                path: original,
+                unsaved: false,
+                review_label: Some(left),
+                snapshot: stored.before,
+            },
+            Self {
+                path: revised,
+                unsaved: false,
+                review_label: Some(right),
+                snapshot: after,
+            },
+        ]
+    }
 }
 
 enum Source {
@@ -38,6 +80,7 @@ impl Source {
                 Ok(Input {
                     path,
                     unsaved: false,
+                    review_label: None,
                     snapshot: buffer.snapshot(),
                 })
             }
@@ -70,6 +113,7 @@ impl Workspace {
                     Some(Source::Open(Input {
                         path,
                         unsaved: editor.is_dirty(),
+                        review_label: None,
                         snapshot: editor.markdown_snapshot()?,
                     }))
                 }
@@ -80,12 +124,38 @@ impl Workspace {
             self.show_transient_notice(i18n::Message::new("files.busy"), cx);
             return;
         };
+        self.open_comparison(move || Ok([left.load()?, right.load()?]), window, cx);
+    }
+
+    pub(crate) fn show_review_diff(
+        &mut self,
+        session: Uuid,
+        change: Option<Uuid>,
+        path: PathBuf,
+        current: text::Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_comparison(
+            move || {
+                let stored = review_history::snapshots(session, change)?
+                    .ok_or_else(|| i18n::Message::new("compare.review_missing"))?;
+                Ok(Input::review_pair(stored, path, current))
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn open_comparison(
+        &mut self,
+        load: impl FnOnce() -> Result<[Input; 2], i18n::Message> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Opening a comparison does not open the two documents as editor tabs.
         cx.spawn_in(window, async move |workspace, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { Ok::<_, String>([left.load()?, right.load()?]) })
-                .await;
+            let result = cx.background_executor().spawn(async move { load() }).await;
             workspace
                 .update_in(cx, |this, window, cx| match result {
                     Ok(inputs) => {
@@ -103,7 +173,7 @@ impl Workspace {
                         drop(window.prompt(
                             PromptLevel::Warning,
                             t!("files.open_failed"),
-                            Some(&error),
+                            Some(&error.to_string()),
                             &[t!("common.ok")],
                             cx,
                         ));
@@ -305,12 +375,11 @@ impl Compare {
 
     pub(super) fn names(&self) -> [String; 2] {
         self.inputs.each_ref().map(|input| {
-            input
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+            let name = input.path.file_name().unwrap_or_default().to_string_lossy();
+            match input.review_label {
+                Some(label) => format!("{} · {name}", t!(label)),
+                None => name.into_owned(),
+            }
         })
     }
 
@@ -321,6 +390,9 @@ impl Compare {
     pub(super) fn tab_tooltip(&self) -> String {
         let paths = self.inputs.each_ref().map(|input| {
             let mut path = i18n::display_path(&input.path);
+            if let Some(label) = input.review_label {
+                path.push_str(&format!("  ({})", t!(label)));
+            }
             if input.unsaved {
                 path.push_str(&format!("  ({})", t!("compare.unsaved")));
             }
@@ -544,6 +616,7 @@ mod tests {
         super::Input {
             path: path.into(),
             unsaved: false,
+            review_label: None,
             snapshot: text::Buffer::new(text::Rope::from_str(text)).snapshot(),
         }
     }
@@ -556,6 +629,46 @@ mod tests {
         let bounds = visual.debug_bounds(selector).unwrap();
         visual.simulate_click(bounds.center(), Default::default());
         visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn review_comparison_uses_the_buffer_only_for_a_whole_round(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let pair = |after| {
+            super::Input::review_pair(
+                crate::review_history::Snapshots {
+                    path: Some("draft.md".into()),
+                    before: input("draft.md", "# Original").snapshot,
+                    after,
+                },
+                "renamed.md".into(),
+                input("renamed.md", "# Unsaved").snapshot,
+            )
+        };
+        let [left, right] = pair(None);
+        assert_eq!(left.review_label, Some("compare.review_start"));
+        assert_eq!(right.path, std::path::Path::new("renamed.md"));
+        assert_eq!(right.snapshot.rope, "# Unsaved");
+
+        let inputs = pair(Some(input("draft.md", "# Edited").snapshot));
+        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+        visual.run_until_parked();
+        click(visual, "compare.split");
+        view.read_with(visual, |v, _| {
+            assert!(v.split && !v.source);
+            assert_eq!(v.inputs[1].snapshot.rope, "# Edited");
+            assert_eq!(v.inputs[1].path, std::path::Path::new("draft.md"));
+            assert_eq!(v.diff.counts, [1, 1]);
+        });
+        click(visual, "compare.unified");
+        click(visual, "compare.source");
+        click(visual, "compare-swap");
+        view.read_with(visual, |v, _| {
+            assert!(!v.split && v.source);
+            assert_eq!(v.inputs[0].review_label, Some("compare.review_after"));
+            assert_eq!(v.inputs[0].snapshot.rope, "# Edited");
+            assert_eq!(v.inputs[1].snapshot.rope, "# Original");
+        });
     }
 
     #[gpui::test]

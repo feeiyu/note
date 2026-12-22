@@ -45,6 +45,7 @@ mod panes;
 #[cfg(any(test, feature = "benchmarks"))]
 pub mod performance;
 mod recovery;
+mod review_edit;
 mod scrollbar;
 mod search;
 mod search_layout;
@@ -76,6 +77,7 @@ pub use note_comments::CommentSnapshot;
 pub use outline_tree::{OutlineFolds, OutlineTree};
 pub use panes::{MarkdownLabel, OutlineHost};
 pub use recovery::{MAX_RECOVERY_BYTES, RecoverySnapshot, ScrollPosition};
+pub use review_edit::ReviewEdit;
 pub use search_layout::SearchMatchOption;
 pub use shortcuts::init_shortcuts;
 pub use text_input::TextInput;
@@ -117,6 +119,10 @@ pub enum EditorEvent {
     CycleTab(isize),
     Navigation(NavigationPoint),
     ExternalChange,
+    ReviewDiff {
+        session: note_comments::Uuid,
+        change: Option<note_comments::Uuid>,
+    },
     ShowComments {
         focus_draft: bool,
     },

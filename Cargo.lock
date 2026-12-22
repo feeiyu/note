@@ -1764,6 +1764,7 @@ dependencies = [
  "i18n",
  "image",
  "image_hosting",
+ "imara-diff",
  "language",
  "media",
  "mermaid",
@@ -4912,18 +4913,25 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 name = "note"
 version = "0.3.5"
 dependencies = [
+ "anyhow",
  "async-channel",
+ "async-io",
  "auto_update",
  "embed-resource",
  "env_logger",
+ "futures-lite",
  "gpui",
  "gpui_platform",
  "i18n",
  "log",
  "release_channel",
+ "rustix",
+ "serde_json",
  "settings",
+ "tempfile",
  "theme",
  "ui",
+ "uuid",
  "workspace",
 ]
 
