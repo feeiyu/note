@@ -26,6 +26,13 @@ pub(super) struct Tab {
 }
 
 impl Tab {
+    fn review_source(&self, cx: &App) -> Option<usize> {
+        match &self.editor {
+            DocumentView::Compare(view) => view.read(cx).review_source(),
+            _ => None,
+        }
+    }
+
     pub(super) fn path<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
         self.editor
             .read(cx)
@@ -875,19 +882,7 @@ impl Workspace {
                     }
                     EditorEvent::NewFile => workspace.add_tab(None, window, cx),
                     EditorEvent::ReviewDiff { session, change } => {
-                        let editor = editor.read(cx);
-                        if let (Some(path), Some(current)) =
-                            (editor.path(), editor.markdown_snapshot())
-                        {
-                            workspace.show_review_diff(
-                                *session,
-                                *change,
-                                path.to_owned(),
-                                current,
-                                window,
-                                cx,
-                            );
-                        }
+                        workspace.show_review_diff(id, *session, *change, window, cx);
                     }
                     EditorEvent::ShowComments { focus_draft } => {
                         if workspace.active == id {
@@ -1329,7 +1324,11 @@ impl Workspace {
             self.tab_scroll.set_offset(point(px(0.), px(0.)));
             window.focus(&self.empty_focus, cx);
         } else if self.active == id {
-            self.activate(self.tabs[index.min(self.tabs.len() - 1)].id, window, cx);
+            let next = tab
+                .review_source(cx)
+                .filter(|source| self.tabs.iter().any(|t| t.id == *source))
+                .unwrap_or_else(|| self.tabs[index.min(self.tabs.len() - 1)].id);
+            self.activate(next, window, cx);
         }
         cx.notify();
     }

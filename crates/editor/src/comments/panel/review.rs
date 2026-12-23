@@ -1,376 +1,529 @@
-//! Review navigation is per tab. The underlying ordered rows, draft and
-//! document anchors are shared with ordinary comments.
+//! The document has one live comment list. A completed round is an explicit,
+//! read-only history selection, independent of the current status filter.
 use super::*;
-use note_comments::ProcessingStatus;
 
-const ALL: u8 = 0;
-const PENDING: u8 = 1;
-const AWAITING: u8 = 2;
-const ORDINARY: u8 = 3;
-
-#[derive(Clone, Copy)]
-pub(super) struct Round {
-    pub(super) id: Uuid,
-    pub(super) completed: bool,
-    index: usize,
-    filter: u8,
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Filter {
+    #[default]
+    All,
+    Pending,
+    Awaiting,
+    Resolved,
 }
 
-impl Round {
-    fn at(review: &Review, index: usize) -> Self {
-        let session = &review.sessions[index];
-        Self {
-            id: session.id,
-            completed: session.completed_at.is_some(),
-            index,
-            filter: ALL,
-        }
-    }
-
-    pub(super) fn selected(review: &Review, inputs: &PanelInputs) -> Option<Self> {
-        if review.sessions.is_empty() {
-            return None;
-        }
-        let active = || review.active_session().map(|session| session.id);
-        let mut filter = inputs.review_filter;
-        let selected = match inputs.reveal {
-            // Document bubbles, new drafts and newly posted discussions should
-            // navigate into the correct tab even from a filtered history view.
-            CardReveal::ScrollTo(id) | CardReveal::Emphasize(id) => {
-                if let Some(thread) = review.threads.iter().find(|t| t.id == id) {
-                    let id = thread.session_id?;
-                    if !matches_filter(filter, thread.processing_status()) {
-                        filter = ALL;
-                    }
-                    id
-                } else {
-                    filter = ALL;
-                    active()?
-                }
-            }
-            _ if filter == ORDINARY => return None,
-            _ => inputs.review_round.or_else(active)?,
-        };
-        let index = review.sessions.iter().position(|s| s.id == selected)?;
-        let mut round = Self::at(review, index);
-        if !round.completed {
-            round.filter = filter;
-        }
-        Some(round)
-    }
-
+impl Filter {
     pub(super) fn includes(self, status: ProcessingStatus) -> bool {
-        matches_filter(self.filter, status)
+        use ProcessingStatus::*;
+        match self {
+            Self::All => true,
+            Self::Pending => matches!(status, Pending | NeedsFollowUp),
+            Self::Awaiting => status == AwaitingReview,
+            Self::Resolved => status == Resolved,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => i18n::t!("comments.all"),
+            Self::Pending => i18n::t!("comments.pending"),
+            Self::Awaiting => i18n::t!("comments.awaiting"),
+            Self::Resolved => i18n::t!("comments.resolved"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::comments) struct View {
+    pub(super) filter: Filter,
+    pub(super) history: Option<Uuid>,
+}
+
+impl View {
+    pub(super) fn selected(mut self, review: &Review, reveal: CardReveal) -> Self {
+        if self.history.is_some_and(|id| {
+            !review
+                .sessions
+                .iter()
+                .any(|s| s.id == id && s.completed_at.is_some())
+        }) {
+            return Self::default();
+        }
+        // Revealing an anchor or a new draft must escape a hiding filter.
+        if let CardReveal::ScrollTo(id) | CardReveal::Emphasize(id) = reveal {
+            let Some(thread) = review.threads.iter().find(|t| t.id == id) else {
+                return Self::default();
+            };
+            self.history = thread
+                .session_id
+                .filter(|&id| Some(id) != review.active_session().map(|s| s.id));
+            if !self.filter.includes(thread.processing_status()) {
+                self.filter = Filter::All;
+            }
+        }
+        self
+    }
+
+    pub(super) fn contains(self, thread: &Thread, active: Option<Uuid>) -> bool {
+        match self.history {
+            Some(id) => thread.session_id == Some(id),
+            None => thread.session_id.is_none() || thread.session_id == active,
+        }
+    }
+
+    fn round(self, review: &Review) -> Option<Uuid> {
+        self.history
+            .or_else(|| review.active_session().map(|s| s.id))
     }
 
     pub(super) fn empty_label(self) -> &'static str {
         match self.filter {
-            PENDING => i18n::t!("comments.no_pending"),
-            AWAITING => i18n::t!("comments.no_awaiting"),
-            _ if self.completed => i18n::t!("comments.empty_round"),
-            _ => i18n::t!("comments.empty_active_round"),
+            Filter::Pending => i18n::t!("comments.no_pending"),
+            Filter::Awaiting => i18n::t!("comments.no_awaiting"),
+            Filter::Resolved => i18n::t!("comments.no_resolved"),
+            Filter::All if self.history.is_some() => i18n::t!("comments.empty_round"),
+            Filter::All => i18n::t!("comments.empty"),
         }
     }
 }
 
-fn matches_filter(filter: u8, status: ProcessingStatus) -> bool {
-    use ProcessingStatus::*;
-    match filter {
-        PENDING => matches!(status, Pending | NeedsFollowUp),
-        AWAITING => matches!(status, AwaitingReview),
-        ALL => true,
-        _ => false,
+#[derive(Default, Clone, Copy)]
+pub(super) struct Counts {
+    pending: usize,
+    awaiting: usize,
+    resolved: usize,
+    round_total: usize,
+    round_resolved: usize,
+}
+
+impl Counts {
+    pub(super) fn add(&mut self, status: ProcessingStatus, in_round: bool) {
+        match status {
+            ProcessingStatus::Pending | ProcessingStatus::NeedsFollowUp => self.pending += 1,
+            ProcessingStatus::AwaitingReview => self.awaiting += 1,
+            ProcessingStatus::Resolved => self.resolved += 1,
+        }
+        if in_round {
+            self.round_total += 1;
+            self.round_resolved += usize::from(status == ProcessingStatus::Resolved);
+        }
+    }
+
+    fn count(self, filter: Filter) -> usize {
+        match filter {
+            Filter::All => self.pending + self.awaiting + self.resolved,
+            Filter::Pending => self.pending,
+            Filter::Awaiting => self.awaiting,
+            Filter::Resolved => self.resolved,
+        }
+    }
+
+    fn completion_blocker(self, inputs: &PanelInputs) -> Option<&'static str> {
+        if inputs.draft.is_some() {
+            Some(i18n::t!("comments.finish_draft"))
+        } else if self.round_total != self.round_resolved {
+            Some(i18n::t!("comments.resolve_first"))
+        } else if !inputs.writable {
+            Some(i18n::t!("comments.not_ready"))
+        } else {
+            None
+        }
     }
 }
 
-impl Comments {
-    pub(super) fn select_round(&mut self, round: Option<Round>) {
-        self.review_round = round.map(|r| r.id);
-        self.review_filter = round.map_or(ORDINARY, |r| r.filter);
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Menu {
+    Filter,
+    More,
 }
 
-fn tab(id: &'static str, label: String, selected: bool, theme: &theme::Theme) -> Stateful<Div> {
-    let hover = theme.toggle_background(selected, true).unwrap();
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .min_w_0()
-        .truncate()
-        .rounded(ui::u(4.))
-        .px(ui::u(6.))
-        .py(ui::u(3.))
-        .text_size(ui::u(12.))
-        .text_color(rgb(if selected { theme.accent } else { theme.muted }))
-        .when_some(theme.toggle_background(selected, false), |el, color| {
-            el.bg(color)
-        })
-        .hover(move |s| s.bg(hover))
-        .cursor_pointer()
-        .child(label)
+pub(in crate::comments) struct Popup {
+    pub(super) menu: Menu,
+    focus: FocusHandle,
+    previous: Option<FocusHandle>,
 }
 
 impl Editor {
-    fn switch_round(&mut self, round: Option<Round>, cx: &mut Context<Self>) {
-        self.comments.select_round(round);
+    fn close_comment_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(popup) = self.comments.menu.take() {
+            if popup.focus.is_focused(window) {
+                window.focus(popup.previous.as_ref().unwrap_or(&self.focus), cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn toggle_comment_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        let same = self.comments.menu.as_ref().is_some_and(|p| p.menu == menu);
+        self.close_comment_menu(window, cx);
+        if !same {
+            let popup = Popup {
+                menu,
+                focus: cx.focus_handle(),
+                previous: window.focused(cx),
+            };
+            window.focus(&popup.focus, cx);
+            self.comments.menu = Some(popup);
+            cx.notify();
+        }
+    }
+
+    fn switch_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_comment_menu(window, cx);
+        self.comments.view = view;
         self.comments.reveal = CardReveal::Idle;
         self.comments.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 
-    pub(super) fn review_tabs(
-        &self,
-        round: Option<Round>,
-        theme: &theme::Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let review = self.comments.session.review();
-        let open = review
-            .threads
-            .iter()
-            .filter(|t| t.session_id.is_none() && t.status == Status::Open)
-            .count();
-        let latest = Round::at(review, review.sessions.len() - 1);
-        div()
-            .flex()
-            .min_w_0()
-            .gap_1()
-            .child(
-                tab(
-                    "review-tab",
-                    i18n::t!("comments.ai_review").into(),
-                    round.is_some(),
-                    theme,
-                )
-                .on_click(cx.listener(move |e, _, _, cx| e.switch_round(Some(latest), cx))),
-            )
-            .child(
-                tab(
-                    "review-ordinary",
-                    format!("{} ({open})", i18n::t!("comments.title")),
-                    round.is_none(),
-                    theme,
-                )
-                .on_click(cx.listener(|e, _, _, cx| e.switch_round(None, cx))),
-            )
+    fn complete_review(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_comment_menu(window, cx);
+        if self.comments.draft.is_none() && self.can_write_comments() {
+            self.comments.view = View::default();
+            self.write_comment(Change::Complete(id), cx);
+        }
     }
 
-    pub(super) fn review_controls(
+    pub(super) fn comments_header(
         &self,
-        round: Round,
+        view: View,
+        counts: Counts,
         inputs: &PanelInputs,
         theme: &theme::Theme,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Div {
-        let review = self.comments.session.review();
-        let (mut pending, mut awaiting, mut resolved) = (0usize, 0usize, 0usize);
-        for thread in review
-            .threads
-            .iter()
-            .filter(|t| t.session_id == Some(round.id))
+        let review = self.review();
+        let round = view.round(review);
+        let title = if let Some(index) = view
+            .history
+            .and_then(|id| review.sessions.iter().position(|s| s.id == id))
         {
-            match thread.processing_status() {
-                ProcessingStatus::Pending | ProcessingStatus::NeedsFollowUp => pending += 1,
-                ProcessingStatus::AwaitingReview => awaiting += 1,
-                ProcessingStatus::Resolved => resolved += 1,
-            }
-        }
-        let total = pending + awaiting + resolved;
-        let navigate = |id, icon, label, index: Option<usize>| {
-            let target = index
-                .filter(|&i| i < review.sessions.len())
-                .map(|i| Round::at(review, i));
-            ui::icon_button(id, icon, label, false, target.is_none(), theme).when_some(
-                target,
-                |el, target| {
-                    el.on_click(cx.listener(move |e, _, _, cx| e.switch_round(Some(target), cx)))
-                },
-            )
+            i18n::t!("comments.round", number = index + 1)
+        } else if view.filter == Filter::All {
+            i18n::t!("comments.title").to_owned()
+        } else {
+            view.filter.label().to_owned()
         };
-        let multiple = review.sessions.len() > 1;
-        let filter = |id, label, value, count: usize| {
-            tab(id, format!("{label} {count}"), round.filter == value, theme).on_click(cx.listener(
-                move |e, _, _, cx| {
-                    e.switch_round(
-                        Some(Round {
-                            filter: value,
-                            ..round
-                        }),
-                        cx,
-                    );
-                },
-            ))
-        };
-        let can_complete = total == resolved && inputs.writable && inputs.draft.is_none();
+        let title = format!("{} ({})", title, counts.count(view.filter));
+        let hover = theme.hover;
+        let muted = rgb(theme.muted).into();
         div()
-            .debug_selector(|| "review-controls".into())
+            .debug_selector(|| "comments-panel-header".into())
             .flex_none()
             .flex()
-            .flex_col()
+            .items_center()
             .gap_1()
             .px_2()
-            .pb_2()
+            .h(ui::u(ui::PANEL_HEADER_HEIGHT))
             .border_b_1()
             .border_color(rgb(theme.border_variant))
-            .text_size(ui::u(12.))
             .child(
                 div()
+                    .id("comments-filter")
+                    .debug_selector(|| "comments-filter".into())
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .justify_between()
+                    .min_w_0()
                     .gap_1()
+                    .px_1()
+                    .py(ui::u(2.))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(hover)))
+                    .when(view.filter != Filter::All, |el| {
+                        el.text_color(rgb(theme.accent))
+                    })
+                    .when(view.history.is_some(), |el| {
+                        el.child(Icon::ChevronLeft.element(muted).size(ui::u(12.)))
+                            .tooltip(|_, cx| ui::text_tooltip(i18n::t!("comments.current"), cx))
+                    })
+                    .child(div().truncate().min_w_0().child(title))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .when(multiple, |row| {
-                                row.child(navigate(
-                                    "review-previous",
-                                    Icon::ChevronLeft,
-                                    i18n::t!("comments.previous_round"),
-                                    round.index.checked_sub(1),
-                                ))
-                            })
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(i18n::t!("comments.round", number = round.index + 1)),
-                            )
-                            .child(
-                                ui::icon_button(
-                                    "review-copy-id",
-                                    Icon::Copy,
-                                    i18n::t!("comments.copy_session"),
-                                    false,
-                                    false,
-                                    theme,
-                                )
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        round.id.to_string(),
-                                    ))
-                                }),
-                            )
-                            .when(multiple, |row| {
-                                row.child(navigate(
-                                    "review-next",
-                                    Icon::ChevronRight,
-                                    i18n::t!("comments.next_round"),
-                                    Some(round.index + 1),
-                                ))
-                            }),
+                        if view.history.is_some() {
+                            Icon::Lock
+                        } else {
+                            Icon::ChevronDown
+                        }
+                        .element(muted)
+                        .size(ui::u(12.)),
                     )
-                    .child(self.review_diff_button(
-                        "review-round-diff",
-                        i18n::t!("comments.round_changes").into(),
-                        round.id,
-                        None,
-                        theme,
-                        cx,
-                    )),
+                    .on_click(cx.listener(move |e, _, w, cx| {
+                        if view.history.is_some() {
+                            e.switch_view(View::default(), w, cx);
+                        } else {
+                            e.toggle_comment_menu(Menu::Filter, w, cx);
+                        }
+                    })),
             )
-            .when(!round.completed, |panel| {
-                panel.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .child(filter("review-all", i18n::t!("comments.all"), ALL, total))
-                        .child(filter(
-                            "review-pending",
-                            i18n::t!("comments.pending"),
-                            PENDING,
-                            pending,
-                        ))
-                        .child(filter(
-                            "review-awaiting",
-                            i18n::t!("comments.awaiting"),
-                            AWAITING,
-                            awaiting,
-                        )),
+            .child(div().flex_1())
+            .when(inputs.has_selection && view.history.is_none(), |row| {
+                row.child(
+                    ui::icon_button(
+                        "comment-new",
+                        Icon::Plus,
+                        i18n::t!("comments.new"),
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|e, _, w, cx| {
+                        e.close_comment_menu(w, cx);
+                        e.begin_comment(Compose::New, cx);
+                        e.focus_comment_input(w, cx);
+                    })),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .text_color(rgb(theme.muted))
-                    .child(i18n::t!(
-                        "comments.resolved_count",
-                        resolved = resolved,
-                        total = total
-                    ))
-                    .when(round.completed, |row| {
+            .when_some(round, |row, id| {
+                row.child(
+                    ui::icon_button(
+                        "review-round-diff",
+                        Icon::FileDiff,
+                        i18n::t!("comments.round_changes"),
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |e, _, w, cx| {
+                        e.close_comment_menu(w, cx);
+                        e.request_review_diff(id, None, cx);
+                    })),
+                )
+                .when(
+                    view.history.is_none() && counts.completion_blocker(inputs).is_none(),
+                    |row| {
                         row.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(Icon::Lock.element(rgb(theme.muted).into()).size(ui::u(12.)))
-                                .child(i18n::t!("comments.completed")),
+                            ui::icon_button(
+                                "review-complete",
+                                Icon::Check,
+                                i18n::t!("comments.complete"),
+                                true,
+                                false,
+                                theme,
+                            )
+                            .on_click(cx.listener(move |e, _, w, cx| e.complete_review(id, w, cx))),
                         )
-                    })
-                    .when(!round.completed, |row| {
-                        row.child(
-                            button("review-complete", i18n::t!("comments.complete"), theme)
-                                .when(!can_complete, |el| {
-                                    let reason = if inputs.draft.is_some() {
-                                        i18n::t!("comments.finish_draft")
-                                    } else if total != resolved {
-                                        i18n::t!("comments.resolve_first")
-                                    } else {
-                                        i18n::t!("comments.not_ready")
-                                    };
-                                    el.opacity(0.5)
-                                        .cursor_default()
-                                        .tooltip(move |_, cx| ui::text_tooltip(reason, cx))
-                                })
-                                .when(can_complete, |el| {
-                                    el.text_color(rgb(theme.accent)).on_click(cx.listener(
-                                        move |e, _, _, cx| {
-                                            e.comments.select_round(Some(round));
-                                            e.write_comment(Change::Complete(round.id), cx);
-                                        },
-                                    ))
-                                }),
-                        )
-                    }),
-            )
+                    },
+                )
+            })
+            .when(!review.sessions.is_empty(), |row| {
+                row.child(
+                    ui::icon_button(
+                        "comments-more",
+                        Icon::Ellipsis,
+                        i18n::t!("comments.more"),
+                        inputs.menu == Some(Menu::More),
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|e, _, w, cx| e.toggle_comment_menu(Menu::More, w, cx))),
+                )
+            })
     }
 
-    fn review_diff_button(
+    pub(super) fn comments_menu(
         &self,
-        id: impl Into<ElementId>,
-        label: String,
-        session: Uuid,
-        change: Option<Uuid>,
+        view: View,
+        counts: Counts,
+        inputs: &PanelInputs,
         theme: &theme::Theme,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        button(
-            id,
+    ) -> Option<Div> {
+        let popup = self.comments.menu.as_ref()?;
+        let review = self.review();
+        let muted = theme.muted;
+        let row = |id: String, label: String, icon: Option<Icon>, selected: bool| {
+            let color = rgb(if selected { theme.accent } else { muted });
             div()
+                .id(id.clone())
+                .debug_selector(move || id.clone())
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap_1()
+                .gap_2()
+                .px_2()
+                .h(ui::u(27.))
+                .rounded_sm()
+                .map(ui::menu_item(theme, selected))
                 .child(
-                    Icon::CompareFiles
-                        .element(rgb(theme.accent).into())
-                        .size(ui::u(13.)),
+                    div()
+                        .size(ui::u(13.))
+                        .flex_none()
+                        .when_some(icon, |el, icon| {
+                            el.child(icon.element(color.into()).size(ui::u(13.)))
+                        }),
                 )
-                .child(label),
-            theme,
+                .child(div().min_w_0().truncate().flex_1().child(label))
+        };
+        let caption = |text: String| {
+            div()
+                .px_2()
+                .py_1()
+                .text_color(rgb(muted))
+                .text_size(ui::u(11.))
+                .child(text)
+        };
+        let mut menu = div()
+            .id("comments-menu")
+            .debug_selector(|| "comments-menu".into())
+            .occlude()
+            .w(ui::u(212.))
+            .max_w_full()
+            .max_h(ui::u(300.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p_1()
+            .bg(rgb(theme.menu))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .rounded(ui::u(6.))
+            .shadow_md()
+            .text_size(ui::u(12.))
+            .track_focus(&popup.focus)
+            .on_key_down(cx.listener(|e, key: &KeyDownEvent, w, cx| {
+                if key.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    e.close_comment_menu(w, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                w.prevent_default();
+                cx.stop_propagation();
+            });
+        if popup.menu == Menu::Filter {
+            for (id, filter) in [
+                ("review-all", Filter::All),
+                ("review-pending", Filter::Pending),
+                ("review-awaiting", Filter::Awaiting),
+                ("review-resolved", Filter::Resolved),
+            ] {
+                if filter == Filter::Awaiting && review.active_session().is_none() {
+                    continue;
+                }
+                let selected = filter == view.filter;
+                menu = menu.child(
+                    row(
+                        id.into(),
+                        filter.label().into(),
+                        selected.then_some(Icon::Check),
+                        selected,
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(muted))
+                            .child(counts.count(filter).to_string()),
+                    )
+                    .on_click(cx.listener(move |e, _, w, cx| {
+                        e.switch_view(
+                            View {
+                                filter,
+                                history: None,
+                            },
+                            w,
+                            cx,
+                        )
+                    })),
+                );
+            }
+        } else {
+            if view.history.is_some() {
+                menu = menu.child(
+                    row(
+                        "review-current".into(),
+                        i18n::t!("comments.current").into(),
+                        Some(Icon::ChevronLeft),
+                        false,
+                    )
+                    .on_click(cx.listener(|e, _, w, cx| e.switch_view(View::default(), w, cx))),
+                );
+            }
+            if let Some(id) = view.round(review) {
+                let number = review.sessions.iter().position(|s| s.id == id)? + 1;
+                let name = i18n::t!("comments.round", number = number);
+                let progress = i18n::t!(
+                    "comments.resolved_count",
+                    resolved = counts.round_resolved,
+                    total = counts.round_total
+                );
+                menu = menu.child(caption(format!("{name}  ·  {progress}"))).child(
+                    row(
+                        "review-copy-id".into(),
+                        i18n::t!("comments.copy_session").into(),
+                        Some(Icon::Copy),
+                        false,
+                    )
+                    .on_click(cx.listener(move |e, _, w, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(id.to_string()));
+                        e.close_comment_menu(w, cx);
+                    })),
+                );
+                if view.history.is_none() {
+                    let item = row(
+                        "review-menu-complete".into(),
+                        i18n::t!("comments.complete").into(),
+                        Some(Icon::Check),
+                        false,
+                    );
+                    menu = menu.child(if let Some(reason) = counts.completion_blocker(inputs) {
+                        item.cursor_default()
+                            .opacity(0.5)
+                            .tooltip(move |_, cx| ui::text_tooltip(reason, cx))
+                    } else {
+                        item.on_click(cx.listener(move |e, _, w, cx| e.complete_review(id, w, cx)))
+                    });
+                }
+            }
+            let mut history = review
+                .sessions
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, s)| s.completed_at.is_some())
+                .peekable();
+            if history.peek().is_some() {
+                menu = menu.child(caption(i18n::t!("comments.history").into()));
+                for (i, session) in history {
+                    let id = session.id;
+                    menu = menu.child(
+                        row(
+                            format!("review-history-{i}"),
+                            i18n::t!("comments.round", number = i + 1),
+                            Some(Icon::Lock),
+                            view.history == Some(id),
+                        )
+                        .on_click(cx.listener(move |e, _, w, cx| {
+                            e.switch_view(
+                                View {
+                                    filter: Filter::All,
+                                    history: Some(id),
+                                },
+                                w,
+                                cx,
+                            )
+                        })),
+                    );
+                }
+            }
+        }
+        // Include the header in the outside-click boundary so a second click
+        // on the same trigger closes its menu instead of immediately reopening it.
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .pt(ui::u(ui::PANEL_HEADER_HEIGHT))
+                .px_2()
+                .flex()
+                .flex_col()
+                .when_else(
+                    popup.menu == Menu::Filter,
+                    |el| el.items_start(),
+                    |el| el.items_end(),
+                )
+                .on_mouse_down_out(cx.listener(|e, _, w, cx| e.close_comment_menu(w, cx)))
+                .child(menu),
         )
-        .text_color(rgb(theme.accent))
-        .on_click(cx.listener(move |e, _, _, cx| {
-            cx.stop_propagation();
-            e.request_review_diff(session, change, cx);
-        }))
     }
 
     pub(super) fn review_change_links(
@@ -384,157 +537,119 @@ impl Editor {
         if !message.is_agent || message.change_ids.is_empty() {
             return None;
         }
-        Some(div().flex().flex_wrap().mt_1().gap_1().children(
-            message.change_ids.iter().enumerate().map(|(i, &change)| {
-                let label = if message.change_ids.len() == 1 {
-                    i18n::t!("comments.view_changes").into()
-                } else {
-                    i18n::t!("comments.view_change", number = i + 1)
-                };
-                self.review_diff_button(
-                    format!("review-change-{}-{i}", message.id),
-                    label,
-                    session,
-                    Some(change),
-                    theme,
-                    cx,
-                )
-            }),
-        ))
-    }
-
-    pub(super) fn review_decisions(
-        &self,
-        thread: &Thread,
-        index: usize,
-        writable: bool,
-        theme: &theme::Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        use ProcessingStatus::*;
-        let id = thread.id;
-        let status = thread.processing_status();
-        let (label, color) = match status {
-            Pending => (i18n::t!("comments.pending"), theme.muted),
-            NeedsFollowUp => (i18n::t!("comments.needs_follow_up"), theme.warning),
-            AwaitingReview => (i18n::t!("comments.awaiting"), theme.accent),
-            Resolved => (i18n::t!("comments.resolved"), theme.tip),
-        };
-        let resolved = matches!(status, Resolved);
-        let (action, next_status) = if resolved {
-            (i18n::t!("comments.reopen"), Status::Open)
-        } else {
-            (i18n::t!("comments.resolve"), Status::Resolved)
-        };
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_1()
-            .px_2()
-            .pb_2()
-            .text_size(ui::u(11.))
-            .child(div().text_color(rgb(color)).child(label))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .when(!writable, |el| el.opacity(0.5))
-                    .when(!resolved, |row| {
-                        let label = if matches!(status, AwaitingReview) {
-                            i18n::t!("comments.follow_up")
-                        } else {
-                            i18n::t!("comments.reply")
-                        };
-                        row.child(
-                            button(format!("comment-reply-{index}"), label, theme).on_click(
-                                cx.listener(move |e, _, window, cx| {
-                                    cx.stop_propagation();
-                                    if writable {
-                                        e.begin_comment(Compose::Reply(id), cx);
-                                        e.focus_comment_input(window, cx);
-                                    }
-                                }),
-                            ),
-                        )
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .max_w(ui::u(90.))
+                .children(message.change_ids.iter().enumerate().map(|(i, &change)| {
+                    let label = if message.change_ids.len() == 1 {
+                        i18n::t!("comments.view_changes").to_owned()
+                    } else {
+                        i18n::t!("comments.view_change", number = i + 1)
+                    };
+                    ui::subtle_icon_button(
+                        format!("review-change-{}-{i}", message.id),
+                        Icon::FileDiff,
+                        label,
+                        true,
+                        false,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
                     })
-                    .child(
-                        button(format!("comment-status-{index}"), action, theme).on_click(
-                            cx.listener(move |e, _, _, cx| {
-                                cx.stop_propagation();
-                                if writable {
-                                    e.write_comment(Change::Status(id, next_status), cx);
-                                }
-                            }),
-                        ),
-                    ),
-            )
+                    .on_click(cx.listener(move |e, _, _, cx| {
+                        cx.stop_propagation();
+                        e.request_review_diff(session, Some(change), cx);
+                    }))
+                })),
+        )
     }
+}
+
+pub(super) fn status_dot(status: ProcessingStatus, theme: &theme::Theme) -> Stateful<Div> {
+    use ProcessingStatus::*;
+    let (label, color) = match status {
+        Pending => (i18n::t!("comments.pending"), theme.muted),
+        NeedsFollowUp => (i18n::t!("comments.needs_follow_up"), theme.warning),
+        AwaitingReview => (i18n::t!("comments.awaiting"), theme.accent),
+        Resolved => (i18n::t!("comments.resolved"), theme.tip),
+    };
+    div()
+        .id("review-state")
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(ui::u(18.))
+        .w(ui::u(10.))
+        .tooltip(move |_, cx| ui::text_tooltip(label, cx))
+        .child(div().size(ui::u(6.)).rounded_full().bg(rgb(color)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ALL, AWAITING, CardReveal, Change, Comment, PENDING, PanelInputs, ProcessingStatus, Round,
-        Session, Uuid, matches_filter,
+        CardReveal, Change, Comment, Counts, Filter, ProcessingStatus, Session, Uuid, View,
     };
 
     #[test]
-    fn follow_ups_are_pending_and_only_all_includes_resolved() {
-        use ProcessingStatus::*;
-        for (status, pending, awaiting) in [
-            (Pending, true, false),
-            (NeedsFollowUp, true, false),
-            (AwaitingReview, false, true),
-            (Resolved, false, false),
+    fn follow_ups_are_pending_and_resolved_comments_do_not_inflate_round_counts() {
+        let mut counts = Counts::default();
+        for status in [
+            ProcessingStatus::Pending,
+            ProcessingStatus::NeedsFollowUp,
+            ProcessingStatus::AwaitingReview,
+            ProcessingStatus::Resolved,
         ] {
-            assert!(matches_filter(ALL, status));
-            assert_eq!(matches_filter(PENDING, status), pending);
-            assert_eq!(matches_filter(AWAITING, status), awaiting);
+            counts.add(status, true);
         }
+        counts.add(ProcessingStatus::Resolved, false);
+        assert_eq!(counts.count(Filter::All), 5);
+        assert_eq!(counts.count(Filter::Pending), 2);
+        assert_eq!(counts.count(Filter::Awaiting), 1);
+        assert_eq!(counts.count(Filter::Resolved), 2);
+        assert_eq!((counts.round_total, counts.round_resolved), (4, 1));
+        assert!(Filter::Pending.includes(ProcessingStatus::NeedsFollowUp));
     }
 
     #[test]
-    fn history_shows_all_and_document_reveal_overrides_the_current_tab() {
+    fn revealing_a_current_comment_leaves_history_and_clears_a_hiding_filter() {
         let mut session = Session::default();
         let rope = text::Rope::from_str("abc");
         let old = Uuid::new_v4();
         let current = Uuid::new_v4();
         for change in [
-            Change::Add(0..1, Comment::local("ordinary".into())),
             Change::Start(old),
             Change::Complete(old),
+            Change::Add(0..1, Comment::local("question".into())),
             Change::Start(current),
-            Change::Add(1..2, Comment::local("request".into())),
         ] {
             let write = session.begin_write(change);
             session.finish_write(write.run(None, &rope)).unwrap();
         }
         let review = session.review();
-        let mut inputs = PanelInputs {
-            writable: true,
-            has_selection: false,
-            show_resolved: false,
-            review_filter: AWAITING,
-            review_round: None,
-            draft: None,
-            notice: None,
-            reveal: CardReveal::Idle,
+        let thread = &review.threads[0];
+        let history = View {
+            filter: Filter::All,
+            history: Some(old),
         };
-        let active = Round::selected(review, &inputs).unwrap();
-        assert_eq!(active.id, current);
-        assert_eq!(active.filter, AWAITING);
-        inputs.review_round = Some(old);
-        let history = Round::selected(review, &inputs).unwrap();
-        assert!(history.completed);
-        assert_eq!(history.filter, ALL);
-        inputs.reveal = CardReveal::Emphasize(review.threads[1].id);
-        let revealed = Round::selected(review, &inputs).unwrap();
-        assert_eq!(revealed.id, current);
-        assert_eq!(revealed.filter, ALL);
-        inputs.reveal = CardReveal::Emphasize(review.threads[0].id);
-        assert!(Round::selected(review, &inputs).is_none());
+        assert!(!history.contains(thread, Some(current)));
+        let revealed = history.selected(review, CardReveal::Emphasize(thread.id));
+        assert_eq!(revealed.history, None);
+        assert!(revealed.contains(thread, Some(current)));
+        let filtered = View {
+            filter: Filter::Resolved,
+            history: None,
+        };
+        assert!(
+            filtered
+                .selected(review, CardReveal::ScrollTo(thread.id))
+                .filter
+                == Filter::All
+        );
     }
 }

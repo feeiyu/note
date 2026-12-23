@@ -97,12 +97,13 @@ pub fn compact_icon_button(
 pub fn subtle_icon_button(
     id: impl Into<SharedString>,
     kind: Icon,
-    tooltip: &'static str,
+    tooltip: impl Into<SharedString>,
     selected: bool,
     disabled: bool,
     theme: &theme::Theme,
 ) -> Stateful<Div> {
     let theme = *theme;
+    let tooltip = tooltip.into();
     let color =
         Hsla::from(rgb(if selected { theme.accent } else { theme.muted })).opacity(if disabled {
             0.35
@@ -113,8 +114,9 @@ pub fn subtle_icon_button(
         });
     button(
         id.into(),
-        kind.element(color).size(crate::u(12.)),
-        move |_| tooltip.into(),
+        kind.element(color)
+            .size(crate::u(if kind == Icon::FileDiff { 14. } else { 12. })),
+        move |_| tooltip.clone(),
         18.,
         disabled,
     )

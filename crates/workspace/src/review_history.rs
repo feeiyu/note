@@ -218,6 +218,8 @@ fn list(db: &Connection, session: Uuid) -> DbResult<Value> {
 
 pub(super) struct Snapshots {
     pub path: Option<PathBuf>,
+    /// One-based position in the round's edit history, excluding the baseline.
+    pub edit_number: Option<usize>,
     pub before: Snapshot,
     /// Only a baseline comparison takes its right side from the live buffer.
     pub after: Option<Snapshot>,
@@ -234,7 +236,13 @@ fn load(db: &Connection, session: Uuid, change: Option<Uuid>) -> DbResult<Option
     };
     Ok(db
         .query_row(
-            "SELECT path, before_text, after_text FROM history
+            "SELECT path, before_text, after_text,
+                CASE WHEN thread_id IS NOT NULL THEN (
+                    SELECT count(*) FROM history AS edits
+                    WHERE edits.session_id=history.session_id AND edits.thread_id IS NOT NULL
+                      AND edits.id <= history.id
+                ) END
+             FROM history
              WHERE session_id=?1 AND change_id=?2 AND (thread_id IS NULL)=?3
              AND before_text IS NOT NULL",
             params![
@@ -244,6 +252,7 @@ fn load(db: &Connection, session: Uuid, change: Option<Uuid>) -> DbResult<Option
             ],
             |row| {
                 Ok(Snapshots {
+                    edit_number: row.get(3)?,
                     path: row.get::<_, Option<String>>(0)?.map(PathBuf::from),
                     before: snapshot(row.get_ref(1)?.as_str()?),
                     after: if change.is_some() {
@@ -304,10 +313,12 @@ mod tests {
         assert_eq!(find(&db, session, "edit")?, Some(change));
         assert_eq!(find(&db, Uuid::new_v4(), "edit")?, None);
         let baseline = load(&db, session, None)?.unwrap();
+        assert_eq!(baseline.edit_number, None);
         assert_eq!(baseline.path.as_ref(), Some(&path));
         assert_eq!(baseline.before.rope, start.rope);
         assert!(baseline.after.is_none());
         let edit = load(&db, session, Some(change))?.unwrap();
+        assert_eq!(edit.edit_number, Some(1));
         assert_eq!(edit.before.rope, before.rope);
         assert_eq!(edit.after.unwrap().rope, after.rope);
         assert!(load(&db, session, Some(session))?.is_none());
@@ -379,6 +390,10 @@ mod tests {
             )?;
         }
         // One baseline and one pair fit. Receipts get a separate limit.
+        assert_eq!(
+            load(&db, session, Some(third))?.unwrap().edit_number,
+            Some(3)
+        );
         prune(&db, session, 3, 9)?;
         assert_eq!(find(&db, session, "one")?, None);
         assert_eq!(find(&db, session, "two")?, Some(second));

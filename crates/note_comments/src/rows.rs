@@ -10,6 +10,7 @@ pub enum Binding {
     Modified,
     Ambiguous,
     Orphaned,
+    Deleted,
     Loading,
 }
 
@@ -93,7 +94,8 @@ impl RowRequest {
                         )
                     }
                     Some(Location::Ambiguous) => (None, Binding::Ambiguous),
-                    Some(Location::Deleted | Location::Orphaned) => (None, Binding::Orphaned),
+                    Some(Location::Deleted) => (None, Binding::Deleted),
+                    Some(Location::Orphaned) => (None, Binding::Orphaned),
                     None => (None, Binding::Loading),
                 };
                 let (start, end) = attached.map_or((t.anchor.start_byte, t.anchor.end_byte), |r| {
@@ -163,7 +165,7 @@ mod tests {
                 (1, Binding::Modified),
                 (2, Binding::Modified),
                 (0, Binding::Attached),
-                (4, Binding::Orphaned),
+                (4, Binding::Deleted),
             ]
         );
         session.rebase(3, edit(2, 3, 3), None, Some(3));

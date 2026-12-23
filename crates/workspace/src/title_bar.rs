@@ -377,6 +377,14 @@ impl Workspace {
                     .text_size(ui::u(12.))
                     .map(|label| match editor {
                         DocumentRef::Compare(view) => {
+                            if let Some((file, suffix)) = view.review_title() {
+                                return label
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(div().min_w_0().truncate().child(file.to_owned()))
+                                    .child(div().flex_none().child(suffix));
+                            }
                             let [left, right] = view.names();
                             label
                                 .flex()

@@ -17,6 +17,9 @@ the SVG's intrinsic 24-unit size is not the button's hit target.
 Two populated columns represent comparison. A dashed second column indicates
 that the other file has yet to be selected.
 
+`file_diff` is a local 24-unit icon for review changes and comparison tabs. The page outline
+distinguishes it from the adjacent add-comment button.
+
 ## Compact designs
 
 These assets use 16-unit geometry:
@@ -25,7 +28,7 @@ These assets use 16-unit geometry:
 | --- | --- |
 | case_sensitive, whole_word, regex | Familiar search option symbols |
 | replace, replace_next, replace_all | Distinct replacement controls |
-| plus_minus, split_columns, split_rows, swap, arrow_up, arrow_down | Comparison tab, layout, swap and navigation controls |
+| plus_minus, split_columns, split_rows, swap, arrow_up, arrow_down | Comparison command, layout, swap and navigation controls |
 | outline_left, outline_right | Filled half identifies the file shown in the comparison outline |
 | copy | Original compact copy control shared by tables and code blocks |
 | preview_code, maximize | Original preview source-edit and expand controls |

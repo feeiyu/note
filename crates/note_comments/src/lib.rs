@@ -94,6 +94,13 @@ impl Thread {
         }
     }
 
+    fn join_session(&mut self, session: Uuid) {
+        // Before the first agent reply, the root and every human reply count
+        // as a revision. Keep the original messages and live anchor intact.
+        self.session_id = Some(session);
+        self.request_revision = self.comments.len() as u64;
+    }
+
     fn request_changed(&mut self) -> io::Result<()> {
         if self.session_id.is_some() {
             self.request_revision = self
@@ -203,15 +210,25 @@ impl Review {
     }
 
     fn start_session(&mut self, id: Uuid) -> io::Result<()> {
-        if self.active_session().is_some() {
-            return Err(invalid("a review session is already active"));
+        if let Some(active) = self.active_session() {
+            if active.id != id {
+                return Err(invalid("a review session is already active"));
+            }
+        } else {
+            self.version = 2;
+            self.sessions.push(ReviewSession {
+                id,
+                started_at: Utc::now(),
+                completed_at: None,
+            });
         }
-        self.version = 2;
-        self.sessions.push(ReviewSession {
-            id,
-            started_at: Utc::now(),
-            completed_at: None,
-        });
+        // A reused round may have been created by a version that kept
+        // ordinary comments separate. Adopt only outstanding discussions.
+        for thread in &mut self.threads {
+            if thread.session_id.is_none() && thread.status == Status::Open {
+                thread.join_session(id);
+            }
+        }
         Ok(())
     }
 

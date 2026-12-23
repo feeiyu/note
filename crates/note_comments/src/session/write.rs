@@ -194,9 +194,16 @@ impl WriteRequest {
                 thread.request_changed()?;
             }
             Change::Status(id, status) => {
+                let active = file.active_session().map(|s| s.id);
                 let thread = file.thread_mut(id)?;
                 if thread.status == Status::Resolved && status == Status::Open {
-                    thread.request_changed()?;
+                    if thread.session_id.is_none()
+                        && let Some(session) = active
+                    {
+                        thread.join_session(session);
+                    } else {
+                        thread.request_changed()?;
+                    }
                 }
                 thread.status = status;
             }
