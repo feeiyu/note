@@ -8,6 +8,8 @@ license.workspace = true
 anyhow.workspace = true
 auto_update.workspace = true
 async-channel.workspace = true
+clap.workspace = true
+editor.workspace = true
 release_channel.workspace = true
 log.workspace = true
 i18n.workspace = true
@@ -18,6 +20,7 @@ settings.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 env_logger.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 

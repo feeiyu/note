@@ -54,12 +54,21 @@ fn empty_round_persists_and_the_edit_guard_tracks_its_disk_baseline() {
 }
 
 #[test]
-fn upgrade_preserves_ordinary_comments_and_only_new_requests_join() {
+fn start_adopts_open_discussions_with_replies_but_skips_resolved_ones() {
     let mut session = Session::default();
     assert!(write(&mut session, Change::Add(0..1, agent(None))).is_err());
     let old = write(&mut session, Change::Add(0..1, human()))
         .unwrap()
         .unwrap();
+    write(&mut session, Change::Reply(old.thread, human())).unwrap();
+    let closed = write(&mut session, Change::Add(1..2, human()))
+        .unwrap()
+        .unwrap();
+    write(
+        &mut session,
+        Change::Status(closed.thread, Status::Resolved),
+    )
+    .unwrap();
     let v1 = storage::encode(session.review()).unwrap();
     for field in [
         "sessions",
@@ -75,14 +84,24 @@ fn upgrade_preserves_ordinary_comments_and_only_new_requests_join() {
     assert_eq!(legacy.version, 1);
     let id = Uuid::new_v4();
     write(&mut session, Change::Start(id)).unwrap();
-    assert_eq!(session.review().threads, legacy.threads);
+    let mut expected = legacy.threads.clone();
+    expected[0].session_id = Some(id);
+    expected[0].request_revision = 2;
+    assert_eq!(session.review().threads, expected);
+    assert_eq!(
+        session.review().threads[0].processing_status(),
+        ProcessingStatus::Pending
+    );
+    write(&mut session, Change::Start(id)).unwrap();
+    assert_eq!(session.review().threads, expected);
     assert!(write(&mut session, Change::Start(Uuid::new_v4())).is_err());
     assert!(write(&mut session, Change::Reply(old.thread, agent(Some(1)))).is_err());
-    write(&mut session, Change::Reply(old.thread, human())).unwrap();
+    write(&mut session, Change::Reply(old.thread, agent(Some(2)))).unwrap();
+    write(&mut session, Change::Status(old.thread, Status::Resolved)).unwrap();
     let root = write(&mut session, Change::Add(1..2, agent(None)))
         .unwrap()
         .unwrap();
-    let thread = &session.review().threads[1];
+    let thread = &session.review().threads[2];
     assert_eq!(thread.session_id, Some(id));
     assert_eq!(thread.request_revision, 1);
     assert_eq!(thread.processing_status(), ProcessingStatus::Pending);
@@ -92,7 +111,7 @@ fn upgrade_preserves_ordinary_comments_and_only_new_requests_join() {
     assert!(write(&mut session, Change::Complete(Uuid::new_v4())).is_err());
     write(&mut session, Change::Complete(id)).unwrap();
     write(&mut session, Change::Add(0..1, human())).unwrap();
-    for i in [0, 2] {
+    for i in [1, 3] {
         assert_eq!(session.review().threads[i].session_id, None);
         assert_eq!(session.review().threads[i].request_revision, 0);
     }
@@ -241,5 +260,24 @@ fn freeze_the_live_selection_when_completing_before_save() {
     assert_eq!(
         file.locate(&replacement)[&root.thread],
         note_comments::Location::Attached(0.."改写".len())
+    );
+}
+
+#[test]
+fn reopening_a_skipped_comment_joins_the_active_round() {
+    let mut session = Session::default();
+    let root = write(&mut session, Change::Add(0..1, human()))
+        .unwrap()
+        .unwrap();
+    write(&mut session, Change::Status(root.thread, Status::Resolved)).unwrap();
+    let id = Uuid::new_v4();
+    write(&mut session, Change::Start(id)).unwrap();
+    assert_eq!(session.review().threads[0].session_id, None);
+    write(&mut session, Change::Status(root.thread, Status::Open)).unwrap();
+    assert_eq!(session.review().threads[0].session_id, Some(id));
+    write(&mut session, Change::Reply(root.thread, agent(Some(1)))).unwrap();
+    assert_eq!(
+        session.review().threads[0].processing_status(),
+        ProcessingStatus::AwaitingReview
     );
 }

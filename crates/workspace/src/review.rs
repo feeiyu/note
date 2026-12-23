@@ -184,13 +184,20 @@ impl Request {
         let before = e.markdown_snapshot().ok_or("document_busy")?;
         let active = e.review().active_session().map(|s| s.id);
         if self.op == "start" {
-            if let Some(id) = active {
+            if let Some(id) = active
+                && !e
+                    .review()
+                    .threads
+                    .iter()
+                    .any(|t| t.session_id.is_none() && t.status == Status::Open)
+            {
                 e.show_active_review(cx);
                 return Ok(Outcome::Done(
                     json!({"session_id":id,"path":path,"reused":true}),
                 ));
             }
-            let id = Uuid::new_v4();
+            let id = active.unwrap_or_else(Uuid::new_v4);
+            let before = active.is_none().then_some(before);
             let write = e.submit_comment(Change::Start(id), true, cx);
             return Ok(Outcome::Start { id, before, write });
         }
@@ -352,6 +359,9 @@ impl Request {
                 editor
                     .update(cx, |e, cx| e.show_active_review(cx))
                     .map_err(closed)?;
+                let Some(before) = before else {
+                    return Ok(json!({"session_id":id,"path":path,"reused":true}));
+                };
                 let mut out = json!({"session_id":id,"path":path,"reused":false});
                 if let Err(err) = cx
                     .background_executor()
@@ -409,7 +419,7 @@ enum Outcome {
     Posted(Write),
     Start {
         id: Uuid,
-        before: text::Snapshot,
+        before: Option<text::Snapshot>,
         write: Write,
     },
     Edited {
@@ -443,6 +453,13 @@ mod tests {
         assert_eq!(req.selection("aaa").unwrap_err(), "ambiguous_target");
     }
 
+    fn call(w: &Entity<Workspace>, v: &mut VisualTestContext, r: Value) -> Value {
+        let task = w.update_in(v, |w, win, cx| w.review_request(r, win, cx));
+        let result = v.foreground_executor().block_test(task);
+        v.run_until_parked();
+        result
+    }
+
     #[gpui::test]
     fn agent_writes_keep_human_draft_and_reject_stale_edits(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -465,12 +482,6 @@ mod tests {
         visual.run_until_parked();
         assert!(editor.read_with(visual, |e, cx| e.has_comment_draft(cx)));
 
-        fn call(w: &Entity<Workspace>, v: &mut VisualTestContext, r: Value) -> Value {
-            let task = w.update_in(v, |w, win, cx| w.review_request(r, win, cx));
-            let result = v.foreground_executor().block_test(task);
-            v.run_until_parked();
-            result
-        }
         let snapshot = call(
             &workspace,
             visual,
@@ -529,5 +540,60 @@ mod tests {
             "重试五次"
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), "重试三次");
+    }
+
+    #[gpui::test]
+    fn review_start_adopts_existing_user_comments(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("comments.md");
+        std::fs::write(&path, "review this").unwrap();
+        cx.update(theme::init);
+        let (workspace, visual) =
+            cx.add_window_view(|w, cx| Workspace::new(vec![path.clone()], w, cx));
+        visual.run_until_parked();
+        visual.simulate_keystrokes("ctrl-home shift-right ctrl-alt-m");
+        visual.simulate_input("please check");
+        visual.simulate_keystrokes("ctrl-enter");
+        visual.run_until_parked();
+        let sidecar = note_comments::storage::path_for(&path);
+        let before = note_comments::storage::read(&sidecar).unwrap().0;
+        let thread = &before.threads[0];
+        assert_eq!(thread.session_id, None);
+        let start = json!({"op":"start", "path":path,"request_id":Uuid::new_v4()});
+        // Exercise the real start transaction without recording a test
+        // baseline in the user's device-local history database.
+        let request: Request = serde_json::from_value(start.clone()).unwrap();
+        let editor = workspace.read_with(visual, |ws, _| ws.tabs[0].editor.text().unwrap().clone());
+        let outcome = editor
+            .update(visual, |e, cx| request.apply(e, &path, None, None, cx))
+            .unwrap();
+        let Outcome::Start {
+            id,
+            write,
+            before: Some(_),
+        } = outcome
+        else {
+            panic!("expected a new review");
+        };
+        visual.foreground_executor().block_test(write).unwrap();
+        visual.run_until_parked();
+        let again = call(&workspace, visual, start);
+        assert_eq!(again["reused"], true);
+        assert_eq!(again["session_id"], json!(id));
+        let list = json!({"op":"list","session_id":id,"pending":true});
+        let pending = call(&workspace, visual, list.clone());
+        let first = &pending["threads"][0];
+        assert_eq!(first["id"], json!(thread.id));
+        assert_eq!(first["comments"], json!(thread.comments));
+        assert_eq!(first["current_quote"], "r");
+        let reply = call(
+            &workspace,
+            visual,
+            json!({"op":"reply","request_id":Uuid::new_v4(),"session_id":id,
+        "thread_id":thread.id,"request_revision":first["request_revision"],"body":"checked"}),
+        );
+        assert_eq!(reply["success"], true, "{reply}");
+        assert_eq!(call(&workspace, visual, list)["threads"], json!([]));
+        assert!(visual.debug_bounds("comment-reply-row-0-1").is_some());
     }
 }

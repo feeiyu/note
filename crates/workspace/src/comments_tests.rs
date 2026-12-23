@@ -116,7 +116,7 @@ fn panel_can_comment_on_unsaved_edits_without_saving_markdown(cx: &mut TestAppCo
     editor.update_in(visual, |e, w, cx| w.focus(&e.focus_handle(), cx));
     visual.simulate_keystrokes("shift-left shift-left");
     let add = visual.debug_bounds("comment-new").unwrap();
-    assert!(add.right() <= filter.left());
+    assert!(filter.right() <= add.left());
     assert_eq!(visual.debug_bounds("comments-filter").unwrap(), filter);
     click(visual, "comment-new");
     visual.simulate_input("on unsaved text");
@@ -625,17 +625,23 @@ fn cached_card_follows_a_shifted_quote_and_redraws_when_its_text_changes(cx: &mu
     editor.read_with(visual, |e, _| assert_eq!(e.recovery_view(), (11, 5, false)));
     editor.update(visual, |e, cx| e.restore_view(7, 7, false, cx));
     visual.simulate_keystrokes("y");
+    let hint = visual.debug_bounds("comment-quote-Modified").unwrap();
     assert!(
-        height(visual) > original,
-        "modified quote label did not appear"
+        visual
+            .debug_bounds("comment-excerpt-0")
+            .unwrap()
+            .contains(&hint.center())
     );
+    assert_eq!(height(visual), original);
     visual.simulate_keystrokes("ctrl-z");
+    assert!(visual.debug_bounds("comment-quote-Modified").is_none());
     assert_eq!(height(visual), original);
 
     // Filter, selection availability and the writable flag can change cards but
     // must not rescan the source or sort threads.
     let projections = stats(visual).1;
     click(visual, "comments-filter");
+    click(visual, "review-pending");
     assert!(visual.debug_bounds("comment-new").is_none());
     editor.update(visual, |e, cx| e.restore_view(8, 7, false, cx));
     assert!(visual.debug_bounds("comment-new").is_some());
@@ -652,7 +658,7 @@ fn cached_card_follows_a_shifted_quote_and_redraws_when_its_text_changes(cx: &mu
     assert_eq!(stats(visual).1, projections, "closed panel scheduled work");
     click(visual, "toggle-comments");
     assert!(
-        height(visual) > original,
+        visual.debug_bounds("comment-quote-Modified").is_some(),
         "reopened panel did not use current text"
     );
 }
@@ -713,9 +719,14 @@ fn rapid_equal_length_edits_publish_only_the_latest_comment_rows(cx: &mut TestAp
 
     replace("X", visual);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("comment-card-0").unwrap().size.height > original);
+    assert!(visual.debug_bounds("comment-quote-Modified").is_some());
+    assert_eq!(
+        visual.debug_bounds("comment-card-0").unwrap().size.height,
+        original
+    );
     editor.update(visual, |e, cx| e.execute(editor::Command::Undo, cx));
     visual.run_until_parked();
+    assert!(visual.debug_bounds("comment-quote-Modified").is_none());
     assert_eq!(
         visual.debug_bounds("comment-card-0").unwrap().size.height,
         original
@@ -932,8 +943,12 @@ fn markdown_review_from_selection_through_dock_and_back_to_text(cx: &mut TestApp
     hover(visual, "comment-excerpt-0");
     click(visual, "comment-status-0");
     assert_eq!(read().threads[0].status, Status::Resolved);
+    assert!(visual.debug_bounds("comment-card-0").is_some());
+    click(visual, "comments-filter");
+    click(visual, "review-pending");
     assert!(visual.debug_bounds("comment-card-0").is_none());
     click(visual, "comments-filter");
+    click(visual, "review-all");
     hover(visual, "document-surface");
     assert!(
         buttons
@@ -978,4 +993,118 @@ fn markdown_review_from_selection_through_dock_and_back_to_text(cx: &mut TestApp
     assert!(read().threads.is_empty());
     assert!(visual.debug_bounds("comment-card-0").is_none());
     assert_eq!(fs::read(path).unwrap(), doc.as_bytes());
+}
+
+#[gpui::test]
+fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppContext) {
+    use note_comments::{ReviewSession, Uuid};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("review.md");
+    fs::write(&path, "remaining").unwrap();
+    let mut review = Review::default();
+    let root = Comment::local("Remove this".into());
+    review.version = 2;
+    review.sessions.push(ReviewSession {
+        id: Uuid::new_v4(),
+        started_at: root.created_at,
+        completed_at: None,
+    });
+    let rope = text::Rope::from_str("old lost");
+    let id = review.add(&rope, 0..3, root).unwrap();
+    let thread = review.thread_mut(id).unwrap();
+    thread.detached = true;
+    thread.comments.push(Comment {
+        id: Uuid::from_u128(1),
+        is_agent: true,
+        reply_revision: Some(1),
+        change_ids: vec![Uuid::new_v4(), Uuid::new_v4()],
+        ..Comment::local("Deleted".into())
+    });
+    review
+        .add(
+            &rope,
+            4..8,
+            Comment {
+                is_agent: true,
+                ..Comment::local("Where did this go?".into())
+            },
+        )
+        .unwrap();
+    let sidecar = storage::path_for(&path);
+    storage::write(&sidecar, &review, None).unwrap();
+    let (_, visual) = open_document(cx, &path, 1000., 750.);
+    click(visual, "toggle-comments");
+    let header = visual.debug_bounds("comments-panel-header").unwrap();
+    assert_eq!(header.size.height, px(ui::PANEL_HEADER_HEIGHT));
+    for button in ["comments-filter", "review-round-diff", "comments-more"] {
+        assert!(header.contains(&visual.debug_bounds(button).unwrap().center()));
+    }
+    assert!(visual.debug_bounds("review-complete").is_none());
+    click(visual, "comments-filter");
+    click(visual, "review-awaiting");
+    assert!(visual.debug_bounds("comment-card-0").is_some());
+    assert!(visual.debug_bounds("comment-card-1").is_none());
+    click(visual, "comments-filter");
+    click(visual, "review-all");
+    click(visual, "comments-more");
+    assert!(visual.debug_bounds("review-copy-id").is_some());
+    visual.simulate_keystrokes("escape");
+    assert!(visual.debug_bounds("comments-menu").is_none());
+    hover(visual, "document-surface");
+    let diffs = [
+        "review-change-00000000-0000-0000-0000-000000000001-0",
+        "review-change-00000000-0000-0000-0000-000000000001-1",
+    ];
+    let reply = visual.debug_bounds("comment-reply-row-0-1").unwrap();
+    let buttons = diffs.map(|id| visual.debug_bounds(id).unwrap().center());
+    assert!(
+        buttons
+            .iter()
+            .all(|p| reply.contains(p) && p.y < reply.center().y)
+    );
+    assert!(buttons[0].x < buttons[1].x);
+    assert_eq!(
+        visual.debug_bounds("comment-card-0").unwrap().bottom(),
+        reply.bottom() + px(1.)
+    );
+    assert!(visual.debug_bounds("comment-reattach-0").is_none());
+    let missing = visual.debug_bounds("comment-excerpt-1").unwrap();
+    assert!(missing.contains(&visual.debug_bounds("comment-reattach-1").unwrap().center()));
+    let actions = [
+        "comment-reply-0",
+        "comment-edit-0",
+        "comment-delete-0",
+        "comment-status-0",
+    ];
+    assert!(actions.iter().all(|id| visual.debug_bounds(id).is_none()));
+    hover(visual, "comment-reply-row-0-1");
+    assert!(visual.debug_bounds("reply-edit-0-1").is_none());
+    assert!(visual.debug_bounds("reply-delete-0-1").is_none());
+    let header = visual.debug_bounds("comment-header-0").unwrap();
+    let centers = actions.map(|id| visual.debug_bounds(id).unwrap().center());
+    assert!(centers.iter().all(|p| header.contains(p)));
+    assert!(centers.windows(2).all(|p| p[0].x < p[1].x));
+    click(visual, "comment-status-0");
+    hover(visual, "comment-header-1");
+    assert!(visual.debug_bounds("comment-edit-1").is_none());
+    assert!(visual.debug_bounds("comment-reply-1").is_some());
+    click(visual, "comment-status-1");
+    click(visual, "review-complete");
+    assert!(
+        storage::read(&sidecar)
+            .unwrap()
+            .0
+            .active_session()
+            .is_none()
+    );
+    assert!(visual.debug_bounds("comment-card-0").is_none());
+    click(visual, "comments-more");
+    click(visual, "review-history-0");
+    hover(visual, "comment-header-0");
+    assert!(actions.iter().all(|id| visual.debug_bounds(id).is_none()));
+    assert!(diffs.iter().all(|id| visual.debug_bounds(id).is_some()));
+    assert!(visual.debug_bounds("comment-reattach-1").is_none());
+    click(visual, "comments-more");
+    click(visual, "review-current");
+    assert!(visual.debug_bounds("comment-card-0").is_none());
 }

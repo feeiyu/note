@@ -16,6 +16,29 @@ use std::{path::Path, rc::Rc};
 use ui::Icon;
 
 use note_comments::Uuid;
+struct ReviewTab {
+    source: usize,
+    file: String,
+    round: usize,
+    edit: Option<usize>,
+}
+
+impl ReviewTab {
+    fn suffix(&self) -> String {
+        match self.edit {
+            Some(edit) => format!("({edit}/{})", self.round),
+            None => format!("({})", self.round),
+        }
+    }
+
+    fn scope(&self) -> String {
+        match self.edit {
+            Some(edit) => t!("compare.review_edit", round = self.round, edit = edit),
+            None => t!("compare.review_round", round = self.round),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Input {
     pub path: PathBuf,
@@ -114,7 +137,7 @@ impl Workspace {
             let DocumentView::Compare(view) = &tab.editor else {
                 return None;
             };
-            if view.read(cx).inputs[0].review_label.is_some() {
+            if view.read(cx).review.is_some() {
                 return None;
             }
             let current = view.read(cx).inputs.each_ref().map(Input::side);
@@ -169,27 +192,53 @@ impl Workspace {
 
     pub(crate) fn show_review_diff(
         &mut self,
+        source: usize,
         session: Uuid,
         change: Option<Uuid>,
-        path: PathBuf,
-        current: text::Snapshot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.load_review_comparison(
+        let Some(editor) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == source)
+            .and_then(|tab| tab.editor.text())
+            .map(|editor| editor.read(cx))
+        else {
+            return;
+        };
+        let (Some(path), Some(current), Some(index)) = (
+            editor.path().map(ToOwned::to_owned),
+            editor.markdown_snapshot(),
+            editor
+                .review()
+                .sessions
+                .iter()
+                .position(|round| round.id == session),
+        ) else {
+            return;
+        };
+
+        let file = editor.display_name();
+        self.open_review_comparison(
             move || {
                 let stored = review_history::snapshots(session, change)?
                     .ok_or_else(|| i18n::Message::new("compare.review_missing"))?;
-                Ok(Input::review_pair(stored, path, current))
+                let tab = ReviewTab {
+                    source,
+                    file,
+                    round: index + 1,
+                    edit: stored.edit_number,
+                };
+                Ok((Input::review_pair(stored, path, current), Some(tab)))
             },
             window,
             cx,
         );
     }
-
-    fn load_review_comparison(
+    fn open_review_comparison(
         &mut self,
-        load: impl FnOnce() -> Result<[Input; 2], i18n::Message> + Send + 'static,
+        load: impl FnOnce() -> Result<([Input; 2], Option<ReviewTab>), i18n::Message> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -198,8 +247,17 @@ impl Workspace {
             let result = cx.background_executor().spawn(async move { load() }).await;
             workspace
                 .update_in(cx, |this, window, cx| match result {
-                    Ok(inputs) => {
-                        let view = cx.new(|cx| Compare::new(inputs, window, cx));
+                    Ok((inputs, review)) => {
+                        // Snapshots remain usable even if the editor closed while loading.
+                        let insert_at = review
+                            .as_ref()
+                            .and_then(|tab| this.tabs.iter().position(|t| t.id == tab.source))
+                            .map(|index| (index + 1).max(this.pinned_count));
+                        let view = cx.new(|cx| {
+                            let mut view = Compare::new(inputs, window, cx);
+                            view.review = review;
+                            view
+                        });
                         this.register_tab(
                             &view,
                             DocumentView::Compare,
@@ -208,6 +266,9 @@ impl Workspace {
                             cx,
                             |_, _, _| Subscription::new(|| {}),
                         );
+                        if let Some(index) = insert_at {
+                            this.reposition_tab(this.tabs.len() - 1, index, false, cx);
+                        }
                     }
                     Err(error) => {
                         drop(window.prompt(
@@ -319,6 +380,7 @@ enum Navigation {
 
 pub(super) struct Compare {
     pub(super) focus: FocusHandle,
+    review: Option<ReviewTab>,
     history_owner: Option<usize>,
     pub(super) single: bool,
     viewport: viewport::Viewport,
@@ -344,6 +406,7 @@ impl Compare {
         window.focus(&focus, cx);
         let mut view = Self {
             focus,
+            review: None,
             history_owner: None,
             single: false,
             viewport: viewport::Viewport::new(window.viewport_size().width),
@@ -552,7 +615,7 @@ impl Compare {
     }
 
     fn names(&self) -> [String; 2] {
-        if self.inputs[0].review_label.is_some() {
+        if self.review.is_some() {
             return self
                 .inputs
                 .each_ref()
@@ -561,7 +624,21 @@ impl Compare {
         self.tab_parts().map(|(file, suffix)| file + &suffix)
     }
 
+    pub(super) fn review_source(&self) -> Option<usize> {
+        self.review.as_ref().map(|tab| tab.source)
+    }
+
+    pub(super) fn review_title(&self) -> Option<(&str, String)> {
+        self.review
+            .as_ref()
+            .map(|tab| (tab.file.as_str(), tab.suffix()))
+    }
+
     pub(super) fn display_name(&self) -> String {
+        if let Some((file, suffix)) = self.review_title() {
+            return format!("{file} {suffix}");
+        }
+
         let [left, right] = self.names();
         if self.single {
             left
@@ -571,6 +648,15 @@ impl Compare {
     }
 
     pub(super) fn tab_tooltip(&self) -> String {
+        if let Some(tab) = &self.review {
+            return format!(
+                "{} · {}\n{}",
+                tab.file,
+                tab.scope(),
+                self.names().join(" <--> ")
+            );
+        }
+
         let paths = self.inputs.each_ref().map(|input| {
             let mut path = i18n::display_path(&input.path);
             if let Some((_, label)) = &input.version {
@@ -824,6 +910,7 @@ mod tests {
         let pair = |after| {
             super::Input::review_pair(
                 crate::review_history::Snapshots {
+                    edit_number: None,
                     path: Some("draft.md".into()),
                     before: input("draft.md", "# Original").snapshot,
                     after,
@@ -855,6 +942,123 @@ mod tests {
             assert_eq!(v.inputs[0].review_label, Some("compare.review_after"));
             assert_eq!(v.inputs[0].snapshot.rope, "# Edited");
             assert_eq!(v.inputs[1].snapshot.rope, "# Original");
+        });
+    }
+
+    #[gpui::test]
+    fn review_tabs_and_their_source_close_independently(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.md");
+        std::fs::write(&path, "original").unwrap();
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![path], window, cx));
+        visual.run_until_parked();
+        visual.simulate_input("changed");
+        let editor = workspace.read_with(visual, |w, _| w.tabs[0].editor.clone());
+        let open = |edit: Option<usize>, visual: &mut VisualTestContext| {
+            workspace.update_in(visual, |w, window, cx| {
+                w.open_review_comparison(
+                    move || {
+                        let tab = super::ReviewTab {
+                            source: 0,
+                            file: "draft.md".into(),
+                            round: 2,
+                            edit,
+                        };
+                        let pair = super::Input::review_pair(
+                            crate::review_history::Snapshots {
+                                edit_number: edit,
+                                path: Some("old-name.md".into()),
+                                before: input("", "before").snapshot,
+                                after: edit.map(|_| input("", "after").snapshot),
+                            },
+                            "draft.md".into(),
+                            input("", "current").snapshot,
+                        );
+                        Ok((pair, Some(tab)))
+                    },
+                    window,
+                    cx,
+                );
+            });
+            visual.run_until_parked();
+        };
+        open(None, visual);
+        workspace.read_with(visual, |w, cx| {
+            let super::DocumentView::Compare(diff) = &w.tabs[1].editor else {
+                panic!()
+            };
+            assert_eq!(
+                diff.read(cx).tab_tooltip(),
+                "draft.md · Round 2 changes\nReview start <--> Current"
+            );
+        });
+        click(visual, "file-tab-0");
+        open(Some(3), visual);
+        assert!(
+            visual
+                .debug_bounds("tab-icon-2-icons/file_diff.svg")
+                .is_some()
+        );
+        workspace.read_with(visual, |w, cx| {
+            let super::DocumentView::Compare(diff) = &w.tabs[1].editor else {
+                panic!()
+            };
+            assert_eq!(
+                diff.read(cx).tab_tooltip(),
+                "draft.md · Round 2 · Edit 3\nBefore edit <--> After edit"
+            );
+        });
+        click(visual, "compare-swap");
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [0, 2, 1]);
+            assert_eq!(w.tabs[1].editor.read(cx).display_name(), "draft.md (3/2)");
+            assert_eq!(w.tabs[2].editor.read(cx).display_name(), "draft.md (2)");
+            let super::DocumentView::Compare(diff) = &w.tabs[1].editor else {
+                panic!()
+            };
+            assert_eq!(
+                diff.read(cx).tab_tooltip(),
+                "draft.md · Round 2 · Edit 3\nAfter edit <--> Before edit"
+            );
+        });
+        click(visual, "close-tab-0");
+        visual.simulate_prompt_answer(i18n::t!("common.cancel"));
+        visual.run_until_parked();
+        workspace.update_in(visual, |w, window, cx| {
+            assert_eq!(w.tabs.len(), 3);
+            w.close_tab(2, window, cx);
+            assert_eq!(w.active, 0);
+            assert_eq!(w.tabs[0].editor, editor);
+            assert!(w.tabs[0].editor.read(cx).is_dirty());
+            assert_eq!(w.tabs.len(), 2);
+        });
+        visual.simulate_keystrokes("ctrl-s");
+        visual.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("draft.md")).unwrap(),
+            "changedoriginal"
+        );
+        open(Some(4), visual);
+        click(visual, "close-tab-0");
+        click(visual, "compare-swap");
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [3, 1]);
+            assert_eq!(w.active, 3);
+            let super::DocumentView::Compare(diff) = &w.tabs[0].editor else {
+                panic!()
+            };
+            assert_eq!(diff.read(cx).inputs[0].snapshot.rope, "after");
+        });
+        visual.simulate_keystrokes("ctrl-w");
+        visual.run_until_parked();
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.active, 1);
+            let super::DocumentView::Compare(diff) = &w.tabs[0].editor else {
+                panic!()
+            };
+            assert_eq!(diff.read(cx).inputs[1].snapshot.rope, "current");
         });
     }
 

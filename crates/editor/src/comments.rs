@@ -133,9 +133,8 @@ pub(super) struct Comments {
     pub(super) generation: u64,
     notice: Option<Arc<str>>,
     draft: Option<Draft>,
-    show_resolved: bool,
-    review_filter: u8,
-    review_round: Option<Uuid>,
+    view: panel::View,
+    menu: Option<panel::Popup>,
     scroll: ScrollHandle,
 }
 
@@ -616,8 +615,8 @@ impl Editor {
     }
 
     pub fn show_active_review(&mut self, cx: &mut Context<Self>) {
-        self.comments.review_filter = 0;
-        self.comments.review_round = None;
+        self.comments.view = panel::View::default();
+        self.comments.menu = None;
         cx.emit(EditorEvent::ShowComments { focus_draft: false });
         cx.notify();
     }

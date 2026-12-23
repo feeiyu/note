@@ -1,34 +1,25 @@
 use super::{bubbles::CardReveal, *};
 use gpui::prelude::*;
-use note_comments::{Binding, Rows, Thread};
-use review::Round;
+use note_comments::{Binding, ProcessingStatus, Rows, Thread};
+use review::{Counts, Menu};
+pub(super) use review::{Popup, View};
 use ui::Icon;
 
 mod review;
 
-fn button(
-    id: impl Into<ElementId>,
-    label: impl IntoElement,
+fn message_header(
+    message: &Comment,
+    actions: Option<Div>,
+    status: Option<ProcessingStatus>,
     theme: &theme::Theme,
-) -> Stateful<Div> {
-    let hover = theme.button_hover;
-    let id = id.into();
-    div()
-        .id(id.clone())
-        .debug_selector(move || id.to_string())
-        .px_2()
-        .py_1()
-        .rounded_sm()
-        .cursor_pointer()
-        .text_size(ui::u(12.))
-        .text_color(rgb(theme.text))
-        .bg(rgb(theme.button))
-        .hover(move |s| s.bg(rgb(hover)))
-        .child(label)
-}
-
-fn message_header(message: &Comment, actions: Option<Div>, theme: &theme::Theme) -> Div {
+) -> Div {
     let time = message.created_at.with_timezone(&chrono::Local);
+    let author = message.author.trim_start_matches('@');
+    let byline = if message.is_agent && !author.eq_ignore_ascii_case("agent") {
+        format!("@{author} · {}", i18n::t!("comments.agent"))
+    } else {
+        format!("@{author}")
+    };
     div()
         .flex()
         .items_center()
@@ -45,15 +36,6 @@ fn message_header(message: &Comment, actions: Option<Div>, theme: &theme::Theme)
                 .overflow_hidden()
                 .text_size(ui::u(11.))
                 .text_color(rgb(theme.muted))
-                .when(message.is_agent, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme.important))
-                            .child(i18n::t!("comments.agent")),
-                    )
-                })
                 .child(
                     div()
                         .min_w_0()
@@ -63,9 +45,16 @@ fn message_header(message: &Comment, actions: Option<Div>, theme: &theme::Theme)
                         .bg(Hsla::from(rgb(theme.accent)).opacity(0.10))
                         .text_color(rgb(theme.accent))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(format!("@{}", message.author.trim_start_matches('@'))),
+                        .id("comment-author")
+                        .when(message.is_agent, |tag| {
+                            tag.tooltip(|_, cx| ui::text_tooltip(i18n::t!("comments.agent"), cx))
+                        })
+                        .child(byline),
                 )
-                .child(div().flex_none().child(time.format("%H:%M").to_string())),
+                .child(div().flex_none().child(time.format("%H:%M").to_string()))
+                .when_some(status, |row, status| {
+                    row.child(review::status_dot(status, theme))
+                }),
         )
         .children(actions)
 }
@@ -80,7 +69,7 @@ fn card(
     id: Uuid,
     suffix: &str,
     header: Div,
-    excerpt: String,
+    excerpt: Div,
     editing: bool,
     theme: &theme::Theme,
 ) -> Stateful<Div> {
@@ -121,9 +110,47 @@ fn card(
                 .border_color(rgb(theme.quote_border))
                 .text_size(ui::u(12.))
                 .text_color(rgb(theme.muted))
-                .truncate()
                 .child(excerpt),
         )
+}
+
+fn quote_row(text: String, binding: Binding, theme: &theme::Theme) -> Div {
+    let hint = match binding {
+        Binding::Attached | Binding::Deleted => None,
+        Binding::Modified => Some((Icon::Info, theme.muted, i18n::t!("comments.modified"))),
+        Binding::Loading => Some((Icon::Info, theme.muted, i18n::t!("common.loading"))),
+        Binding::Ambiguous => Some((Icon::Warning, theme.warning, i18n::t!("comments.ambiguous"))),
+        Binding::Orphaned => Some((Icon::Warning, theme.warning, i18n::t!("comments.orphaned"))),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .when(binding == Binding::Deleted, |text| text.line_through())
+                .child(text),
+        )
+        .when_some(hint, |row, (icon, color, label)| {
+            row.child(
+                div()
+                    .id("quote-hint")
+                    .debug_selector(move || format!("comment-quote-{binding:?}"))
+                    .flex_none()
+                    .tooltip(move |_, cx| ui::text_tooltip(label, cx))
+                    .child(icon.element(rgb(color).into()).size(ui::u(12.))),
+            )
+        })
+}
+
+#[derive(Clone, Copy)]
+enum CardAccess {
+    Writable,
+    Disabled,
+    History,
 }
 
 #[derive(Clone, Copy)]
@@ -137,9 +164,8 @@ enum CardAction {
 struct PanelInputs {
     writable: bool,
     has_selection: bool,
-    show_resolved: bool,
-    review_filter: u8,
-    review_round: Option<Uuid>,
+    view: View,
+    menu: Option<Menu>,
     draft: Option<(EntityId, Target)>,
     notice: Option<Arc<str>>,
     reveal: CardReveal,
@@ -151,9 +177,8 @@ impl Editor {
         PanelInputs {
             writable: self.can_write_comments(),
             has_selection: self.comment_selection_chars().is_some(),
-            show_resolved: c.show_resolved,
-            review_filter: c.review_filter,
-            review_round: c.review_round,
+            view: c.view,
+            menu: c.menu.as_ref().map(|popup| popup.menu),
             draft: c.draft.as_ref().map(|d| (d.input.entity_id(), d.target)),
             notice: c.notice.clone(),
             reveal: c.reveal.state(),
@@ -264,7 +289,7 @@ impl Editor {
         t: &Thread,
         index: usize,
         reply: Option<usize>,
-        writable: bool,
+        access: CardAccess,
         theme: &theme::Theme,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -273,9 +298,20 @@ impl Editor {
             message: t.comments[reply.unwrap_or(0)].id,
         };
         let edit = CardAction::Compose(Compose::Edit(key));
-        let row = div().flex().flex_none().gap(ui::u(1.));
-        let disabled = !writable;
-        let action = |id: String, icon, label, action: CardAction| {
+        let message = &t.comments[reply.unwrap_or(0)];
+        let row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(ui::u(1.))
+            .children(self.review_change_links(t, message, theme, cx));
+        // A completed round still offers its recorded diffs.
+        let disabled = match access {
+            CardAccess::History => return row,
+            CardAccess::Disabled => true,
+            CardAccess::Writable => false,
+        };
+        let action = |id: String, icon, label: &'static str, action: CardAction| {
             let checked = matches!(action, CardAction::Status(_, Status::Open));
             let hover = group(if reply.is_some() { key.message } else { t.id });
             div()
@@ -309,10 +345,10 @@ impl Editor {
                         })),
                 )
         };
-        if t.comments[reply.unwrap_or(0)].is_agent {
-            return row;
-        }
         if let Some(n) = reply {
+            if message.is_agent {
+                return row;
+            }
             row.child(action(
                 format!("reply-edit-{index}-{n}"),
                 Icon::Rename,
@@ -327,34 +363,33 @@ impl Editor {
             ))
         } else {
             let resolved = t.status == Status::Resolved;
-            // Review decisions live below the last response, not above it.
-            let ordinary = t.session_id.is_none();
             let row = row
-                .when(ordinary, |row| {
+                .child(action(
+                    format!("comment-reply-{index}"),
+                    Icon::Reply,
+                    if t.session_id.is_some()
+                        && t.processing_status() == ProcessingStatus::AwaitingReview
+                    {
+                        i18n::t!("comments.follow_up")
+                    } else {
+                        i18n::t!("comments.reply")
+                    },
+                    CardAction::Compose(Compose::Reply(t.id)),
+                ))
+                .when(!message.is_agent, |row| {
                     row.child(action(
-                        format!("comment-reply-{index}"),
-                        Icon::Reply,
-                        i18n::t!("comments.reply"),
-                        CardAction::Compose(Compose::Reply(t.id)),
+                        format!("comment-edit-{index}"),
+                        Icon::Rename,
+                        i18n::t!("comments.edit"),
+                        edit,
                     ))
                 })
                 .child(action(
-                    format!("comment-edit-{index}"),
-                    Icon::Rename,
-                    i18n::t!("comments.edit"),
-                    edit,
-                ))
-                .when(ordinary || !t.comments.iter().any(|m| m.is_agent), |row| {
-                    row.child(action(
-                        format!("comment-delete-{index}"),
-                        Icon::Trash,
-                        i18n::t!("comments.delete"),
-                        CardAction::Delete(Delete::Thread(t.id)),
-                    ))
-                });
-            if !ordinary {
-                return row;
-            }
+                    format!("comment-delete-{index}"),
+                    Icon::Trash,
+                    i18n::t!("comments.delete"),
+                    CardAction::Delete(Delete::Thread(t.id)),
+                ));
             row.child(
                 action(
                     format!("comment-status-{index}"),
@@ -406,16 +441,52 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = t.id;
-        let state = match binding {
-            Binding::Attached => None,
-            Binding::Modified => Some(i18n::t!("comments.modified")),
-            Binding::Ambiguous => Some(i18n::t!("comments.ambiguous")),
-            Binding::Orphaned => Some(i18n::t!("comments.orphaned")),
-            Binding::Loading => Some(i18n::t!("common.loading")),
-        };
         let root = &t.comments[0];
-        let actions =
-            (!read_only).then(|| self.message_actions(t, index, None, inputs.writable, theme, cx));
+        let access = if read_only {
+            CardAccess::History
+        } else if inputs.writable {
+            CardAccess::Writable
+        } else {
+            CardAccess::Disabled
+        };
+        let actions = self.message_actions(t, index, None, access, theme, cx);
+        // A resolved thread already has a persistent checkmark in the active round.
+        let status = t
+            .session_id
+            .filter(|_| read_only || t.status != Status::Resolved)
+            .map(|_| t.processing_status());
+        let quote = quote_row(excerpt(&t.original_quote), binding, theme).when(
+            !read_only && matches!(binding, Binding::Ambiguous | Binding::Orphaned),
+            |quote| {
+                quote.child(
+                    ui::subtle_icon_button(
+                        format!("comment-reattach-{index}"),
+                        Icon::Link,
+                        i18n::t!("comments.reattach"),
+                        false,
+                        !inputs.writable,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |e, _, _, cx| {
+                        cx.stop_propagation();
+                        if !e.can_write_comments() {
+                            return;
+                        }
+                        match e.comment_selection() {
+                            Ok(r) => e.write_comment(Change::Reattach(id, r), cx),
+                            Err(reason) => {
+                                e.comments.notice = Some(reason.into());
+                                cx.notify();
+                            }
+                        }
+                    })),
+                )
+            },
+        );
         let hover_border = Hsla::from(rgb(theme.panel_focused_border)).opacity(0.5);
         let revealed =
             matches!(inputs.reveal, CardReveal::Highlighted { thread, .. } if thread == id);
@@ -432,86 +503,46 @@ impl Editor {
         card(
             id,
             &index.to_string(),
-            message_header(root, actions, theme),
-            excerpt(&t.original_quote),
+            message_header(root, Some(actions), status, theme),
+            quote,
             draft.is_some() || revealed,
             theme,
         )
         .when(revealed, |c| c.bg(rgb(theme.outline_selected)))
+        .when(draft.is_none() && !revealed, |c| {
+            c.hover(move |s| s.border_color(hover_border))
+        })
         .when(binding.attached(), |c| {
             c.cursor_pointer()
-                .when(draft.is_none() && !revealed, |c| {
-                    c.hover(move |s| s.border_color(hover_border))
-                })
                 .on_click(cx.listener(move |e, _, w, cx| e.jump_to_comment(id, w, cx)))
         })
-        .when_some(state, |c, label| {
-            c.child(
-                div()
-                    .px_2()
-                    .pt_1()
-                    .text_size(ui::u(11.))
-                    .text_color(rgb(theme.warning))
-                    .child(label),
-            )
-        })
-        .when(
-            !read_only && matches!(binding, Binding::Ambiguous | Binding::Orphaned),
-            |c| {
-                c.child(
-                    div().flex().px_2().pt_1().child(
-                        button(
-                            ("comment-reattach", index),
-                            i18n::t!("comments.reattach"),
-                            theme,
-                        )
-                        .on_click(cx.listener(move |e, _, _, cx| {
-                            cx.stop_propagation();
-                            match e.comment_selection() {
-                                Ok(r) => e.write_comment(Change::Reattach(id, r), cx),
-                                Err(reason) => {
-                                    e.comments.notice = Some(reason.into());
-                                    cx.notify();
-                                }
-                            }
-                        })),
-                    ),
-                )
-            },
-        )
         .child(
             div()
                 .p_2()
                 .when(revealed, |body| {
                     body.debug_selector(move || format!("comment-revealed-{index}"))
                 })
-                .child(self.message_body(root, draft, cx))
-                .children(self.review_change_links(t, root, theme, cx)),
+                .child(self.message_body(root, draft, cx)),
         )
         .children(t.comments.iter().enumerate().skip(1).map(|(n, msg)| {
-            let actions = (!read_only)
-                .then(|| self.message_actions(t, index, Some(n), inputs.writable, theme, cx));
+            let actions = self.message_actions(t, index, Some(n), access, theme, cx);
             reply_row()
                 .id(msg.id)
                 .group(group(msg.id))
                 .debug_selector(move || format!("comment-reply-row-{index}-{n}"))
-                .child(message_header(msg, actions, theme))
+                .child(message_header(msg, Some(actions), None, theme))
                 .child(self.message_body(msg, draft, cx))
-                .children(self.review_change_links(t, msg, theme, cx))
         }))
         .when_some(
             draft.filter(|d| matches!(d.target, Target::Reply(_))),
             |c, d| {
                 c.child(
                     reply_row()
-                        .child(message_header(&d.message, None, theme))
+                        .child(message_header(&d.message, None, None, theme))
                         .child(self.comment_composer(d, cx)),
                 )
             },
         )
-        .when(t.session_id.is_some() && !read_only, |card| {
-            card.child(self.review_decisions(t, index, inputs.writable, theme, cx))
-        })
     }
 
     fn comment_composer(&self, draft: &Draft, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -585,31 +616,36 @@ impl Editor {
             .panel_builds
             .set(self.comments.panel_builds.get() + 1);
         let theme = theme::theme(cx);
-        let show = inputs.show_resolved;
         let review = self.comments.session.review();
-        let round = Round::selected(review, inputs);
-        let read_only = round.is_some_and(|r| r.completed);
+        let view = inputs.view.selected(review, inputs.reveal);
+        let read_only = view.history.is_some();
+        let active = review.active_session().map(|s| s.id);
+        let mut counts = Counts::default();
+        // A new sidecar can arrive a frame before its sorted rows. Never
+        // briefly offer completion or show zero counts while sorting.
+        if projection.is_none() {
+            for thread in &review.threads {
+                if view.contains(thread, active) {
+                    counts.add(thread.processing_status(), thread.session_id.is_some());
+                }
+            }
+        }
         // A history visit must neither display an active composer in a locked
         // round nor discard it. The draft remains owned by this tab's editor.
         let mut unhosted = self.comments.draft.as_ref().filter(|_| !read_only);
         let threads = &review.threads;
-        let (mut open, mut visible, mut scroll_row) = (0, 0, None);
+        let (mut visible, mut scroll_row) = (0, None);
         let mut list = div().flex_1().min_h_0().flex().flex_col().gap_2().p_2();
         for &(index, binding) in projection.map_or(&[][..], Rows::order) {
             let thread = &threads[index];
-            if thread.session_id != round.map(|r| r.id) {
+            if !view.contains(thread, active) {
                 continue;
             }
             let composing = unhosted.filter(|d| d.belongs_to(thread));
-            let matches = match round {
-                Some(round) => round.includes(thread.processing_status()),
-                None => thread.status == Status::Open || show,
-            };
-            if !matches && composing.is_none() {
+            let status = thread.processing_status();
+            counts.add(status, thread.session_id.is_some());
+            if !view.filter.includes(status) && composing.is_none() {
                 continue;
-            }
-            if thread.status == Status::Open {
-                open += 1;
             }
             if inputs.reveal == CardReveal::ScrollTo(thread.id)
                 || (inputs.reveal == CardReveal::Emphasize(thread.id)
@@ -642,10 +678,8 @@ impl Editor {
                     .text_color(rgb(theme.muted))
                     .child(if projection.is_none() {
                         i18n::t!("common.loading")
-                    } else if let Some(round) = round {
-                        round.empty_label()
                     } else {
-                        i18n::t!("comments.empty")
+                        view.empty_label()
                     }),
             );
         }
@@ -667,10 +701,7 @@ impl Editor {
                     editor
                         .update(cx, |e, cx| {
                             if rows.current(&e.comments.session) && e.panel_inputs() == expected {
-                                // Keep a bubble or new post visible after its reveal ends.
-                                if !e.comments.session.review().sessions.is_empty() {
-                                    e.comments.select_round(round);
-                                }
+                                e.comments.view = view;
                                 e.finish_comment_reveal(expected.reveal, scroll_row, cx);
                             }
                         })
@@ -685,8 +716,8 @@ impl Editor {
                 card(
                     d.message.id,
                     "draft",
-                    message_header(&d.message, None, &theme),
-                    d.quote.clone(),
+                    message_header(&d.message, None, None, &theme),
+                    quote_row(d.quote.clone(), Binding::Attached, &theme),
                     true,
                     &theme,
                 )
@@ -703,74 +734,8 @@ impl Editor {
             .flex_col()
             .text_size(ui::u(13.))
             .text_color(rgb(theme.text))
-            .child(
-                div()
-                    .debug_selector(|| "comments-panel-header".into())
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_2()
-                    .h(ui::u(ui::PANEL_HEADER_HEIGHT))
-                    .child(if review.sessions.is_empty() {
-                        div().child(format!("{} ({open})", i18n::t!("comments.title")))
-                    } else {
-                        self.review_tabs(round, &theme, cx)
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .when(inputs.has_selection && !read_only, |actions| {
-                                actions.child(
-                                    ui::icon_button(
-                                        "comment-new",
-                                        Icon::Plus,
-                                        if round.is_none() && review.active_session().is_some() {
-                                            i18n::t!("comments.new_in_review")
-                                        } else {
-                                            i18n::t!("comments.new")
-                                        },
-                                        false,
-                                        false,
-                                        &theme,
-                                    )
-                                    .on_click(cx.listener(
-                                        |e, _, w, cx| {
-                                            e.begin_comment(Compose::New, cx);
-                                            e.focus_comment_input(w, cx);
-                                        },
-                                    )),
-                                )
-                            })
-                            .when(round.is_none(), |actions| {
-                                actions.child(
-                                    ui::icon_button(
-                                        "comments-filter",
-                                        if show { Icon::EyeOff } else { Icon::Eye },
-                                        if show {
-                                            i18n::t!("comments.hide_resolved")
-                                        } else {
-                                            i18n::t!("comments.show_resolved")
-                                        },
-                                        show,
-                                        false,
-                                        &theme,
-                                    )
-                                    .on_click(cx.listener(
-                                        |e, _, _, cx| {
-                                            e.comments.show_resolved = !e.comments.show_resolved;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            }),
-                    ),
-            )
-            .when_some(round, |panel, round| {
-                panel.child(self.review_controls(round, inputs, &theme, cx))
-            })
+            .relative()
+            .child(self.comments_header(view, counts, inputs, &theme, cx))
             .child(
                 list.id("comment-threads")
                     .track_scroll(&self.comments.scroll)
@@ -783,6 +748,7 @@ impl Editor {
                     .text_color(rgb(theme.warning))
                     .child(notice.to_string())
             }))
+            .children(self.comments_menu(view, counts, inputs, &theme, cx))
             .into_any_element()
     }
 }

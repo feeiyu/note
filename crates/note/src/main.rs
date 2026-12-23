@@ -10,19 +10,12 @@ use gpui::*;
 use workspace::Workspace;
 
 fn main() {
-    let mut args = std::env::args_os().skip(1).peekable();
-    if matches!(
-        args.peek().and_then(|s| s.to_str()),
-        Some("review" | "skills")
-    ) {
-        std::process::exit(cli::run(args));
-    }
+    let paths = cli::parse();
     env_logger::Builder::from_env(
         env_logger::Env::default()
             .default_filter_or("warn,note=info,gpui_renderer_wgpu=info,gpui_platform_linux=info"),
     )
     .init();
-    let paths = args.map(std::path::PathBuf::from).collect();
     gpui_platform::application()
         .with_assets(ui::UiAssets)
         .run(move |cx: &mut App| {

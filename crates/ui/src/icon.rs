@@ -51,6 +51,7 @@ icons! {
     AbsolutePath => "absolute_path",
     Maximize => "maximize",
     Plus => "plus",
+    Ellipsis => "ellipsis",
     FileDiff => "file_diff",
     CompareFiles => "compare_files",
     History => "history",
