@@ -16,17 +16,7 @@ const APP_ICON_INSET: f32 = (TITLE_BAR_HEIGHT - APP_ICON_SIZE) / 2.;
 pub(super) fn app_icon_bounds(cx: &App) -> Bounds<Pixels> {
     let side = ui::scaled(16., cx);
     let inset = ui::scaled(APP_ICON_INSET + (APP_ICON_SIZE - 16.) / 2., cx);
-    Bounds::new(
-        point(
-            if cfg!(target_os = "macos") {
-                px(84.) + ui::scaled(4., cx)
-            } else {
-                inset
-            },
-            inset,
-        ),
-        size(side, side),
-    )
+    Bounds::new(point(inset, inset), size(side, side))
 }
 
 #[derive(Clone)]
@@ -141,11 +131,17 @@ impl Workspace {
         let theme = theme::theme(cx);
         let onboarding = self.entry_page() == Some(onboarding::Page::FirstRun);
         let updating = self.update_indicator.read(cx).visible();
+        let mac = self.macos.as_ref();
+        let padding = window_frame::mac_title_padding(window);
         div()
             .id("title-bar")
             .debug_selector(|| "title-bar".into())
             .relative()
-            .h(ui::u(TITLE_BAR_HEIGHT))
+            .h(if mac.is_some() {
+                window_frame::mac_title_height(window)
+            } else {
+                ui::scaled(TITLE_BAR_HEIGHT, cx)
+            })
             .flex_none()
             .flex()
             .items_center()
@@ -186,37 +182,24 @@ impl Workspace {
                 }),
             )
             .on_click(|event, window, _| {
-                if event.click_count() == 2 && !cfg!(target_os = "windows") {
-                    window.zoom_window();
+                if event.click_count() == 2 {
+                    window_frame::double_click(window);
                 }
             })
             .on_mouse_down(MouseButton::Right, |event, window, _| {
                 window.show_window_menu(event.position);
             })
-            .when(!onboarding, |bar| {
+            .when(mac.is_some(), |bar| bar.pl(padding))
+            .when(!onboarding && mac.is_none(), |bar| {
                 bar.child(
                     div()
                         .id("window-title")
-                        .w(if cfg!(target_os = "macos") {
-                            px(
-                                if release_channel::CHANNEL == release_channel::Channel::Stable {
-                                    140.
-                                } else {
-                                    190.
-                                },
-                            )
-                        } else {
-                            ui::scaled(TITLE_BAR_HEIGHT, cx)
-                        })
+                        .w(ui::scaled(TITLE_BAR_HEIGHT, cx))
                         .flex_none()
                         .h_full()
                         .flex()
                         .items_center()
-                        .pl(if cfg!(target_os = "macos") {
-                            px(84.)
-                        } else {
-                            ui::scaled(APP_ICON_INSET, cx)
-                        })
+                        .pl(ui::scaled(APP_ICON_INSET, cx))
                         .text_size(ui::u(12.))
                         .text_color(rgb(theme.muted))
                         .child(self.title_bar_app_menu(APP_ICON_SIZE, window, cx)),
@@ -233,7 +216,12 @@ impl Workspace {
                         // Normally center across the whole window. When an update is
                         // ready, let the title shrink around the button and controls.
                         .when(!updating, |title| {
-                            title.absolute().left(ui::u(160.)).right(ui::u(160.))
+                            let inset = if mac.is_some() {
+                                padding
+                            } else {
+                                ui::scaled(160., cx)
+                            };
+                            title.absolute().left(inset).right(inset)
                         })
                         .when(updating, |title| title.flex_1().min_w_0())
                         .h_full()
@@ -242,11 +230,23 @@ impl Workspace {
                         .justify_center()
                         .text_size(ui::u(12.))
                         .text_color(rgb(theme.muted))
-                        .child(div().min_w_0().truncate().child(self.window_title(cx))),
+                        .when(mac.is_some(), |title| {
+                            title
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(ui::u(13.))
+                                .when(window.is_window_active(), |title| {
+                                    title.text_color(rgb(theme.text))
+                                })
+                        })
+                        .child(div().min_w_0().truncate().child(
+                            mac.map_or_else(|| self.window_title(cx), |mac| mac.title.clone()),
+                        )),
                 )
             })
             .child(self.update_indicator.clone())
-            .children(self.window_controls(window, cx))
+            .when(mac.is_none(), |bar| {
+                bar.children(self.window_controls(window, cx))
+            })
     }
 
     fn file_tab(

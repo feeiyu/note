@@ -35,6 +35,9 @@ fn main() -> anyhow::Result<()> {
             theme::init(cx);
             settings::init(cx);
             workspace::install_prompt_renderer(cx);
+            if cfg!(target_os = "macos") {
+                workspace::init_macos(cx);
+            }
             let bounds = Bounds::centered(None, size(px(1440.), px(920.)), cx);
             let session = workspace::Session::load();
             let restored_bounds = session
@@ -44,18 +47,10 @@ fn main() -> anyhow::Result<()> {
                 WindowOptions {
                     window_bounds: Some(restored_bounds),
                     window_min_size: Some(size(px(480.), px(320.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some(i18n::t!("workspace.window_title", app = ui::APP_NAME).into()),
-                        appears_transparent: true,
-                        ..Default::default()
-                    }),
-                    window_decorations: Some(WindowDecorations::Client),
-                    window_background: if cfg!(target_os = "linux") {
-                        WindowBackgroundAppearance::Transparent
-                    } else {
-                        WindowBackgroundAppearance::Opaque
-                    },
-                    ..ui::app_window_options()
+                    ..ui::window_frame::window_options(i18n::t!(
+                        "workspace.window_title",
+                        app = ui::APP_NAME
+                    ))
                 },
                 move |window, cx| {
                     theme::observe_system(window);

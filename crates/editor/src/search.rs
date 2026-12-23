@@ -874,7 +874,11 @@ impl Editor {
                 button(
                     "toggle-replace",
                     Icon::Replace,
-                    i18n::t!("search.toggle"),
+                    if cfg!(target_os = "macos") {
+                        i18n::t!("search.toggle_mac")
+                    } else {
+                        i18n::t!("search.toggle")
+                    },
                     self.search.replace,
                     false,
                 )

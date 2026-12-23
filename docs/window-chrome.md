@@ -18,7 +18,22 @@ Note 独立实现，不引入 Zed 的 workspace/UI 依赖。
 共享 SVG 资源由 `ui::UiAssets` 提供，由应用入口安装。应用入口不再直接依赖
 `editor`；窗口专用矢量控制符号仍由工作区绘制。
 
-## 窗口行为
+## macOS
+
+主窗口和设置窗口采用与 Zed 类似的做法。参考其
+[窗口配置](https://github.com/zed-industries/zed/blob/aed37547d8543000494fb69101c05daec5891068/crates/zed/src/zed.rs#L393-L411)、
+[标题栏事件处理](https://github.com/zed-industries/zed/blob/aed37547d8543000494fb69101c05daec5891068/crates/platform_title_bar/src/platform_title_bar.rs#L217-L278)
+和[系统菜单](https://github.com/zed-industries/zed/blob/aed37547d8543000494fb69101c05daec5891068/crates/zed/src/zed/app_menus.rs)。
+
+- 透明标题栏保留 AppKit 的红黄绿按钮。常规窗口为按钮预留 78 个逻辑像素，全屏时缩至 8。标题栏至少高 34 个逻辑像素，拖动空白区可移动窗口，双击遵循系统设置。
+- 活动文档的名称和路径同步到系统窗口。任一标签有未保存修改时，系统关闭按钮显示编辑状态。更新按钮仍在标题栏右侧，标题会在空间不足时截断。
+- [系统菜单](../crates/workspace/src/macos.rs)复用工作区命令，应用菜单提供关于、检查更新、设置、服务、隐藏和退出。标题栏不显示 Note 菜单图标。
+- `Cmd+H` 隐藏应用，`Cmd+Option+H` 隐藏其他应用，`Cmd+M` 最小化当前窗口，`Cmd+Q` 通过工作区正常关闭流程退出。设置窗口中的“关闭窗口”只关闭设置。
+
+可在 Linux 上运行 `cargo test --locked -p workspace macos::`，用 GPUI 测试窗口验证布局、菜单分发和退出确认。
+在 Mac 上还需检查原生按钮位置、全屏切换、双击偏好、菜单快捷键和窗口失焦效果。
+
+## Linux 和 Windows 窗口行为
 
 | 部分 | 行为 |
 | --- | --- |
@@ -30,7 +45,7 @@ Note 独立实现，不引入 Zed 的 workspace/UI 依赖。
 | 客户端外框 | 当前主题的 1px 边线、6px 圆角、8px 透明阴影/缩放区域；内容避开圆角，不盖住边线 |
 | 最大化与全屏 | 不绘制额外外框；全屏隐藏窗口控制按钮 |
 | 贴边窗口 | 按平台提供的 tiling 状态去掉相应边线、留白和缩放区域 |
-| 原生装饰 | 保留系统窗口边框；macOS 保留原生交通灯按钮 |
+| 原生装饰 | 保留系统窗口边框 |
 | 文件保护 | 关闭按钮仍经过未保存文件确认，不绕过 workspace 生命周期 |
 | 阅读位置 | 最大化、还原和调整宽度只使行布局缓存失效，不主动滚动到光标 |
 

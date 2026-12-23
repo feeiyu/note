@@ -61,6 +61,7 @@ pub struct Workspace {
     pub(super) tab_scroll: ScrollHandle,
     pub(super) pinned_scroll: ScrollHandle,
     pub(super) window_drag_pending: bool,
+    pub(super) macos: Option<super::macos::Chrome>,
     pub(super) app_menu_trigger_focus: FocusHandle,
     pub(super) app_menu: Option<super::app_menu::AppMenu>,
     pub(super) command_palette: Option<super::command_palette::Palette>,
@@ -121,6 +122,7 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             pinned_scroll: ScrollHandle::new(),
             window_drag_pending: false,
+            macos: super::macos::Chrome::new(cx),
             // Keep the welcome page's primary actions first in tab order.
             app_menu_trigger_focus: cx.focus_handle().tab_index(1).tab_stop(true),
             app_menu: None,
@@ -478,7 +480,10 @@ impl Workspace {
         }
         match intent {
             onboarding::Intent::Finish => {
-                if let Some(bounds) = self.onboarding_presentation.icon_bounds.get() {
+                // Only the client title bar has an icon to animate towards.
+                if self.macos.is_none()
+                    && let Some(bounds) = self.onboarding_presentation.icon_bounds.get()
+                {
                     self.onboarding_exit = Some((std::time::Instant::now(), bounds));
                     self.onboarding_presentation.exiting = true;
                     window.focus(&self.empty_focus, cx);
@@ -1460,6 +1465,9 @@ impl Render for Workspace {
             .and_then(|document| document.media_overlay(cx));
         self.docks.sync(self.menu_panels(cx), cx);
         self.sync_project_search(window, cx);
+        if self.macos.is_some() {
+            self.sync_macos(window, cx);
+        }
         let palette_open = self.command_palette.is_some();
         let content = div()
             .size_full()
@@ -1523,6 +1531,12 @@ impl Render for Workspace {
             .text_color(rgb(theme.text))
             .font(ui::font(cx))
             .text_size(ui::u(13.))
+            .when(self.macos.is_some(), |content| {
+                content
+                    .on_action(cx.listener(Self::macos_command))
+                    .on_action(cx.listener(Self::macos_window_command))
+                    .on_action(cx.listener(Self::macos_edit))
+            })
             .child(self.title_bar(window, cx))
             .children(self.app_menu_backdrop(cx))
             .children(self.command_palette_view(window, cx));

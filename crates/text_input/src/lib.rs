@@ -6,6 +6,18 @@ use text::Rope;
 
 mod multiline;
 
+/// Menu edits follow the focus chain, including search fields and comment drafts.
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = text_input, no_json)]
+pub enum Edit {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
 const TEXT_HEIGHT: f32 = 20.;
 
 /// Ctrl on Windows/Linux, Option on macOS. Do not treat AltGr or combined
@@ -250,6 +262,28 @@ impl TextInput {
         cx.notify();
     }
 
+    fn edit(&mut self, action: &Edit, cx: &mut Context<Self>) {
+        self.finish_composition();
+        let selection = self.selection();
+        match action {
+            Edit::SelectAll => self.select_all(cx),
+            Edit::Undo | Edit::Redo => self.history(*action == Edit::Redo, cx),
+            Edit::Copy | Edit::Cut => {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    self.text.slice(selection.clone()).to_string(),
+                ));
+                if *action == Edit::Cut {
+                    self.replace(selection, "", cx);
+                }
+            }
+            Edit::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.replace(selection, &text, cx);
+                }
+            }
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let command = key.modifiers.control || key.modifiers.platform;
@@ -290,21 +324,11 @@ impl TextInput {
         let word = word_modifier(key);
         let platform = key.modifiers.platform && !key.modifiers.control && !key.modifiers.alt;
         match key.key.as_str() {
-            "a" if command => self.select_all(cx),
+            "a" if command => self.edit(&Edit::SelectAll, cx),
             "z" | "y" if command => self.history(key.key == "y" || key.modifiers.shift, cx),
-            "c" | "x" if command => {
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    self.text.slice(selection.clone()).to_string(),
-                ));
-                if key.key == "x" {
-                    self.replace(selection, "", cx);
-                }
-            }
-            "v" if command => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.replace(selection, &text, cx);
-                }
-            }
+            "c" if command => self.edit(&Edit::Copy, cx),
+            "x" if command => self.edit(&Edit::Cut, cx),
+            "v" if command => self.edit(&Edit::Paste, cx),
             "left" | "right" | "home" | "end" | "up" | "down"
                 if !matches!(key.key.as_str(), "up" | "down")
                     || platform
@@ -496,6 +520,7 @@ impl Render for TextInput {
             .cursor(CursorStyle::IBeam)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|this, action: &Edit, _, cx| this.edit(action, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
