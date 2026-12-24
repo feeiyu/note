@@ -21,7 +21,7 @@ note help review edit
 
 ## 为当前用户全局安装技能
 
-在任意目录运行对应命令。安装一次后，同一用户的所有项目都可以使用该技能。
+点击标题栏左上角的 Note 图标，选择 **审查 → 安装 Skills → Codex / Claude Code / 其他智能体**。安装一次后，同一用户的所有项目都可以使用 `note-review`。也可以在任意目录运行对应命令。
 
 ```sh
 note skills install --agent codex
@@ -35,11 +35,13 @@ note skills install --agent generic
 | Claude Code | `~/.claude/skills/note-review/SKILL.md` | `CLAUDE_CONFIG_DIR` |
 | generic | `~/.agents/skills/note-review/SKILL.md` | 固定在用户主目录下 |
 
-自定义目录需为绝对路径，替代默认的 `~/.codex` 或 `~/.claude`。三者使用[同一份技能模板](../crates/note/skills/note-review/SKILL.md)。安装时记录当前 Note 可执行文件的绝对路径，避免换项目后误用其他同名命令。请使用长期保留的 Note 可执行文件进行安装。
+自定义目录需为绝对路径，替代默认的 `~/.codex` 或 `~/.claude`。三者使用[同一份技能模板](../crates/note/skills/note-review/SKILL.md)。安装时，每条命令都会写入当前 Note 可执行文件的绝对路径。Linux 和 macOS 使用 POSIX shell 语法，Windows 使用 PowerShell 语法。移动程序或切换发布通道后，请在目标版本中重新安装。
 
-安装结果返回实际路径。内容相同可重复执行，内容不同时会报错并保留已有文件。旧的项目级技能不会自动移除。
+安装结果会显示实际路径。内容相同时可以重复安装。内容不同时，命令行会保留原文件并报错，菜单会提供 **备份并更新** 选项。确认后，同一目录下的 `.bak` 文件会保留原内容。旧的项目级技能不会自动移除。
 
 ## 开始与读取
+
+在已命名的 Markdown 文档中选择 **审查 → 复制审查命令**，即可把命令交给智能体。没有审查会话时，命令会带上当前文件路径；已有会话时，命令会带上会话 ID 以继续审查。通过 **审查 → 当前评论** 返回评论列表，通过 **审查 → 全部审查改动** 查看本次审查的差异。
 
 ```sh
 note review ./draft.md
@@ -53,12 +55,14 @@ note review start ./draft.md
 
 | 命令 | 用途 |
 | --- | --- |
-| `note review resume "$s"` | 等待提交。处理中立即返回尚未回复的意见及讨论上下文，全部已回复时返回空数组。已完成时返回 `completed: true`。可用 `--no-wait` 立即查询。 |
+| `note review resume "$s"` | 等待提交。处理中立即返回待回复的意见及讨论上下文。没有待回复的意见时，返回空数组，`next_command` 给出结束本轮的命令。已完成时返回 `completed: true`。可用 `--no-wait` 立即查询。 |
 | `note review status "$s"` | 查看 `state`（reviewing、processing、completed）、轮次、未解决数和本轮待回复数。 |
 | `note review read "$s"` | 获取实时正文 `text`、正文版本 `document_revision`、保存状态和路径。 |
 | `note review list "$s" --pending` | 仅看本轮提交后仍待处理的请求。去掉 `--pending` 可看全部讨论，包括尚未提交的意见。 |
 | `note review changes "$s"` | 按顺序查看本机保留的修改记录、轮次、讨论、请求 ID 和作者。 |
 | `note review finish-round "$s" --round "$r"` | 检查本轮意见均已回复、解决或失效，归档本轮并交给用户复核。同一轮重复执行复用原结果。 |
+
+`submitted` 是提交时的讨论数，`total` 是会话当前的讨论数，`outstanding` 是本轮仍需回复的数量。比如提交一条讨论后又删除它，三者分别为 1、0、0。此时执行 `finish-round` 或在面板点击 **结束本轮** 即可回到复核，会话仍然保留。
 
 ## 添加评论、修改与回复
 

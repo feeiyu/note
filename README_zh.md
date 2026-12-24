@@ -5,19 +5,27 @@
 Note 是用 Rust 和 GPUI 构建的原生 Markdown 编辑器，不依赖 WebView。
 可以直接编辑渲染后的正文、切换到 Markdown 源码，也可以在内置白板上画图。
 
-- **Markdown 编辑**：支持文字格式、任务列表、可编辑表格和代码高亮。
-- **Markdown 对比** — 在文件树中选择两个 Markdown 文件，可在源码模式或所见即所得模式下对比。
-- **[本地历史](docs/local-history.md)** — 在文件时间线中记录草稿、对比版本，恢复后可以撤销。
-- **[PDF 导出](docs/markdown-editing.md#导出为-pdf)**：从标题栏「文件 → 导出为 PDF…」导出当前正文，包括未保存的修改，无需安装外部工具。
-- **[文档评论](docs/comments.md)**：选中原文发起讨论、回复或解决评论，Markdown 不插入任何标记。
-- **[原生 Vim 模式](docs/vim.md)**：支持 Normal、Insert 和 Visual 三种基本模式，以及多光标编辑。
-- **[Excalidraw 风格白板](docs/excalidraw.md)**：支持自由手绘、用箭头连接图形、添加文字和便签；白板可嵌入 Markdown 预览，原图仍可编辑。
+- **Markdown 编辑** — 支持文本格式、任务列表、表格编辑和代码高亮。
+- **[智能体审查（Agent Review）](docs/agent-cli.md)** — Codex 或 Claude Code 逐条回复，每条评论下可单独查看对应的修改差异。
+- **[本地历史](docs/local-history.md)** — 记录文件保存时的版本和智能体每轮修改的快照，可查看差异或恢复历史版本。
+- **Markdown 对比** — 在源码或渲染视图中对比文件、历史版本或智能体审查中的改动。
+- **[PDF 导出](docs/markdown-editing.md#导出为-pdf)** — 导出当前草稿，包含未保存的修改。
+- **[原生 Vim 模式](docs/vim.md)** — 支持普通、插入、可视模式和多光标编辑。
+- **[Excalidraw 风格白板](docs/excalidraw.md)** — 绘制图表，在 Markdown 中嵌入可编辑的白板。
 
 ## 应用截图
 
-Note 支持 Markdown 渲染，也可以选中段落添加评论。
+### Markdown 编辑
 
-![Vim 普通模式下渲染的 Markdown：左侧是大纲，正文包含流程图和公式，右侧是评论](docs/images/markdown-comments.png)
+![Vim 普通模式下的《潮汐观察笔记》，左侧显示文档大纲，正文包含 Mermaid 流程图、表格、公式和任务列表](docs/images/markdown-editing-zh.png)
+
+### [与智能体一起审查文档](docs/agent-cli.md)
+
+在标题栏选择 **审查 → 安装 Skills**，选中 Codex、Claude Code 或其他兼容的智能体。让智能体审查已打开的 Markdown 文档，选中段落添加评论，再点击 **提交**。智能体会逐条回复并直接修改当前草稿。你可以查看每处改动、继续追问，确认后再保存。
+
+![《海岸观察手册》中高亮的修改段落，右侧显示对应的评论、Codex 回复和查看改动按钮](docs/images/agent-review-zh.png)
+
+### 白板
 
 Note 支持 Excalidraw 白板。
 

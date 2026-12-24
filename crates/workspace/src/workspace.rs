@@ -886,6 +886,9 @@ impl Workspace {
                     EditorEvent::SubmitReview(session) => {
                         workspace.submit_review(editor.clone(), *session, cx)
                     }
+                    EditorEvent::FinishReviewRound { session, round } => {
+                        workspace.finish_review_round(editor, *session, *round, cx)
+                    }
                     EditorEvent::ReviewCompleted(session, snapshot) => {
                         if let Some(path) = editor.read(cx).path().map(ToOwned::to_owned) {
                             let (session, snapshot) = (*session, snapshot.clone());

@@ -287,6 +287,26 @@ impl Editor {
             .child(div().flex_1())
             .when_some(session.filter(|_| view.history.is_none()), |row, id| {
                 if let Some(r) = review.processing() {
+                    let outstanding = review.outstanding(r);
+                    if outstanding == 0 {
+                        let round = r.id;
+                        return row.child(
+                            review_button(
+                                "review-finish-round",
+                                Icon::Check,
+                                i18n::t!("comments.finish_round_short"),
+                                i18n::t!("comments.finish_round"),
+                                theme.accent,
+                                !inputs.writable,
+                            )
+                            .when(inputs.writable, |b| {
+                                b.on_click(cx.listener(move |e, _, w, cx| {
+                                    e.close_comment_menu(w, cx);
+                                    cx.emit(EditorEvent::FinishReviewRound { session: id, round });
+                                }))
+                            }),
+                        );
+                    }
                     let total = r.requests.len();
                     row.child(
                         div()
@@ -294,7 +314,7 @@ impl Editor {
                             .text_color(rgb(theme.muted))
                             .child(i18n::t!(
                                 "comments.processing",
-                                done = total - review.outstanding(r),
+                                done = total - outstanding,
                                 total = total
                             )),
                     )
@@ -535,7 +555,7 @@ impl Editor {
                         .on_click(cx.listener(move |e, _, w, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(format!(
                                 "{} review resume {id}",
-                                ui::CLI_NAME
+                                ui::cli_hint()
                             )));
                             e.close_comment_menu(w, cx);
                         })),

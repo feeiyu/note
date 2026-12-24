@@ -65,3 +65,29 @@ fn identity_matches_build_channel() {
     };
     assert_eq!((APP_NAME, DIRECTORY, APP_ID), identity);
 }
+
+/// A literal argument for the shell used in copied commands and installed skills.
+pub fn shell_argument(value: &str) -> String {
+    #[cfg(windows)]
+    let escaped = value.replace('\'', "''");
+    #[cfg(not(windows))]
+    let escaped = value.replace('\'', "'\\''");
+    format!("'{escaped}'")
+}
+
+pub fn cli_command() -> std::io::Result<String> {
+    let path = std::env::current_exe()?;
+    let path = path
+        .to_str()
+        .filter(|s| path.is_absolute() && !s.contains(['\n', '\r']))
+        .ok_or_else(|| {
+            std::io::Error::other("expected an absolute, single-line UTF-8 Note path")
+        })?;
+    let invocation = if cfg!(windows) { "& " } else { "" };
+    Ok(format!("{invocation}{}", shell_argument(path)))
+}
+
+/// A display hint should not turn an otherwise successful request into a failure.
+pub fn cli_hint() -> String {
+    cli_command().unwrap_or_else(|_| CLI_NAME.into())
+}

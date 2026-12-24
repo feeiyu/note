@@ -121,6 +121,10 @@ pub enum EditorEvent {
     ExternalChange,
     ReviewHistoryChanged,
     SubmitReview(note_comments::Uuid),
+    FinishReviewRound {
+        session: note_comments::Uuid,
+        round: note_comments::Uuid,
+    },
     ReviewCompleted(note_comments::Uuid, text::Snapshot),
     ReviewDiff {
         session: note_comments::Uuid,

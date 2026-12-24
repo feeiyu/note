@@ -49,7 +49,52 @@ fn failure(error: impl ToString) -> Value {
     json!({"success":false,"error":error.to_string()})
 }
 
+fn next_command(session: Uuid, ready_round: Option<Uuid>) -> String {
+    match ready_round {
+        Some(round) => format!(
+            "{} review finish-round {session} --round {round}",
+            ui::cli_hint()
+        ),
+        None => format!("{} review resume {session}", ui::cli_hint()),
+    }
+}
+
 impl Workspace {
+    pub(super) fn finish_review_round(
+        &mut self,
+        editor: &Entity<Editor>,
+        session_id: Uuid,
+        round_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = editor.read(cx).path().map(ToOwned::to_owned) else {
+            return;
+        };
+        let editor = editor.downgrade();
+        let request = Request::FinishRound {
+            session_id,
+            round_id,
+        };
+        cx.spawn(async move |workspace, cx| {
+            if let Err(error) = request
+                .run(&workspace, editor, path, Arc::default(), cx)
+                .await
+            {
+                workspace
+                    .update(cx, |w, cx| {
+                        let message = if error == "document_busy" {
+                            i18n::Message::new("comments.not_ready")
+                        } else {
+                            i18n::Message::new("timeline.failed").arg("error", error)
+                        };
+                        w.show_transient_notice(message, cx);
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn submit_review(
         &mut self,
         editor: Entity<Editor>,
@@ -262,8 +307,15 @@ impl Request {
         let mut result = json!({"session_id":session,"completed":completed,"waiting":!completed&&round.is_none(),
             "state":if completed {"completed"}else if round.is_some(){"processing"}else{"reviewing"},
             "round_number":current.rounds.len(),"round_id":round.map(|r|r.id)});
+        let mut ready_round = None;
+        if let Some(round) = round {
+            let outstanding = e.review().outstanding(round);
+            result["outstanding"] = json!(outstanding);
+            result["submitted"] = json!(round.requests.len());
+            ready_round = (outstanding == 0).then_some(round.id);
+        }
         if !completed {
-            result["next_command"] = format!("{} review resume {session}", ui::CLI_NAME).into();
+            result["next_command"] = next_command(session, ready_round).into();
         }
         if resume {
             if round.is_none() {
@@ -271,10 +323,6 @@ impl Request {
                 return result;
             }
             result["status"] = "submitted".into();
-        }
-        if let Some(round) = round {
-            result["outstanding"] = json!(e.review().outstanding(round));
-            result["submitted"] = json!(round.requests.len());
         }
         let mut open = 0;
         let mut total = 0;
@@ -334,9 +382,14 @@ impl Request {
         let active = e.review().active_session().map(|s| s.id);
         if matches!(self, Self::Start { .. }) {
             if let Some(id) = active {
+                let ready_round = e
+                    .review()
+                    .processing()
+                    .filter(|r| e.review().outstanding(r) == 0)
+                    .map(|r| r.id);
                 e.show_active_review(cx);
                 return Ok(Outcome::Done(
-                    json!({"session_id":id,"path":path,"reused":true,"next_command":format!("{} review resume {id}", ui::CLI_NAME)}),
+                    json!({"session_id":id,"path":path,"reused":true,"next_command":next_command(id, ready_round)}),
                 ));
             }
             let id = Uuid::new_v4();
@@ -670,7 +723,7 @@ impl Request {
                 editor
                     .update(cx, |e, cx| e.show_active_review(cx))
                     .map_err(closed)?;
-                let mut out = json!({"session_id":id,"path":path,"reused":false,"next_command":format!("{} review resume {id}", ui::CLI_NAME)});
+                let mut out = json!({"session_id":id,"path":path,"reused":false,"next_command":next_command(id, None)});
                 match history_job(workspace, cx, move |store| {
                     store.begin_session(&path, id, &before.rope.to_string())
                 })
@@ -772,7 +825,7 @@ enum Outcome {
 #[cfg(test)]
 mod tests {
     use super::{AddRequest, Change, Request, Store, Uuid, Value, Workspace, json};
-    use crate::comments_tests::click;
+    use crate::comments_tests::{click, hover};
     use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
     use std::sync::{Arc, atomic::AtomicBool};
 
@@ -846,6 +899,88 @@ mod tests {
             "cancelled"
         );
         assert!(!path.with_extension("md.comments.json").exists());
+    }
+
+    #[gpui::test]
+    fn deleting_the_last_submitted_thread_allows_finishing_the_round(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("review.md");
+        let root = dir.path().join("History");
+        std::fs::write(&path, "before").unwrap();
+        cx.update(theme::init);
+        let (w, v) = cx.add_window_view(|win, cx| {
+            let mut w = Workspace::new(vec![path.clone()], win, cx);
+            w.timeline = crate::timeline::Timeline::start(Store::at(root.clone()), cx);
+            w
+        });
+        v.simulate_resize(size(px(1100.), px(750.)));
+        v.run_until_parked();
+        let start = json!({"op":"start","path":path,"request_id":Uuid::new_v4()});
+        let started = call(&w, v, start.clone());
+        let session = started["session_id"].as_str().unwrap();
+        click(v, "title-app-icon");
+        click(v, "app_menu.review");
+        click(v, "app-menu-item-app_menu.copy_review");
+        let copied = v.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert_eq!(
+            copied,
+            format!("{} review resume {session}", ui::cli_hint())
+        );
+        let resume = json!({"op":"resume","session_id":session});
+        let read = call(&w, v, json!({"op":"read","session_id":session}));
+        let added = call(
+            &w,
+            v,
+            json!({"op":"add","session_id":session,
+            "request_id":Uuid::new_v4(),"author":"Agent","body":"Please revise",
+            "quote":"before","document_revision":read["document_revision"]}),
+        );
+        click(v, "review-submit");
+        let submitted = call(&w, v, resume.clone());
+        let round = submitted["round_id"].as_str().unwrap();
+        assert_eq!(submitted["outstanding"], 1);
+        assert!(v.debug_bounds("review-finish-round").is_none());
+
+        // Deleting the discussion must not discard an edit made before the reply.
+        let edit = call(
+            &w,
+            v,
+            json!({"op":"edit","session_id":session,"round_id":round,
+            "request_id":Uuid::new_v4(),"author":"Agent","document_revision":read["document_revision"],
+            "edits":[{"thread_id":added["thread_id"],"request_revision":1,"old_text":"before","new_text":"after"}]}),
+        );
+        assert_eq!(edit["success"], true, "{edit}");
+        hover(v, "comment-header-0");
+        click(v, "comment-delete-0");
+        v.simulate_prompt_answer(i18n::t!("comments.delete"));
+        v.run_until_parked();
+        let pending = call(&w, v, resume.clone());
+        assert_eq!(pending["submitted"], 1);
+        assert_eq!(pending["total"], 0);
+        assert_eq!(pending["outstanding"], 0);
+        assert_eq!(pending["threads"], json!([]));
+        let finish = format!(
+            "{} review finish-round {session} --round {round}",
+            ui::cli_hint()
+        );
+        assert_eq!(pending["next_command"], finish);
+        assert_eq!(call(&w, v, start)["next_command"], finish);
+        assert!(v.debug_bounds("review-complete").is_none());
+        click(v, "review-finish-round");
+        let waiting = call(&w, v, resume.clone());
+        assert_eq!(waiting["state"], "reviewing");
+        assert_eq!(waiting["waiting"], true);
+        let retry = call(
+            &w,
+            v,
+            json!({"op":"finish-round","session_id":session,"round_id":round}),
+        );
+        assert_eq!(retry["reused"], true);
+        let version = serde_json::from_value(retry["after_version_id"].clone()).unwrap();
+        assert_eq!(Store::at(root).read(version).unwrap(), "after");
+        click(v, "review-complete");
+        assert_eq!(call(&w, v, resume)["completed"], true);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "before");
     }
 
     #[gpui::test]

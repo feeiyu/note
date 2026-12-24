@@ -508,6 +508,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn review_menu_routes_comments_commands_and_agent_installations(cx: &mut TestAppContext) {
+        use crate::InstallReviewSkill;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Maya's notes.md");
+        std::fs::write(&path, "A passage").unwrap();
+        cx.update(theme::init);
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![path.clone()], window, cx));
+        visual.simulate_resize(size(px(1200.), px(850.)));
+        visual.run_until_parked();
+        let requested = std::rc::Rc::new(std::cell::Cell::new(None));
+        visual.update(|_, cx| {
+            let requested = requested.clone();
+            cx.subscribe(&workspace, move |_, agent: &InstallReviewSkill, _| {
+                requested.set(Some(*agent))
+            })
+            .detach();
+        });
+        for (item, agent) in [
+            ("app-menu-item-app_menu.codex", InstallReviewSkill::Codex),
+            ("app-menu-item-app_menu.claude", InstallReviewSkill::Claude),
+            (
+                "app-menu-item-app_menu.generic",
+                InstallReviewSkill::Generic,
+            ),
+        ] {
+            click(visual, "title-app-icon");
+            click(visual, "app_menu.review");
+            click(visual, "app-menu-item-app_menu.install_skills");
+            click(visual, item);
+            assert_eq!(requested.take(), Some(agent));
+        }
+        click(visual, "title-app-icon");
+        click(visual, "app_menu.review");
+        click(visual, "app-menu-item-app_menu.copy_review");
+        let copied = visual.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert_eq!(
+            copied,
+            format!(
+                "{} review start {}",
+                ui::cli_hint(),
+                release_channel::shell_argument(path.to_str().unwrap())
+            )
+        );
+        visual.simulate_keystrokes("ctrl-home shift-right");
+        click(visual, "title-app-icon");
+        click(visual, "app_menu.edit");
+        assert!(visual.debug_bounds("app-menu-item-comments.new").is_none());
+        click(visual, "app_menu.review");
+        click(visual, "app-menu-item-comments.new");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("comment-input").is_some());
+    }
+
+    #[gpui::test]
     fn immersive_writing_restores_modes_and_panels(cx: &mut TestAppContext) {
         use editor::WritingMode;
         cx.update(theme::init);

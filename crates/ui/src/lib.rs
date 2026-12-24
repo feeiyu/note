@@ -22,7 +22,7 @@ pub use interface::{
     PANEL_HEADER_HEIGHT, card_layout, configure, font, menu_item, menu_label, panel, panel_padding,
     scale, scaled, u, workspace_background,
 };
-pub use release_channel::{APP_NAME, CLI_NAME};
+pub use release_channel::{APP_NAME, cli_hint};
 
 /// Capture a divider or scrollbar drag even when the pointer leaves its bounds.
 pub enum DragEvent {

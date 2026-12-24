@@ -1,13 +1,12 @@
 mod review;
-mod skills;
 #[cfg(test)]
 mod tests;
 
+use crate::skills::{self, Skills};
 use anyhow::Result;
 use clap::{Parser, Subcommand, error::ErrorKind};
 use review::Review;
 use serde_json::{Value, json};
-use skills::Skills;
 use std::{io, path::PathBuf};
 use workspace::review_protocol::ReviewRequest;
 
@@ -91,7 +90,7 @@ fn run_review(request: ReviewRequest, wait: bool) -> Result<Value> {
     if matches!(request, ReviewRequest::Resume { .. }) && response["waiting"] != true {
         return Ok(response);
     }
-    eprintln!("{} review resume {session}", release_channel::CLI_NAME);
+    eprintln!("{} review resume {session}", release_channel::cli_hint());
     let resume = ReviewRequest::Resume {
         session_id: session.parse()?,
     };

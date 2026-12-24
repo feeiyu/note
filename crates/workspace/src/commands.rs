@@ -64,26 +64,37 @@ impl Global for BuildInfo {}
 pub struct CheckForUpdates;
 impl EventEmitter<CheckForUpdates> for Workspace {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallReviewSkill {
+    Codex,
+    Claude,
+    Generic,
+}
+impl EventEmitter<InstallReviewSkill> for Workspace {}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Category {
     File,
     Edit,
     Selection,
     Format,
+    Review,
     View,
     Go,
     Window,
     Help,
     Recent,
     Images,
+    InstallSkills,
 }
 
 impl Category {
-    pub const TOP_LEVEL: [Self; 8] = [
+    pub const TOP_LEVEL: [Self; 9] = [
         Self::File,
         Self::Edit,
         Self::Selection,
         Self::Format,
+        Self::Review,
         Self::View,
         Self::Go,
         Self::Window,
@@ -96,6 +107,8 @@ impl Category {
             Self::Edit => "app_menu.edit",
             Self::Selection => "app_menu.selection",
             Self::Format => "app_menu.format",
+            Self::Review => "app_menu.review",
+            Self::InstallSkills => "app_menu.install_skills",
             Self::View => "app_menu.view",
             Self::Go => "app_menu.go",
             Self::Window => "app_menu.window",
@@ -208,7 +221,6 @@ impl Category {
                 I::new("app_menu.find", Search(false)).binding().group(),
                 I::new("app_menu.replace", Search(true)).binding(),
                 I::new("project_search.title", ProjectSearch).key("mod+Shift+F"),
-                I::text("comments.new", TextCommand::AddComment).binding(),
             ],
             Self::Selection => vec![
                 I::edit(
@@ -254,6 +266,25 @@ impl Category {
                 I::text("editor.callout", TextCommand::InsertBlock(Block::Callout)),
                 I::text("editor.code_block", TextCommand::InsertBlock(Block::Code)),
                 I::text("editor.rule", TextCommand::InsertBlock(Block::Rule)),
+            ],
+            Self::Review => vec![
+                I::text("comments.new", TextCommand::AddComment).binding(),
+                I::new("comments.current", ShowComments),
+                I::new("app_menu.copy_review", CopyReviewInvocation).group(),
+                I::new("comments.session_changes", ReviewChanges),
+                I::new(
+                    Self::InstallSkills.label(),
+                    MenuAction::Submenu(Self::InstallSkills),
+                )
+                .group(),
+            ],
+            Self::InstallSkills => vec![
+                I::new("app_menu.codex", InstallSkill(InstallReviewSkill::Codex)),
+                I::new("app_menu.claude", InstallSkill(InstallReviewSkill::Claude)),
+                I::new(
+                    "app_menu.generic",
+                    InstallSkill(InstallReviewSkill::Generic),
+                ),
             ],
             Self::View => vec![
                 I::new("command_palette.title", ShowPalette).key("mod+Shift+P"),
@@ -455,6 +486,10 @@ pub(super) enum Command {
     SearchMatch(bool),
     ProjectSearch,
     TogglePanel(Panel),
+    ShowComments,
+    CopyReviewInvocation,
+    ReviewChanges,
+    InstallSkill(InstallReviewSkill),
     ShowPalette,
     ToggleCards,
     Fullscreen,
@@ -523,6 +558,10 @@ impl Command {
             Search(_) => text().is_some(),
             SearchMatch(_) => text().is_some_and(Editor::can_navigate_search),
             ProjectSearch => workspace.entry_page().is_none(),
+            ShowComments => text().is_some_and(Editor::is_markdown),
+            CopyReviewInvocation => text()
+                .is_some_and(|e| e.is_markdown() && e.path().and_then(|p| p.to_str()).is_some()),
+            ReviewChanges => text().is_some_and(|e| e.review().active_session().is_some()),
             TogglePanel(panel) => {
                 let kind = workspace.menu_panels(cx);
                 workspace.entry_page().is_none() && panel.available(kind)
@@ -637,6 +676,38 @@ impl Workspace {
                 }
             }
             ExportPdf => self.export_pdf(window, cx),
+            InstallSkill(agent) => cx.emit(agent),
+            ShowComments => {
+                if let Some(editor) = self.active_menu_document().and_then(DocumentView::text) {
+                    editor.update(cx, |e, cx| e.show_active_review(cx));
+                }
+            }
+            CopyReviewInvocation => {
+                if let Some(editor) = self.active_menu_document().and_then(DocumentView::text) {
+                    let e = editor.read(cx);
+                    let target = if let Some(session) = e.review().active_session() {
+                        format!("resume {}", session.id)
+                    } else if let Some(path) = e.path().and_then(|p| p.to_str()) {
+                        format!("start {}", release_channel::shell_argument(path))
+                    } else {
+                        return;
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                        "{} review {target}",
+                        ui::cli_hint()
+                    )));
+                    self.show_transient_notice(i18n::Message::new("app_menu.review_copied"), cx);
+                }
+            }
+            ReviewChanges => {
+                if let Some(session) = self
+                    .active_menu_document()
+                    .and_then(DocumentView::text)
+                    .and_then(|e| e.read(cx).review().active_session())
+                {
+                    self.show_review_diff(self.active, session.id, None, window, cx);
+                }
+            }
             Close(CloseScope::Current) => self.close_tab(self.active, window, cx),
             Close(scope) => self.close_tabs_action(&CloseTabs { scope }, window, cx),
             TogglePinTab => self.toggle_pin(self.active, cx),

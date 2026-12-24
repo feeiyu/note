@@ -5,19 +5,27 @@ English | [简体中文](README_zh.md)
 Note is a native Markdown editor built with Rust and GPUI, without a WebView.
 Write directly in the rendered document, switch to Markdown source, or sketch on a built-in whiteboard.
 
-- **Markdown editing** — format text, check off tasks, edit tables, and read code with syntax highlighting.
-- **Markdown Diff** — select two Markdown files in the file tree and compare them in source or WYSIWYG mode.
-- **[Local History](docs/local-history.md)** — use the file timeline to capture drafts, compare versions, and restore a snapshot as an undoable edit.
-- **[PDF export](docs/markdown-editing.md#导出为-pdf)** — choose **File → Export as PDF…** to export the current buffer, including unsaved edits. No external tools are required.
-- **[Review comments](docs/comments.md)** — select a passage, discuss it, and resolve the thread without adding markup to the document.
-- **[Native Vim mode](docs/vim.md)** — basic support for Normal, Insert, and Visual modes, with multi-cursor editing.
-- **[Excalidraw-style whiteboard](docs/excalidraw.md)** — sketch freely, connect shapes with arrows, and add text or sticky notes. Embed the editable drawing in a Markdown note.
+- **Markdown editing** — formatting, task lists, editable tables and syntax highlighting.
+- **[Agent Review](docs/agent-cli.md)** — review replies from Codex or Claude Code and inspect individual diffs directly from each comment.
+- **[Local History](docs/local-history.md)** — track saved file versions and each round of agent edits. View diffs or restore earlier versions.
+- **Markdown Diff** — compare files, Local History versions, or changes from Agent Review in source or rendered view.
+- **[PDF export](docs/markdown-editing.md#导出为-pdf)** — export the current draft, including unsaved edits.
+- **[Native Vim mode](docs/vim.md)** — use Normal, Insert and Visual modes with multiple cursors.
+- **[Excalidraw-style whiteboard](docs/excalidraw.md)** — sketch diagrams and embed editable drawings in Markdown.
 
 ## Inside Note
 
-Note renders Markdown and lets you comment on selected passages.
+### Markdown editing
 
-![Rendered Markdown in Vim Normal mode, with an outline on the left, a flowchart and formula in the document, and comments on the right](docs/images/markdown-comments.png)
+![Tide notebook in Vim Normal mode with a document outline, Mermaid flowchart, table, formula and task list](docs/images/markdown-editing.png)
+
+### [Review with an agent](docs/agent-cli.md)
+
+Choose **Review → Install Skills** and select Codex, Claude Code, or another compatible agent. Ask it to review the open Markdown file, then select passages, add comments and click **Submit**. The agent replies in each thread and edits the open draft. You can inspect each change, ask for another round and decide when to save.
+
+![Two comments and Codex replies beside the revised passages in a tide pool field guide](docs/images/agent-review.png)
+
+### Whiteboards
 
 Note supports Excalidraw whiteboards.
 

@@ -1,3 +1,4 @@
+use crate::prompt_when_available;
 use auto_update::Check;
 use gpui::{App, AsyncApp, PromptLevel, Task, WindowHandle};
 use release_channel::{CHANNEL, Channel};
@@ -248,27 +249,4 @@ async fn message(window: WindowHandle<Workspace>, detail: &str, cx: &mut AsyncAp
         cx,
     )
     .await;
-}
-
-/// An update (including an installation error) must not dismiss another dialog.
-async fn prompt_when_available(
-    handle: WindowHandle<Workspace>,
-    level: PromptLevel,
-    message: &str,
-    detail: &str,
-    buttons: &[&str],
-    cx: &mut AsyncApp,
-) -> Option<usize> {
-    loop {
-        if let Some(answer) = handle
-            .update(cx, |_, window, cx| {
-                (!window.has_active_prompt())
-                    .then(|| window.prompt(level, message, Some(detail), buttons, cx))
-            })
-            .ok()?
-        {
-            return answer.await.ok();
-        }
-        cx.background_executor().timer(Duration::from_secs(1)).await;
-    }
 }

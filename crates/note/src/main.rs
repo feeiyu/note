@@ -3,6 +3,7 @@
 
 mod cli;
 mod instance;
+mod skills;
 #[cfg(unix)]
 mod unix_ipc;
 mod updates;
@@ -83,6 +84,7 @@ fn main() -> anyhow::Result<()> {
                     })
                     .detach();
                     updates::start(window, cx);
+                    skills::register(window, cx);
                     cx.activate(true);
                 });
                 while let Ok(call) = calls.recv().await {
@@ -123,4 +125,29 @@ fn main() -> anyhow::Result<()> {
             .detach();
         });
     Ok(())
+}
+
+/// Background operations must not dismiss another dialog.
+async fn prompt_when_available(
+    handle: WindowHandle<Workspace>,
+    level: PromptLevel,
+    message: &str,
+    detail: &str,
+    buttons: &[&str],
+    cx: &mut AsyncApp,
+) -> Option<usize> {
+    loop {
+        if let Some(answer) = handle
+            .update(cx, |_, window, cx| {
+                (!window.has_active_prompt())
+                    .then(|| window.prompt(level, message, Some(detail), buttons, cx))
+            })
+            .ok()?
+        {
+            return answer.await.ok();
+        }
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(1))
+            .await;
+    }
 }

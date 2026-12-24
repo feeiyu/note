@@ -33,7 +33,7 @@ pub(super) fn click(visual: &mut VisualTestContext, selector: &'static str) {
     visual.run_until_parked();
 }
 
-fn hover(visual: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn hover(visual: &mut VisualTestContext, selector: &'static str) {
     let point = visual.debug_bounds(selector).unwrap().center();
     visual.simulate_mouse_move(point, None, Default::default());
     visual.run_until_parked();
