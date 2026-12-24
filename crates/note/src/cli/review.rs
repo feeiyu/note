@@ -1,10 +1,21 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
-use editor::ReviewEdit;
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::{fs, io::Read, path::PathBuf};
 use uuid::Uuid;
+use workspace::review_protocol::{
+    AddRequest, EditRequest, ReplyRequest, ReviewReplacement, ReviewReply, ReviewRequest,
+};
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditInput {
+    thread_id: Option<Uuid>,
+    request_revision: Option<u64>,
+    old_text: String,
+    new_text: String,
+}
 
 #[derive(Args)]
 pub(super) struct InputOptions {
@@ -34,6 +45,9 @@ pub(super) struct WriteOptions {
 
 #[derive(Args)]
 pub(super) struct Thread {
+    /// Submitted round UUID returned by start or resume
+    #[arg(long = "round", alias = "round-id", required_unless_present = "json")]
+    round_id: Option<Uuid>,
     /// Discussion UUID from 'note review list'
     #[arg(long, value_name = "UUID", required_unless_present = "json")]
     thread_id: Option<Uuid>,
@@ -42,10 +56,53 @@ pub(super) struct Thread {
     request_revision: Option<u64>,
 }
 
+#[derive(Args)]
+#[command(args_conflicts_with_subcommands = true, arg_required_else_help = true)]
+pub(super) struct Review {
+    /// Open Markdown file to review (equivalent to 'start PATH')
+    #[arg(value_hint=clap::ValueHint::FilePath)]
+    path: Option<PathBuf>,
+    /// Return the session immediately without waiting for submission
+    #[arg(long, requires = "path")]
+    no_wait: bool,
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+
+impl Review {
+    pub(super) fn waits(&self) -> bool {
+        match &self.action {
+            None => !self.no_wait,
+            Some(Action::Start { no_wait, .. } | Action::Resume { no_wait, .. }) => !*no_wait,
+            Some(Action::FinishRound { wait, .. }) => *wait,
+            _ => false,
+        }
+    }
+    pub(super) fn request(self, stdin: impl Read) -> Result<ReviewRequest> {
+        let action = if let Some(action) = self.action {
+            action
+        } else {
+            Action::Start {
+                path: self.path.context("missing PATH")?,
+                no_wait: self.no_wait,
+                input: InputOptions { json: false },
+                write: WriteOptions {
+                    request_id: None,
+                    author: None,
+                },
+            }
+        };
+        action.request(stdin)
+    }
+}
+
 #[derive(Subcommand)]
-pub(super) enum Review {
+enum Action {
     /// Start or reuse a review and include unresolved comments on the open file
     Start {
+        /// Return the session immediately without waiting for submission
+        #[arg(long)]
+        no_wait: bool,
         /// Path to the open file
         #[arg(value_hint = clap::ValueHint::FilePath)]
         path: PathBuf,
@@ -53,6 +110,25 @@ pub(super) enum Review {
         input: InputOptions,
         #[command(flatten)]
         write: WriteOptions,
+    },
+    /// Wait for a submission or resume processing an unfinished round
+    Resume {
+        #[command(flatten)]
+        session: Session,
+        /// Return immediately, including when still waiting
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Publish a single history version after answering the submitted requests
+    FinishRound {
+        #[command(flatten)]
+        session: Session,
+        /// Submitted round UUID returned by start or resume
+        #[arg(long = "round", alias = "round-id", required_unless_present = "json")]
+        round_id: Option<Uuid>,
+        /// Wait for the next submission or the end of the review
+        #[arg(long)]
+        wait: bool,
     },
     /// Show open and total discussion counts and completion status
     Status(Session),
@@ -62,7 +138,7 @@ pub(super) enum Review {
     List {
         #[command(flatten)]
         session: Session,
-        /// Only include discussions that need an agent response
+        /// Only unanswered requests from the submitted round
         #[arg(long)]
         pending: bool,
     },
@@ -95,9 +171,9 @@ Example:
     },
     /// Apply ordered text replacements to the live buffer without saving
     #[command(
-        after_help = r#"Supply --thread-id, --request-revision, --document-revision and --edits as flags or via --json.
+        after_help = r#"Supply --round, --thread-id, --request-revision, --document-revision and --edits as flags or via --json.
 Example:
-  note review edit "$SESSION" --thread-id "$THREAD" --request-revision 1 \
+  note review edit "$SESSION" --round "$ROUND" --thread-id "$THREAD" --request-revision 1 \
     --document-revision "$REV" --edits '[{"old_text": "Draft","new_text": "Final"}]'"#
     )]
     Edit {
@@ -109,16 +185,16 @@ Example:
         #[arg(long, value_name = "REV", required_unless_present = "json")]
         document_revision: Option<String>,
         /// Non-empty JSON array of old_text and new_text replacements
-        #[arg(long, value_name = "JSON", required_unless_present = "json", value_parser = parse_array::<ReviewEdit>)]
-        edits: Option<JsonArray<ReviewEdit>>,
+        #[arg(long, value_name = "JSON", required_unless_present = "json", value_parser = parse_array::<EditInput>)]
+        edits: Option<JsonArray<EditInput>>,
         #[command(flatten)]
         write: WriteOptions,
     },
     /// Reply to a discussion and optionally link edits for human review
     #[command(
-        after_help = r#"Supply --thread-id, --request-revision and --body as flags or via --json.
+        after_help = r#"Supply --round, --thread-id, --request-revision and --body as flags or via --json.
 Example:
-  note review reply "$SESSION" --thread-id "$THREAD" --request-revision 1 --body 'Done.'"#
+  note review reply "$SESSION" --round "$ROUND" --thread-id "$THREAD" --request-revision 1 --body 'Done.'"#
     )]
     Reply {
         #[command(flatten)]
@@ -173,17 +249,29 @@ impl Input {
             .with_context(|| format!("invalid '{key}'"))
     }
 
+    fn writer(&mut self, write: WriteOptions) -> Result<(Uuid, String)> {
+        let id = self
+            .optional("request_id", write.request_id)?
+            .unwrap_or_else(Uuid::new_v4);
+        let author = self
+            .optional("author", write.author)?
+            .unwrap_or_else(|| "Agent".into());
+        Ok((id, author))
+    }
+
     fn required<T: DeserializeOwned>(&mut self, key: &str, flag: Option<T>) -> Result<T> {
         self.optional(key, flag)?
             .with_context(|| format!("missing '{key}'"))
     }
 }
 
-impl Review {
-    pub(super) fn request(self, stdin: impl Read) -> Result<Value> {
+impl Action {
+    fn request(self, stdin: impl Read) -> Result<ReviewRequest> {
         let options = match &self {
             Self::Start { input, .. } => input,
             Self::Status(session)
+            | Self::Resume { session, .. }
+            | Self::FinishRound { session, .. }
             | Self::Read(session)
             | Self::Changes(session)
             | Self::List { session, .. }
@@ -196,35 +284,49 @@ impl Review {
         } else {
             Input(Map::new())
         };
-        let (mut request, write) = match self {
+        let request = match self {
             Self::Start { path, write, .. } => {
-                let path = fs::canonicalize(&path)
-                    .with_context(|| format!("cannot locate {}", path.display()))?;
+                let path = fs::canonicalize(&path).with_context(|| {
+                    let commands = Action::augment_subcommands(clap::Command::new("review"));
+                    let names = commands
+                        .get_subcommands()
+                        .map(|cmd| cmd.get_name())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "cannot locate {}. Expected a file path or one of {names}",
+                        path.display()
+                    )
+                })?;
                 ensure!(path.is_file(), "expected a named Markdown file");
-                let path = path.to_str().context("expected a UTF-8 path")?;
-                (json!({"op": "start", "path": path}), Some(write))
+                path.to_str().context("expected a UTF-8 path")?;
+                let (request_id, _) = input.writer(write)?;
+                ReviewRequest::Start { path, request_id }
             }
-            Self::Status(session) => (
-                json!({"op": "status", "session_id": session.session_id}),
-                None,
-            ),
-            Self::Read(session) => (
-                json!({"op": "read", "session_id": session.session_id}),
-                None,
-            ),
-            Self::Changes(session) => (
-                json!({"op": "changes", "session_id": session.session_id}),
-                None,
-            ),
-            Self::List { session, pending } => {
-                let pending = input
+            Self::Resume { session, .. } => ReviewRequest::Resume {
+                session_id: session.session_id,
+            },
+            Self::FinishRound {
+                session, round_id, ..
+            } => ReviewRequest::FinishRound {
+                session_id: session.session_id,
+                round_id: input.required("round_id", round_id)?,
+            },
+            Self::Status(session) => ReviewRequest::Status {
+                session_id: session.session_id,
+            },
+            Self::Read(session) => ReviewRequest::Read {
+                session_id: session.session_id,
+            },
+            Self::Changes(session) => ReviewRequest::Changes {
+                session_id: session.session_id,
+            },
+            Self::List { session, pending } => ReviewRequest::List {
+                session_id: session.session_id,
+                pending: input
                     .optional("pending", pending.then_some(true))?
-                    .unwrap_or_default();
-                (
-                    json!({"op": "list", "session_id": session.session_id, "pending": pending}),
-                    None,
-                )
-            }
+                    .unwrap_or_default(),
+            },
             Self::Add {
                 session,
                 document_revision,
@@ -234,15 +336,17 @@ impl Review {
                 body,
                 write,
             } => {
-                let request = json!({
-                    "op": "add", "session_id": session.session_id,
-                    "document_revision": input.required("document_revision", document_revision)?,
-                    "quote": input.required("quote", quote)?,
-                    "prefix": input.optional("prefix", prefix)?.unwrap_or_default(),
-                    "suffix": input.optional("suffix", suffix)?.unwrap_or_default(),
-                    "body": input.required("body", body)?,
-                });
-                (request, Some(write))
+                let (request_id, author) = input.writer(write)?;
+                ReviewRequest::Add(AddRequest {
+                    session_id: session.session_id,
+                    request_id,
+                    author,
+                    document_revision: input.required("document_revision", document_revision)?,
+                    quote: input.required("quote", quote)?,
+                    prefix: input.optional("prefix", prefix)?.unwrap_or_default(),
+                    suffix: input.optional("suffix", suffix)?.unwrap_or_default(),
+                    body: input.required("body", body)?,
+                })
             }
             Self::Edit {
                 session,
@@ -251,16 +355,36 @@ impl Review {
                 edits,
                 write,
             } => {
+                let (request_id, author) = input.writer(write)?;
                 let edits = input.required("edits", edits)?;
                 ensure!(!edits.is_empty(), "expected at least one edit");
-                let request = json!({
-                    "op": "edit", "session_id": session.session_id,
-                    "thread_id": input.required("thread_id", thread.thread_id)?,
-                    "request_revision": input.required("request_revision", thread.request_revision)?,
-                    "document_revision": input.required("document_revision", document_revision)?,
-                    "edits": edits,
-                });
-                (request, Some(write))
+                let thread_id = input.optional("thread_id", thread.thread_id)?;
+                let revision = input.optional("request_revision", thread.request_revision)?;
+                let edits = edits
+                    .into_iter()
+                    .map(|e| {
+                        Ok(ReviewReplacement {
+                            thread_id: e
+                                .thread_id
+                                .or(thread_id)
+                                .context("each edit requires thread_id")?,
+                            request_revision: e
+                                .request_revision
+                                .or(revision)
+                                .context("each edit requires request_revision")?,
+                            old_text: e.old_text,
+                            new_text: e.new_text,
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                ReviewRequest::Edit(EditRequest {
+                    session_id: session.session_id,
+                    request_id,
+                    author,
+                    round_id: input.required("round_id", thread.round_id)?,
+                    document_revision: input.required("document_revision", document_revision)?,
+                    edits,
+                })
             }
             Self::Reply {
                 session,
@@ -269,28 +393,38 @@ impl Review {
                 change_ids,
                 write,
             } => {
-                let request = json!({
-                    "op": "reply", "session_id": session.session_id,
-                    "thread_id": input.required("thread_id", thread.thread_id)?,
-                    "request_revision": input.required("request_revision", thread.request_revision)?,
-                    "body": input.required("body", body)?,
-                    "change_ids": input.optional("change_ids", change_ids)?.unwrap_or_default(),
-                });
-                (request, Some(write))
+                let (request_id, author) = input.writer(write)?;
+                let replies =
+                    if let Some(replies) = input.optional::<Vec<ReviewReply>>("replies", None)? {
+                        ensure!(!replies.is_empty(), "expected at least one reply");
+                        ensure!(
+                            thread.thread_id.is_none()
+                                && thread.request_revision.is_none()
+                                && body.is_none()
+                                && change_ids.is_none(),
+                            "cannot mix replies and single reply options"
+                        );
+                        replies
+                    } else {
+                        vec![ReviewReply {
+                            thread_id: input.required("thread_id", thread.thread_id)?,
+                            request_revision: input
+                                .required("request_revision", thread.request_revision)?,
+                            body: input.required("body", body)?,
+                            change_ids: input
+                                .optional("change_ids", change_ids)?
+                                .unwrap_or_default(),
+                        }]
+                    };
+                ReviewRequest::Reply(ReplyRequest {
+                    session_id: session.session_id,
+                    request_id,
+                    author,
+                    round_id: input.required("round_id", thread.round_id)?,
+                    replies,
+                })
             }
         };
-        if let Some(write) = write {
-            request["request_id"] = json!(
-                input
-                    .optional("request_id", write.request_id)?
-                    .unwrap_or_else(Uuid::new_v4)
-            );
-            request["author"] = json!(
-                input
-                    .optional("author", write.author)?
-                    .unwrap_or_else(|| "Agent".into())
-            );
-        }
         if let Some(key) = input.0.keys().next() {
             bail!("unexpected field '{key}'");
         }

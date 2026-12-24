@@ -19,22 +19,24 @@ use ui::Icon;
 struct ReviewTab {
     source: usize,
     file: String,
-    round: usize,
+    round: Option<usize>,
     edit: Option<usize>,
 }
 
 impl ReviewTab {
     fn suffix(&self) -> String {
-        match self.edit {
-            Some(edit) => format!("({edit}/{})", self.round),
-            None => format!("({})", self.round),
+        match (self.round, self.edit) {
+            (Some(round), Some(edit)) => format!("({edit}/{round})"),
+            (Some(round), None) => format!("({round})"),
+            (None, _) => format!("({})", t!("compare.review_session")),
         }
     }
 
     fn scope(&self) -> String {
-        match self.edit {
-            Some(edit) => t!("compare.review_edit", round = self.round, edit = edit),
-            None => t!("compare.review_round", round = self.round),
+        match (self.round, self.edit) {
+            (Some(round), Some(edit)) => t!("compare.review_edit", round = round, edit = edit),
+            (Some(round), None) => t!("compare.review_round", round = round),
+            (None, _) => t!("compare.review_session").into(),
         }
     }
 }
@@ -62,31 +64,23 @@ impl Input {
     ) -> [Self; 2] {
         // Keep real paths for relative media. Labels follow their snapshots
         // when swapping the two sides, independently of the layout.
-        let original = stored.path.unwrap_or_else(|| path.clone());
-        let (left, right, revised, after) = match stored.after {
-            Some(after) => (
-                "compare.review_before",
-                "compare.review_after",
-                original.clone(),
-                after,
-            ),
-            None => (
-                "compare.review_start",
-                "compare.review_current",
-                path,
-                current,
-            ),
+        let (left, right, after) = match stored.after {
+            Some(after) if stored.round_number.is_none() => {
+                ("compare.review_start", "compare.review_end", after)
+            }
+            Some(after) => ("compare.review_before", "compare.review_after", after),
+            None => ("compare.review_start", "compare.review_current", current),
         };
         [
             Self {
-                path: original,
+                path: path.clone(),
                 unsaved: false,
                 version: None,
                 review_label: Some(left),
                 snapshot: stored.before,
             },
             Self {
-                path: revised,
+                path,
                 unsaved: false,
                 version: None,
                 review_label: Some(right),
@@ -205,25 +199,22 @@ impl Workspace {
         else {
             return;
         };
-        let (Some(path), Some(current), Some(index)) = (
+        let (Some(path), Some(current)) = (
             editor.path().map(ToOwned::to_owned),
             editor.markdown_snapshot(),
-            editor
-                .review()
-                .sessions
-                .iter()
-                .position(|round| round.id == session),
         ) else {
             return;
         };
-
+        if !editor.review().sessions.iter().any(|s| s.id == session) {
+            return;
+        }
         let file = editor.display_name();
         let result = self.timeline.enqueue(move |store| {
             let stored = store.review_snapshots(&path, session, change)?;
             let tab = ReviewTab {
                 source,
                 file,
-                round: index + 1,
+                round: stored.round_number,
                 edit: stored.edit_number,
             };
             Ok((Input::review_pair(stored, path, current), tab))
@@ -900,13 +891,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn review_comparison_uses_the_buffer_only_for_a_whole_round(cx: &mut TestAppContext) {
+    fn review_comparison_uses_the_buffer_only_for_an_active_session(cx: &mut TestAppContext) {
         cx.update(theme::init);
-        let pair = |after| {
+        let pair = |after: Option<text::Snapshot>| {
             super::Input::review_pair(
                 crate::local_history::review::Snapshots {
-                    edit_number: None,
-                    path: Some("draft.md".into()),
+                    round_number: after.is_some().then_some(1),
+                    edit_number: after.is_some().then_some(1),
                     before: input("draft.md", "# Original").snapshot,
                     after,
                 },
@@ -926,7 +917,7 @@ mod tests {
         view.read_with(visual, |v, _| {
             assert!(v.split && !v.source);
             assert_eq!(v.inputs[1].snapshot.rope, "# Edited");
-            assert_eq!(v.inputs[1].path, std::path::Path::new("draft.md"));
+            assert_eq!(v.inputs[1].path, std::path::Path::new("renamed.md"));
             assert_eq!(v.diff.counts, [1, 1]);
         });
         click(visual, "compare.unified");
@@ -956,15 +947,15 @@ mod tests {
                 let tab = super::ReviewTab {
                     source: 0,
                     file: "draft.md".into(),
-                    round: 2,
+                    round: Some(2),
                     edit,
                 };
                 let pair = super::Input::review_pair(
                     crate::local_history::review::Snapshots {
+                        round_number: Some(2),
                         edit_number: edit,
-                        path: Some("old-name.md".into()),
                         before: input("", "before").snapshot,
-                        after: edit.map(|_| input("", "after").snapshot),
+                        after: Some(input("", "after").snapshot),
                     },
                     "draft.md".into(),
                     input("", "current").snapshot,
@@ -980,7 +971,7 @@ mod tests {
             };
             assert_eq!(
                 diff.read(cx).tab_tooltip(),
-                "draft.md · Round 2 changes\nReview start <--> Current"
+                "draft.md · Round 2 changes\nBefore edit <--> After edit"
             );
         });
         click(visual, "file-tab-0");
@@ -1047,7 +1038,7 @@ mod tests {
             let super::DocumentView::Compare(diff) = &w.tabs[0].editor else {
                 panic!()
             };
-            assert_eq!(diff.read(cx).inputs[1].snapshot.rope, "current");
+            assert_eq!(diff.read(cx).inputs[1].snapshot.rope, "after");
         });
     }
 

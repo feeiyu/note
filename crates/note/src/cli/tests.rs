@@ -8,7 +8,7 @@ fn review(op: &str, target: &str, options: &[&str], stdin: impl io::Read) -> Res
     let Some(Command::Review(action)) = Cli::try_parse_from(args)?.command else {
         panic!("expected a review command");
     };
-    action.request(stdin)
+    Ok(serde_json::to_value(action.request(stdin)?)?)
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn review_flags_work_before_and_after_the_session() {
         panic!()
     };
     assert_eq!(
-        action.request(io::empty()).unwrap(),
+        serde_json::to_value(action.request(io::empty()).unwrap()).unwrap(),
         review("list", ID, &["--pending"], io::empty()).unwrap()
     );
     assert!(
@@ -52,6 +52,8 @@ fn review_flags_work_before_and_after_the_session() {
         .is_err()
     );
     let flags = [
+        "--round",
+        ID,
         "--thread-id",
         ID,
         "--request-revision=1",
@@ -60,8 +62,11 @@ fn review_flags_work_before_and_after_the_session() {
         r#"[{"old_text":"abc","new_text":"xyz"}]"#,
     ];
     let edit = review("edit", ID, &flags, io::empty()).unwrap();
-    assert_eq!(edit["edits"], json!([{"old_text":"abc","new_text":"xyz"}]));
-    assert_eq!(edit["request_revision"], 1);
+    assert_eq!(
+        edit["edits"],
+        json!([{"old_text":"abc","new_text":"xyz","thread_id":ID,"request_revision":1}])
+    );
+    assert!(edit.get("request_revision").is_none());
 }
 
 const ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -101,7 +106,7 @@ fn add_combines_flags_and_stdin_without_overriding_fields() {
 #[test]
 fn preserves_edits_and_typed_revisions() {
     let input = json!({
-        "thread_id": ID, "document_revision": "unsaved", "request_id": ID,
+        "round_id":ID,"thread_id": ID, "document_revision": "unsaved", "request_id": ID,
         "edits": [{"old_text":"旧\n文","new_text":"新\n文"},{"old_text":"x","new_text":""}]
     });
     let options = &["--json", "--request-revision", "2"];
@@ -120,15 +125,21 @@ fn preserves_edits_and_typed_revisions() {
     };
     let before_session = action.request(input.to_string().as_bytes()).unwrap();
     let edit = review("edit", ID, options, input.to_string().as_bytes()).unwrap();
-    assert_eq!(before_session, edit);
-    assert_eq!(edit["edits"], input["edits"]);
-    assert_eq!(edit["request_revision"], 2);
+    assert_eq!(serde_json::to_value(before_session).unwrap(), edit);
+    for (i, item) in edit["edits"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(item["old_text"], input["edits"][i]["old_text"]);
+        assert_eq!(item["new_text"], input["edits"][i]["new_text"]);
+        assert_eq!(item["thread_id"], ID);
+        assert_eq!(item["request_revision"], 2);
+    }
     assert_eq!(edit["request_id"], ID);
     assert_eq!(edit["author"], "Agent");
     let reply = review(
         "reply",
         ID,
         &[
+            "--round",
+            ID,
             "--thread-id",
             ID,
             "--request-revision",
@@ -141,7 +152,7 @@ fn preserves_edits_and_typed_revisions() {
         io::empty(),
     )
     .unwrap();
-    assert_eq!(reply["change_ids"], json!([ID]));
+    assert_eq!(reply["replies"][0]["change_ids"], json!([ID]));
     assert!(review("edit", ID, &["--json"], input.to_string().as_bytes()).is_err());
     assert!(
         review(
@@ -152,4 +163,70 @@ fn preserves_edits_and_typed_revisions() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn short_start_resume_and_finish_wait_only_when_requested() {
+    let file = tempfile::Builder::new().suffix(".md").tempfile().unwrap();
+    let path = file.path().to_str().unwrap();
+    for (args, wait, op) in [
+        (vec![path], true, "start"),
+        (vec![path, "--no-wait"], false, "start"),
+        (vec!["start", path], true, "start"),
+        (vec!["start", path, "--no-wait"], false, "start"),
+        (vec!["resume", ID], true, "resume"),
+        (vec!["resume", ID, "--no-wait"], false, "resume"),
+        (
+            vec!["finish-round", ID, "--round", ID],
+            false,
+            "finish-round",
+        ),
+        (
+            vec!["finish-round", ID, "--round", ID, "--wait"],
+            true,
+            "finish-round",
+        ),
+    ] {
+        let cli = Cli::try_parse_from(["note", "review"].into_iter().chain(args)).unwrap();
+        let Some(Command::Review(action)) = cli.command else {
+            panic!()
+        };
+        assert_eq!(action.waits(), wait);
+        let request = serde_json::to_value(action.request(io::empty()).unwrap()).unwrap();
+        assert_eq!(request["op"], op);
+        if op == "start" {
+            assert_eq!(request["path"], json!(file.path().canonicalize().unwrap()));
+        } else {
+            assert_eq!(request["session_id"], ID);
+        }
+    }
+}
+
+#[test]
+fn single_and_batch_inputs_share_one_wire_format() {
+    let item = json!({"thread_id":ID,"request_revision":2,"body":"done"});
+    let mut single = item.clone();
+    single["round_id"] = json!(ID);
+    let batch = json!({"round_id":ID,"replies":[item]});
+    let parse = |body: Value| {
+        review(
+            "reply",
+            ID,
+            &["--json", "--request-id", ID],
+            body.to_string().as_bytes(),
+        )
+    };
+    let canonical = parse(batch.clone()).unwrap();
+    assert_eq!(parse(single).unwrap(), canonical);
+    let serialized = serde_json::to_vec(&canonical).unwrap();
+    assert!(matches!(
+        serde_json::from_slice::<ReviewRequest>(&serialized).unwrap(),
+        ReviewRequest::Reply(_)
+    ));
+    let mut mixed = batch;
+    mixed["body"] = json!("other");
+    assert!(parse(mixed).is_err());
+    let mut invalid = canonical;
+    invalid["thread_id"] = json!(ID);
+    assert!(serde_json::from_value::<ReviewRequest>(invalid).is_err());
 }

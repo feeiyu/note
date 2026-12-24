@@ -24,8 +24,17 @@ fn write(session: &mut Session, change: Change) -> io::Result<Option<MessageKey>
     session.finish_write(result).map(|(_, posted)| posted)
 }
 
+fn respond(s: &mut Session, thread: Uuid, reply: Comment) -> io::Result<MessageKey> {
+    let id = s.review().active_session().unwrap().id;
+    let round = Uuid::new_v4();
+    write(s, Change::Submit(id, round))?;
+    let posted = write(s, Change::Respond(round, vec![(thread, reply)], [1; 32]))?.unwrap();
+    write(s, Change::FinishRound(round, round))?;
+    Ok(posted)
+}
+
 #[test]
-fn empty_round_persists_and_the_edit_guard_tracks_its_disk_baseline() {
+fn empty_session_persists_and_the_edit_guard_tracks_its_disk_baseline() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.md.comments.json");
     let mut session = Session::default();
@@ -96,7 +105,8 @@ fn start_adopts_open_discussions_with_replies_but_skips_resolved_ones() {
     assert_eq!(session.review().threads, expected);
     assert!(write(&mut session, Change::Start(Uuid::new_v4())).is_err());
     assert!(write(&mut session, Change::Reply(old.thread, agent(Some(1)))).is_err());
-    write(&mut session, Change::Reply(old.thread, agent(Some(2)))).unwrap();
+    assert!(write(&mut session, Change::Reply(old.thread, agent(Some(2)))).is_err());
+    respond(&mut session, old.thread, agent(Some(2))).unwrap();
     write(&mut session, Change::Status(old.thread, Status::Resolved)).unwrap();
     let root = write(&mut session, Change::Add(1..2, agent(None)))
         .unwrap()
@@ -134,10 +144,7 @@ fn only_a_response_to_the_current_request_can_mark_it_processed() {
     assert_eq!(state(&session), (1, Pending));
     let mut response = agent(Some(1));
     response.change_ids = vec![Uuid::new_v4()];
-    let key = write(&mut session, Change::Reply(t, response.clone()))
-        .unwrap()
-        .unwrap();
-    assert!(write(&mut session, Change::Reply(t, response)).is_err());
+    let key = respond(&mut session, t, response).unwrap();
     assert!(write(&mut session, Change::Edit(key, "edit".into())).is_err());
     assert!(write(&mut session, Change::Delete(Delete::Reply(key))).is_err());
     write(&mut session, Change::Edit(root, human().body)).unwrap();
@@ -148,10 +155,23 @@ fn only_a_response_to_the_current_request_can_mark_it_processed() {
         .unwrap()
         .unwrap();
     assert_eq!(state(&session), (2, NeedsFollowUp));
+    let round = Uuid::new_v4();
+    write(&mut session, Change::Submit(id, round)).unwrap();
     for revision in [None, Some(1), Some(3)] {
-        assert!(write(&mut session, Change::Reply(t, agent(revision))).is_err());
+        assert!(
+            write(
+                &mut session,
+                Change::Respond(round, vec![(t, agent(revision))], [2; 32])
+            )
+            .is_err()
+        );
     }
-    write(&mut session, Change::Reply(t, agent(Some(2)))).unwrap();
+    write(
+        &mut session,
+        Change::Respond(round, vec![(t, agent(Some(2)))], [2; 32]),
+    )
+    .unwrap();
+    write(&mut session, Change::FinishRound(round, round)).unwrap();
     assert_eq!(state(&session), (2, AwaitingReview));
     write(&mut session, Change::Edit(root, "new request".into())).unwrap();
     assert_eq!(state(&session), (3, NeedsFollowUp));
@@ -175,7 +195,7 @@ fn only_a_response_to_the_current_request_can_mark_it_processed() {
 }
 
 #[test]
-fn completed_requests_stay_frozen_across_later_rounds_and_checkpoints() {
+fn completed_requests_stay_frozen_across_later_sessions_and_checkpoints() {
     let mut session = Session::default();
     let id = Uuid::new_v4();
     write(&mut session, Change::Start(id)).unwrap();
@@ -215,7 +235,7 @@ fn reject_inconsistent_session_and_reply_metadata() {
     let root = write(&mut session, Change::Add(0..1, human()))
         .unwrap()
         .unwrap();
-    write(&mut session, Change::Reply(root.thread, agent(Some(1)))).unwrap();
+    respond(&mut session, root.thread, agent(Some(1))).unwrap();
     let invalid = |mutate: fn(&mut note_comments::Review)| {
         let mut file = session.review().as_ref().clone();
         mutate(&mut file);
@@ -246,8 +266,11 @@ fn freeze_the_live_selection_when_completing_before_save() {
         .unwrap();
     let replacement = Rope::from_str("改写bc");
     session.set_review_location(root.thread, Some(0.."改写".len()));
+    let round = Uuid::new_v4();
     for change in [
-        Change::Reply(root.thread, agent(Some(1))),
+        Change::Submit(id, round),
+        Change::Respond(round, vec![(root.thread, agent(Some(1)))], [1; 32]),
+        Change::FinishRound(round, round),
         Change::Status(root.thread, Status::Resolved),
         Change::Complete(id),
     ] {
@@ -264,7 +287,7 @@ fn freeze_the_live_selection_when_completing_before_save() {
 }
 
 #[test]
-fn reopening_a_skipped_comment_joins_the_active_round() {
+fn reopening_a_skipped_comment_joins_the_active_session() {
     let mut session = Session::default();
     let root = write(&mut session, Change::Add(0..1, human()))
         .unwrap()
@@ -275,7 +298,7 @@ fn reopening_a_skipped_comment_joins_the_active_round() {
     assert_eq!(session.review().threads[0].session_id, None);
     write(&mut session, Change::Status(root.thread, Status::Open)).unwrap();
     assert_eq!(session.review().threads[0].session_id, Some(id));
-    write(&mut session, Change::Reply(root.thread, agent(Some(1)))).unwrap();
+    respond(&mut session, root.thread, agent(Some(1))).unwrap();
     assert_eq!(
         session.review().threads[0].processing_status(),
         ProcessingStatus::AwaitingReview
@@ -283,7 +306,7 @@ fn reopening_a_skipped_comment_joins_the_active_round() {
 }
 
 #[test]
-fn deleting_a_round_requires_completion_and_preserves_the_active_round() {
+fn deleting_a_session_requires_completion_and_preserves_the_active_session() {
     let mut session = Session::default();
     let first = Uuid::new_v4();
     let next = Uuid::new_v4();
@@ -292,7 +315,7 @@ fn deleting_a_round_requires_completion_and_preserves_the_active_round() {
         .unwrap()
         .unwrap()
         .thread;
-    assert!(write(&mut session, Change::Delete(Delete::Round(first))).is_err());
+    assert!(write(&mut session, Change::Delete(Delete::Session(first))).is_err());
     write(&mut session, Change::Status(thread, Status::Resolved)).unwrap();
     write(&mut session, Change::Complete(first)).unwrap();
     write(&mut session, Change::Start(next)).unwrap();
@@ -300,7 +323,7 @@ fn deleting_a_round_requires_completion_and_preserves_the_active_round() {
         .unwrap()
         .unwrap()
         .thread;
-    write(&mut session, Change::Delete(Delete::Round(first))).unwrap();
+    write(&mut session, Change::Delete(Delete::Session(first))).unwrap();
     assert_eq!(session.review().active_session().unwrap().id, next);
     assert_eq!(session.review().threads.len(), 1);
     assert_eq!(session.review().threads[0].id, current);
@@ -308,7 +331,67 @@ fn deleting_a_round_requires_completion_and_preserves_the_active_round() {
     assert!(session.locations().contains_key(&current));
     write(&mut session, Change::Status(current, Status::Resolved)).unwrap();
     write(&mut session, Change::Complete(next)).unwrap();
-    write(&mut session, Change::Delete(Delete::Round(next))).unwrap();
+    write(&mut session, Change::Delete(Delete::Session(next))).unwrap();
     assert_eq!(session.review().version, 1);
     assert!(session.review().is_empty());
+}
+
+#[test]
+fn submissions_freeze_revisions_and_replies_commit_as_a_batch() -> io::Result<()> {
+    let mut session = Session::default();
+    let id = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    write(&mut session, Change::Start(id))?;
+    assert!(write(&mut session, Change::Submit(id, first)).is_err());
+    let a = write(&mut session, Change::Add(0..1, human()))?
+        .unwrap()
+        .thread;
+    let b = write(&mut session, Change::Add(1..2, human()))?
+        .unwrap()
+        .thread;
+    write(&mut session, Change::Submit(id, first))?;
+    assert_eq!(session.review().version, 3);
+    assert!(write(&mut session, Change::Submit(id, Uuid::new_v4())).is_err());
+    let c = write(&mut session, Change::Add(2..3, human()))?
+        .unwrap()
+        .thread;
+    write(&mut session, Change::Reply(b, human()))?;
+    let answer = |t| {
+        Change::Respond(
+            first,
+            vec![(a, agent(Some(1))), (t, agent(Some(1)))],
+            [0; 32],
+        )
+    };
+    for t in [b, c] {
+        assert!(write(&mut session, answer(t)).is_err());
+        assert_eq!(session.review().threads[0].comments.len(), 1);
+    }
+    assert!(write(&mut session, Change::FinishRound(first, first)).is_err());
+    write(
+        &mut session,
+        Change::Respond(first, vec![(a, agent(Some(1)))], [0; 32]),
+    )?;
+    write(&mut session, Change::FinishRound(first, first))?;
+    write(&mut session, Change::Status(a, Status::Resolved))?;
+    let second = Uuid::new_v4();
+    write(&mut session, Change::Submit(id, second))?;
+    let round = session.review().processing().unwrap();
+    assert_eq!(
+        round
+            .requests
+            .iter()
+            .map(|q| (q.thread_id, q.request_revision))
+            .collect::<Vec<_>>(),
+        [(b, 2), (c, 1)]
+    );
+    for thread in [b, c] {
+        write(&mut session, Change::Status(thread, Status::Resolved))?;
+    }
+    assert!(write(&mut session, Change::Complete(id)).is_err());
+    write(&mut session, Change::FinishRound(second, second))?;
+    write(&mut session, Change::Complete(id))?;
+    write(&mut session, Change::Delete(Delete::Session(id)))?;
+    assert_eq!(session.review().version, 1);
+    Ok(())
 }

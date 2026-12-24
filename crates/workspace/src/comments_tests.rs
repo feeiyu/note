@@ -25,7 +25,7 @@ fn elapse(visual: &mut VisualTestContext, millis: u64) {
     visual.run_until_parked();
 }
 
-fn click(visual: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let button = visual
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} not visible"));
@@ -110,12 +110,15 @@ fn panel_can_comment_on_unsaved_edits_without_saving_markdown(cx: &mut TestAppCo
     visual.simulate_keystrokes("ctrl-end");
     visual.simulate_input(" 新文");
     click(visual, "toggle-comments");
-    assert!(visual.debug_bounds("comment-new").is_none());
+    let add = visual.debug_bounds("comment-new").unwrap();
+    click(visual, "comment-new");
+    assert!(visual.debug_bounds("comment-input").is_none());
+    assert!(visual.debug_bounds("comments-notice").is_none());
     let filter = visual.debug_bounds("comments-filter").unwrap();
 
     editor.update_in(visual, |e, w, cx| w.focus(&e.focus_handle(), cx));
     visual.simulate_keystrokes("shift-left shift-left");
-    let add = visual.debug_bounds("comment-new").unwrap();
+    assert_eq!(visual.debug_bounds("comment-new").unwrap(), add);
     assert!(filter.right() <= add.left());
     assert_eq!(visual.debug_bounds("comments-filter").unwrap(), filter);
     click(visual, "comment-new");
@@ -132,7 +135,7 @@ fn panel_can_comment_on_unsaved_edits_without_saving_markdown(cx: &mut TestAppCo
     editor.update_in(visual, |e, w, cx| w.focus(&e.focus_handle(), cx));
     visual.simulate_keystrokes("right ctrl-s");
     visual.run_until_parked();
-    assert!(visual.debug_bounds("comment-new").is_none());
+    assert_eq!(visual.debug_bounds("comment-new").unwrap(), add);
     let rope = text::Rope::from_str(&fs::read_to_string(&path).unwrap());
     assert_eq!(rope, "disk 新文");
     assert_eq!(
@@ -642,9 +645,9 @@ fn cached_card_follows_a_shifted_quote_and_redraws_when_its_text_changes(cx: &mu
     let projections = stats(visual).1;
     click(visual, "comments-filter");
     click(visual, "review-pending");
-    assert!(visual.debug_bounds("comment-new").is_none());
+    let add = visual.debug_bounds("comment-new").unwrap();
     editor.update(visual, |e, cx| e.restore_view(8, 7, false, cx));
-    assert!(visual.debug_bounds("comment-new").is_some());
+    assert_eq!(visual.debug_bounds("comment-new").unwrap(), add);
     editor.update(visual, |e, cx| e.lock_path_operation(cx));
     editor.update(visual, |e, cx| e.finish_path_operation(None, cx));
     visual.run_until_parked();
@@ -1005,6 +1008,7 @@ fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppC
     let root = Comment::local("Remove this".into());
     review.version = 2;
     review.sessions.push(ReviewSession {
+        rounds: vec![],
         id: Uuid::new_v4(),
         started_at: root.created_at,
         completed_at: None,
@@ -1034,8 +1038,8 @@ fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppC
     storage::write(&sidecar, &review, None).unwrap();
     let history = dir.path().join("History");
     let store = crate::local_history::Store::at(history.clone());
-    let round = review.sessions[0].id;
-    store.record_review(&path, round, "old lost", None).unwrap();
+    let session = review.sessions[0].id;
+    store.begin_session(&path, session, "old lost").unwrap();
     cx.update(theme::init);
     let (_, visual) = cx.add_window_view(|win, cx| {
         let mut w = Workspace::new(vec![path.clone()], win, cx);
@@ -1047,9 +1051,16 @@ fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppC
     click(visual, "toggle-comments");
     let header = visual.debug_bounds("comments-panel-header").unwrap();
     assert_eq!(header.size.height, px(ui::PANEL_HEADER_HEIGHT));
-    for button in ["comments-filter", "review-round-diff", "comments-more"] {
+    for button in [
+        "comments-filter",
+        "review-submit",
+        "review-session-diff",
+        "comments-more",
+    ] {
         assert!(header.contains(&visual.debug_bounds(button).unwrap().center()));
     }
+    let submit = visual.debug_bounds("review-submit").unwrap();
+    assert!(submit.right() < visual.debug_bounds("review-session-diff").unwrap().left());
     assert!(visual.debug_bounds("review-complete").is_none());
     click(visual, "comments-filter");
     click(visual, "review-awaiting");
@@ -1058,7 +1069,14 @@ fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppC
     click(visual, "comments-filter");
     click(visual, "review-all");
     click(visual, "comments-more");
-    assert!(visual.debug_bounds("review-copy-id").is_some());
+    assert!(visual.debug_bounds("review-resume").is_some());
+    for duplicate in [
+        "review-all-changes",
+        "review-menu-complete",
+        "review-copy-id",
+    ] {
+        assert!(visual.debug_bounds(duplicate).is_none());
+    }
     visual.simulate_keystrokes("escape");
     assert!(visual.debug_bounds("comments-menu").is_none());
     hover(visual, "document-surface");
@@ -1100,6 +1118,12 @@ fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppC
     assert!(visual.debug_bounds("comment-edit-1").is_none());
     assert!(visual.debug_bounds("comment-reply-1").is_some());
     click(visual, "comment-status-1");
+    assert!(visual.debug_bounds("review-submit").is_none());
+    let complete = visual.debug_bounds("review-complete").unwrap();
+    // Short labels can have different widths across locales.
+    assert_eq!(complete.right(), submit.right());
+    assert_eq!(complete.center().y, submit.center().y);
+    assert_eq!(complete.size.height, submit.size.height);
     click(visual, "review-complete");
     assert!(
         storage::read(&sidecar)
@@ -1111,24 +1135,26 @@ fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppC
     assert!(visual.debug_bounds("comment-card-0").is_none());
     click(visual, "comments-more");
     click(visual, "review-history-0");
+    click(visual, "comment-new");
+    assert!(visual.debug_bounds("comment-input").is_none());
     hover(visual, "comment-header-0");
     assert!(actions.iter().all(|id| visual.debug_bounds(id).is_none()));
     assert!(diffs.iter().all(|id| visual.debug_bounds(id).is_some()));
     assert!(visual.debug_bounds("comment-reattach-1").is_none());
     click(visual, "comments-more");
-    click(visual, "review-delete-round");
+    click(visual, "review-delete-session");
     visual.simulate_prompt_answer(i18n::t!("common.cancel"));
     visual.run_until_parked();
-    assert_eq!(store.read(round).unwrap(), "old lost");
+    assert_eq!(store.read(session).unwrap(), "old lost");
     click(visual, "comments-more");
     click(visual, "review-current");
     click(visual, "comments-more");
     click(visual, "review-history-0");
     click(visual, "comments-more");
-    click(visual, "review-delete-round");
-    visual.simulate_prompt_answer(i18n::t!("comments.delete_round"));
+    click(visual, "review-delete-session");
+    visual.simulate_prompt_answer(i18n::t!("comments.delete_session"));
     visual.run_until_parked();
-    assert!(store.read(round).is_err());
+    assert!(store.read(session).is_err());
     assert!(storage::read(&sidecar).unwrap().0.is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), "remaining");
     assert!(visual.debug_bounds("comment-card-0").is_none());

@@ -121,18 +121,14 @@ impl Catalog {
 
     pub fn add(&self, doc: &Document) -> io::Result<()> {
         let path = doc.path.to_str().ok_or_else(invalid)?;
+        // The on-disk "session" column stores a baseline ID (session or round).
         let mut rounds = self
             .0
             .prepare_cached(
                 "INSERT OR REPLACE INTO rounds(path,session,completed) VALUES (?1,?2,?3)",
             )
             .map_err(io::Error::other)?;
-        for id in doc
-            .entries
-            .iter()
-            .filter_map(Entry::round)
-            .collect::<HashSet<_>>()
-        {
+        for id in doc.entries.iter().filter_map(Entry::retention_id) {
             rounds
                 .execute(params![path, id.as_bytes(), doc.completed_reviews.get(&id)])
                 .map_err(io::Error::other)?;
@@ -149,6 +145,7 @@ impl Catalog {
             } else {
                 0
             };
+            let bytes = bytes + entry.journal_bytes();
             let evict_at = (!entry.protected()).then_some(entry.timestamp_ms);
             insert
                 .execute(params![entry.id.as_bytes(), path, evict_at, bytes])

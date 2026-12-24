@@ -305,7 +305,7 @@ impl Editor {
             .items_center()
             .gap(ui::u(1.))
             .children(self.review_change_links(t, message, theme, cx));
-        // A completed round still offers its recorded diffs.
+        // A completed session still offers its recorded diffs.
         let disabled = match access {
             CardAccess::History => return row,
             CardAccess::Disabled => true,
@@ -368,7 +368,7 @@ impl Editor {
                     format!("comment-reply-{index}"),
                     Icon::Reply,
                     if t.session_id.is_some()
-                        && t.processing_status() == ProcessingStatus::AwaitingReview
+                        && self.review().processing_status(t) == ProcessingStatus::AwaitingReview
                     {
                         i18n::t!("comments.follow_up")
                     } else {
@@ -450,11 +450,11 @@ impl Editor {
             CardAccess::Disabled
         };
         let actions = self.message_actions(t, index, None, access, theme, cx);
-        // A resolved thread already has a persistent checkmark in the active round.
+        // A resolved thread already has a persistent checkmark in the active session.
         let status = t
             .session_id
             .filter(|_| read_only || t.status != Status::Resolved)
-            .map(|_| t.processing_status());
+            .map(|_| self.review().processing_status(t));
         let quote = quote_row(excerpt(&t.original_quote), binding, theme).when(
             !read_only && matches!(binding, Binding::Ambiguous | Binding::Orphaned),
             |quote| {
@@ -626,12 +626,15 @@ impl Editor {
         if projection.is_none() {
             for thread in &review.threads {
                 if view.contains(thread, active) {
-                    counts.add(thread.processing_status(), thread.session_id.is_some());
+                    counts.add(
+                        review.processing_status(thread),
+                        thread.session_id.is_some(),
+                    );
                 }
             }
         }
         // A history visit must neither display an active composer in a locked
-        // round nor discard it. The draft remains owned by this tab's editor.
+        // session nor discard it. The draft remains owned by this tab's editor.
         let mut unhosted = self.comments.draft.as_ref().filter(|_| !read_only);
         let threads = &review.threads;
         let (mut visible, mut scroll_row) = (0, None);
@@ -642,7 +645,7 @@ impl Editor {
                 continue;
             }
             let composing = unhosted.filter(|d| d.belongs_to(thread));
-            let status = thread.processing_status();
+            let status = review.processing_status(thread);
             counts.add(status, thread.session_id.is_some());
             if !view.filter.includes(status) && composing.is_none() {
                 continue;

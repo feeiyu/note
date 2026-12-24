@@ -6,41 +6,55 @@ use note_comments::storage;
 const COMPLETED_LIMIT: usize = 10;
 
 impl Entry {
+    // Only the two baselines own retention units. A result shares its round's key.
+    pub(super) fn retention_id(&self) -> Option<Uuid> {
+        (self.source == Source::ReviewStart || self.batch.is_some()).then_some(self.id)
+    }
+
     pub(super) fn ordinary_source(&self) -> bool {
         matches!(
             self.source,
             Source::Save | Source::Manual | Source::BeforeRestore
         )
     }
-
-    pub(super) fn counts_toward_file_limit(&self) -> bool {
-        self.ordinary_source() && !self.references.iter().any(|key| key.starts_with("review:"))
-    }
 }
 
 impl Store {
-    // Release only keys owned by these rounds. A before version can be a
-    // normal save, or the after version of an edit with another reference.
     pub(super) fn retire_reviews(docs: &mut [Document], retired: &HashSet<Uuid>) {
-        let keys: HashSet<_> = docs
-            .iter()
-            .flat_map(|doc| &doc.entries)
-            .filter(|e| e.round().is_some_and(|id| retired.contains(&id)))
-            .map(|e| format!("review:{}", e.id))
-            .collect();
+        // A session baseline lives as long as its last retained submission.
+        let mut retired = retired.clone();
+        let mut kept = HashSet::new();
+        let mut ended = HashSet::new();
+        for doc in docs.iter() {
+            for entry in &doc.entries {
+                if let Some(b) = &entry.batch {
+                    if !retired.contains(&entry.id) {
+                        kept.insert(b.session);
+                    } else if doc.completed_reviews.contains_key(&entry.id) {
+                        ended.insert(b.session);
+                    }
+                }
+            }
+        }
+        retired.extend(ended.difference(&kept).copied());
+        let keys: HashSet<_> = retired.iter().map(|id| format!("review:{id}")).collect();
         for doc in docs {
             doc.completed_reviews.retain(|id, _| !retired.contains(id));
             doc.entries.retain_mut(|entry| {
                 let old_len = entry.references.len();
                 entry.references.retain(|key| !keys.contains(key));
-                let owner_removed = entry.round().is_some_and(|id| retired.contains(&id));
-                if owner_removed {
-                    entry.review = None;
-                    entry.source = Source::BeforeAgentEdit;
+                if old_len == entry.references.len() {
+                    return true;
                 }
-                entry.protected()
-                    || entry.ordinary_source()
-                    || (!owner_removed && old_len == entry.references.len())
+                if !entry.protected() {
+                    return false;
+                }
+                // A separate reference may keep the body, never the retired journal.
+                entry.batch = None;
+                entry.final_delta = None;
+                entry.round_number = None;
+                entry.source = Source::Manual;
+                true
             });
         }
     }
@@ -113,7 +127,7 @@ impl Store {
         let local: HashSet<_> = docs
             .iter()
             .flat_map(|doc| &doc.entries)
-            .filter_map(Entry::round)
+            .filter_map(Entry::retention_id)
             .collect();
         if local.is_empty() {
             return Ok(false);
@@ -125,11 +139,22 @@ impl Store {
 
         let mut retired = local;
         let mut completed = Vec::new();
-        for (position, round) in review.sessions.iter().enumerate() {
-            if retired.remove(&round.id)
-                && let Some(at) = round.completed_at
+        for (position, session) in review.sessions.iter().enumerate() {
+            let has_base = retired.remove(&session.id);
+            let mut local_round = false;
+            for (i, r) in session.rounds.iter().enumerate() {
+                if retired.remove(&r.id) {
+                    local_round = true;
+                    if let Some(end) = session.completed_at {
+                        completed.push((r.finished_at.unwrap_or(end), (position, i), r.id));
+                    }
+                }
+            }
+            if !local_round
+                && has_base
+                && let Some(end) = session.completed_at
             {
-                completed.push((at, position, round.id));
+                completed.push((end, (position, 0), session.id));
             }
         }
         completed.sort_unstable();
@@ -141,12 +166,24 @@ impl Store {
                 retired.insert(id);
             }
         }
+        for session in &review.sessions {
+            if session.completed_at.is_some()
+                && !session.rounds.is_empty()
+                && !keep.contains_key(&session.id)
+                && !session.rounds.iter().any(|r| keep.contains_key(&r.id))
+                && docs
+                    .iter()
+                    .any(|d| d.entries.iter().any(|e| e.id == session.id))
+            {
+                retired.insert(session.id);
+            }
+        }
         let mut changed = !retired.is_empty();
         for doc in &mut docs {
             let next = doc
                 .entries
                 .iter()
-                .filter_map(Entry::round)
+                .filter_map(Entry::retention_id)
                 .filter_map(|id| keep.get(&id).map(|time| (id, *time)))
                 .collect();
             changed |= doc.completed_reviews != next;

@@ -20,6 +20,7 @@ mod project_search;
 mod project_search_panel;
 mod prompt;
 mod review;
+pub mod review_protocol;
 mod session;
 mod tab_menu;
 mod timeline;

@@ -5,7 +5,7 @@ use async_channel::Sender;
 use async_io::{Async, Timer};
 use futures_lite::{AsyncReadExt, AsyncWriteExt, future};
 use rustix::{net::sockopt::socket_peercred, process::geteuid};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     fs,
     io::ErrorKind,
@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+use workspace::review_protocol::ReviewRequest;
 
 const REQUEST_LIMIT: u64 = 8 << 20;
 const RESPONSE_LIMIT: u64 = 64 << 20;
@@ -57,7 +58,11 @@ async fn timeout<T>(duration: Duration, task: impl Future<Output = Result<T>>) -
 }
 
 // Each direction carries one JSON object, terminated by a half-close.
-async fn write(mut stream: &Async<UnixStream>, value: &Value, limit: u64) -> Result<()> {
+async fn write(
+    mut stream: &Async<UnixStream>,
+    value: &impl serde::Serialize,
+    limit: u64,
+) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
     ensure!(
         bytes.len() as u64 <= limit,
@@ -68,16 +73,14 @@ async fn write(mut stream: &Async<UnixStream>, value: &Value, limit: u64) -> Res
     Ok(())
 }
 
-async fn read(stream: &Async<UnixStream>, limit: u64) -> Result<Value> {
+async fn read<T: serde::de::DeserializeOwned>(stream: &Async<UnixStream>, limit: u64) -> Result<T> {
     let mut bytes = Vec::new();
     stream.take(limit + 1).read_to_end(&mut bytes).await?;
     ensure!(
         bytes.len() as u64 <= limit,
         "review message exceeds {limit} bytes"
     );
-    let value: Value = serde_json::from_slice(&bytes)?;
-    ensure!(value.is_object(), "expected a review JSON object");
-    Ok(value)
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 pub struct Server {
@@ -91,7 +94,7 @@ impl Drop for Server {
     }
 }
 
-type Call = (Value, Sender<Value>);
+type Call = (ReviewRequest, Sender<Value>);
 
 impl Server {
     pub fn bind() -> Result<Self> {
@@ -133,18 +136,13 @@ impl Server {
     }
 }
 
-pub fn request(request: &Value) -> Result<Value> {
+pub fn request(request: &ReviewRequest) -> Result<Value> {
     let dir = directory()?;
     future::block_on(timeout(TIMEOUT, dispatch(&dir, request)))
 }
 
-async fn dispatch(dir: &Path, request: &Value) -> Result<Value> {
-    let key = if request["op"] == "start" {
-        "path"
-    } else {
-        "session_id"
-    };
-    let probe = json!({"op": "probe", (key): request[key]});
+async fn dispatch(dir: &Path, request: &ReviewRequest) -> Result<Value> {
+    let probe = ReviewRequest::Probe(request.target());
     let mut owner = None;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -179,13 +177,13 @@ async fn dispatch(dir: &Path, request: &Value) -> Result<Value> {
     exchange(Async::<UnixStream>::connect(owner).await?, request).await
 }
 
-async fn exchange(stream: Async<UnixStream>, request: &Value) -> Result<Value> {
+async fn exchange(stream: Async<UnixStream>, request: &ReviewRequest) -> Result<Value> {
     ensure!(
         socket_peercred(stream.get_ref())?.uid == geteuid(),
         "unexpected Note user"
     );
     write(&stream, request, REQUEST_LIMIT).await?;
-    let response = read(&stream, RESPONSE_LIMIT).await?;
+    let response: Value = read(&stream, RESPONSE_LIMIT).await?;
     ensure!(response["success"].is_boolean(), "invalid Note response");
     Ok(response)
 }
@@ -193,6 +191,7 @@ async fn exchange(stream: Async<UnixStream>, request: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn refuses_shared_or_redirected_directories() {
@@ -216,6 +215,7 @@ mod tests {
             },
             async {
                 while let Ok((request, reply)) = rx.recv().await {
+                    let request = serde_json::to_value(request)?;
                     let result = if request["op"] == "probe" {
                         assert_eq!(request, json!({"op":"probe","path":"/doc.md"}));
                         json!({"success":true, "matches":matches})
@@ -239,7 +239,10 @@ mod tests {
         drop(UnixListener::bind(dir.join("stale.sock")).unwrap());
         let first = Server::bind_in(dir).unwrap();
         let second = Server::bind_in(dir).unwrap();
-        let request = json!({"op":"start","path":"/doc.md","request_id":Uuid::new_v4()});
+        let request = ReviewRequest::Start {
+            path: "/doc.md".into(),
+            request_id: Uuid::new_v4(),
+        };
         for (a, b, expected) in [(0, 0, false), (0, 1, true), (1, 1, false), (2, 0, false)] {
             let response = future::block_on(timeout(
                 Duration::from_secs(2),
@@ -266,7 +269,9 @@ mod tests {
             Duration::from_millis(50),
             dispatch(
                 temp.path(),
-                &json!({"op":"read","session_id":Uuid::new_v4()}),
+                &ReviewRequest::Read {
+                    session_id: Uuid::new_v4(),
+                },
             ),
         ))
         .unwrap_err();

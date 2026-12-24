@@ -1,7 +1,9 @@
 //! File-backed Markdown review threads. Coordinates always address raw source,
 //! not rendered glyphs or the platform input method's UTF-16 offsets.
 mod anchor;
+mod round;
 mod rows;
+pub use round::{ReviewRound, SubmittedRequest};
 mod session;
 pub mod storage;
 
@@ -38,10 +40,12 @@ impl Default for Review {
     }
 }
 
-/// A review round in the sidecar, distinct from a tab's live `Session`.
+/// A review session spanning one or more submissions in the sidecar, distinct from a tab's live `Session`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewSession {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<ReviewRound>,
     pub id: Uuid,
     pub started_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -215,15 +219,15 @@ impl Review {
                 return Err(invalid("a review session is already active"));
             }
         } else {
-            self.version = 2;
+            self.version = self.version.max(2);
             self.sessions.push(ReviewSession {
+                rounds: vec![],
                 id,
                 started_at: Utc::now(),
                 completed_at: None,
             });
         }
-        // A reused round may have been created by a version that kept
-        // ordinary comments separate. Adopt only outstanding discussions.
+        // Starting or resuming a session adopts outstanding discussions.
         for thread in &mut self.threads {
             if thread.session_id.is_none() && thread.status == Status::Open {
                 thread.join_session(id);
@@ -233,6 +237,9 @@ impl Review {
     }
 
     fn complete_session(&mut self, id: Uuid) -> io::Result<()> {
+        if self.processing().is_some() {
+            return Err(invalid("round_processing"));
+        }
         let session = self
             .sessions
             .last_mut()
@@ -297,7 +304,7 @@ impl Review {
         self.checkpoint_matching(rope, locations, false)
     }
 
-    fn checkpoint_round(&mut self, rope: &Rope, locations: &Locations) -> io::Result<()> {
+    fn checkpoint_session(&mut self, rope: &Rope, locations: &Locations) -> io::Result<()> {
         self.checkpoint_matching(rope, locations, true)
     }
 
@@ -305,13 +312,13 @@ impl Review {
         &mut self,
         rope: &Rope,
         locations: &Locations,
-        round_only: bool,
+        session_only: bool,
     ) -> io::Result<()> {
         let revision = anchor::fingerprint(rope);
         let mut source = None;
         let active = self.active_session().map(|s| s.id);
         for thread in &mut self.threads {
-            if (round_only || thread.session_id.is_some()) && thread.session_id != active {
+            if (session_only || thread.session_id.is_some()) && thread.session_id != active {
                 continue;
             }
             match locations.get(&thread.id) {
@@ -337,7 +344,13 @@ impl Review {
     }
 
     fn validate(&self) -> io::Result<()> {
-        let expected_version = if self.sessions.is_empty() { 1 } else { 2 };
+        let expected_version = if self.sessions.is_empty() {
+            1
+        } else if self.sessions.iter().any(|s| !s.rounds.is_empty()) {
+            3
+        } else {
+            2
+        };
         if self.version != expected_version {
             return Err(invalid("unsupported comment file version"));
         }
@@ -355,6 +368,9 @@ impl Review {
         }
         let active = self.active_session().map(|s| s.id);
         let mut ids = sessions.clone();
+        for session in &self.sessions {
+            session.validate_rounds(&mut ids)?;
+        }
         for thread in &self.threads {
             if let Some(id) = thread.session_id
                 && (!sessions.contains(&id)

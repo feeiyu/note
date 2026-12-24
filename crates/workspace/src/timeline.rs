@@ -13,6 +13,7 @@ type Job = Box<dyn FnOnce(&Store) + Send>;
 #[derive(Default)]
 pub(super) struct Timeline {
     jobs: Option<async_channel::Sender<Job>>,
+    pub(super) submitting: std::collections::HashSet<VersionId>,
     menu: Option<VersionMenu>,
     path: Option<PathBuf>,
     generation: u64,
@@ -38,9 +39,6 @@ impl Timeline {
     pub(super) fn start(store: Store, cx: &mut App) -> Self {
         let (tx, rx) = async_channel::unbounded::<Job>();
         let worker = cx.background_executor().spawn(async move {
-            if let Err(err) = store.import_reviews() {
-                eprintln!("Could not migrate review history: {err}");
-            }
             if let Err(err) = store.refresh_review_history() {
                 eprintln!("Could not reconcile review history: {err}");
             }
@@ -164,7 +162,7 @@ impl Workspace {
         self.write_history(move |store| store.moved(&from, &to), cx);
     }
 
-    fn history_error(&mut self, err: io::Error, cx: &mut Context<Self>) {
+    pub(super) fn history_error(&mut self, err: io::Error, cx: &mut Context<Self>) {
         self.show_transient_notice(
             i18n::Message::new("timeline.failed").arg("error", err.to_string()),
             cx,
@@ -516,17 +514,20 @@ impl Workspace {
                 .child(div().p_4().text_size(ui::u(12.)).child(t!(key)))
                 .into_any_element();
         }
-        let rows = state.entries.iter().enumerate().map(|(i, entry)| {
+        let rows = state.entries.iter().enumerate().filter_map(|(i, entry)| {
             let id = entry.id;
             let selected = state.selected == Some(id);
             let base = state.base == Some(id);
-            let source = match entry.source {
-                Source::Save => t!("timeline.save"),
-                Source::Manual => t!("timeline.manual"),
-                Source::BeforeRestore => t!("timeline.backup"),
-                Source::ReviewStart => t!("timeline.review_start"),
-                Source::BeforeAgentEdit => t!("timeline.before_agent"),
-                Source::AgentEdit => t!("timeline.agent_edit"),
+            let (icon, source) = match entry.source {
+                Source::Save => (Icon::Save, t!("timeline.save").to_owned()),
+                Source::Manual => (Icon::Camera, t!("timeline.manual").to_owned()),
+                Source::BeforeRestore => (Icon::History, t!("timeline.backup").to_owned()),
+                Source::ReviewStart => (Icon::Agent, t!("timeline.review_start").to_owned()),
+                Source::RoundResult => (
+                    Icon::Agent,
+                    t!("timeline.review_round", number = entry.round_number?),
+                ),
+                Source::RoundBase => return None,
             };
             let time = stamp(entry.timestamp_ms);
             let color = if selected || base {
@@ -534,36 +535,34 @@ impl Workspace {
             } else {
                 theme.muted
             };
-            div()
+            let icon_color = if icon == Icon::Agent {
+                theme.important
+            } else {
+                color
+            };
+            let row = div()
                 .id(("timeline-entry", i))
                 .debug_selector(move || format!("timeline-entry-{i}"))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(ui::u(6.))
                 .px_2()
                 .h(ui::u(29.))
+                .line_height(ui::u(18.))
                 .rounded(ui::u(4.))
                 .cursor_pointer()
                 .when(selected, |el| {
                     el.bg(theme.toggle_background(true, false).unwrap())
                 })
                 .hover(move |s| s.bg(rgb(theme.outline_hover)))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(ui::u(8.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(color))
-                        .when(selected || base, |el| el.bg(rgb(color))),
-                )
+                .child(icon.element(rgb(icon_color).into()).size(ui::u(12.)))
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
                         .truncate()
                         .text_color(rgb(theme.text))
-                        .child(source),
+                        .child(ui::menu_label(source)),
                 )
                 .when(base, |el| {
                     el.child(
@@ -572,10 +571,12 @@ impl Workspace {
                             .size(ui::u(12.)),
                     )
                 })
-                .when(entry.protected(), |el| {
-                    el.child(Icon::Pin.element(rgb(color).into()).size(ui::u(12.)))
-                })
-                .child(div().flex_none().text_size(ui::u(11.)).child(time))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(ui::u(11.))
+                        .child(ui::menu_label(time)),
+                )
                 // A second click must not take focus back from the new comparison.
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_mouse_down(
@@ -603,7 +604,8 @@ impl Workspace {
                     this.timeline.selected = Some(id);
                     this.timeline_action(Action::CompareCurrent, window, cx);
                     cx.notify();
-                }))
+                }));
+            Some(row)
         });
         panel
             .child(

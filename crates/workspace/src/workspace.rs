@@ -883,6 +883,20 @@ impl Workspace {
                         .detach();
                     }
                     EditorEvent::NewFile => workspace.add_tab(None, window, cx),
+                    EditorEvent::SubmitReview(session) => {
+                        workspace.submit_review(editor.clone(), *session, cx)
+                    }
+                    EditorEvent::ReviewCompleted(session, snapshot) => {
+                        if let Some(path) = editor.read(cx).path().map(ToOwned::to_owned) {
+                            let (session, snapshot) = (*session, snapshot.clone());
+                            workspace.write_history(
+                                move |store| {
+                                    store.close_review(&path, session, &snapshot.rope.to_string())
+                                },
+                                cx,
+                            );
+                        }
+                    }
                     EditorEvent::ReviewHistoryChanged => {
                         if let Some(path) = editor.read(cx).path().map(ToOwned::to_owned) {
                             workspace.write_history(move |store| store.sync_reviews(&path), cx);

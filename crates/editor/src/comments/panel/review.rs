@@ -1,4 +1,4 @@
-//! The document has one live comment list. A completed round is an explicit,
+//! The document has one live comment list. A completed session is an explicit,
 //! read-only history selection, independent of the current status filter.
 use super::*;
 
@@ -56,7 +56,7 @@ impl View {
             self.history = thread
                 .session_id
                 .filter(|&id| Some(id) != review.active_session().map(|s| s.id));
-            if !self.filter.includes(thread.processing_status()) {
+            if !self.filter.includes(review.processing_status(thread)) {
                 self.filter = Filter::All;
             }
         }
@@ -70,7 +70,7 @@ impl View {
         }
     }
 
-    fn round(self, review: &Review) -> Option<Uuid> {
+    fn session(self, review: &Review) -> Option<Uuid> {
         self.history
             .or_else(|| review.active_session().map(|s| s.id))
     }
@@ -80,7 +80,7 @@ impl View {
             Filter::Pending => i18n::t!("comments.no_pending"),
             Filter::Awaiting => i18n::t!("comments.no_awaiting"),
             Filter::Resolved => i18n::t!("comments.no_resolved"),
-            Filter::All if self.history.is_some() => i18n::t!("comments.empty_round"),
+            Filter::All if self.history.is_some() => i18n::t!("comments.empty_session"),
             Filter::All => i18n::t!("comments.empty"),
         }
     }
@@ -91,20 +91,20 @@ pub(super) struct Counts {
     pending: usize,
     awaiting: usize,
     resolved: usize,
-    round_total: usize,
-    round_resolved: usize,
+    session_total: usize,
+    session_resolved: usize,
 }
 
 impl Counts {
-    pub(super) fn add(&mut self, status: ProcessingStatus, in_round: bool) {
+    pub(super) fn add(&mut self, status: ProcessingStatus, in_session: bool) {
         match status {
             ProcessingStatus::Pending | ProcessingStatus::NeedsFollowUp => self.pending += 1,
             ProcessingStatus::AwaitingReview => self.awaiting += 1,
             ProcessingStatus::Resolved => self.resolved += 1,
         }
-        if in_round {
-            self.round_total += 1;
-            self.round_resolved += usize::from(status == ProcessingStatus::Resolved);
+        if in_session {
+            self.session_total += 1;
+            self.session_resolved += usize::from(status == ProcessingStatus::Resolved);
         }
     }
 
@@ -114,18 +114,6 @@ impl Counts {
             Filter::Pending => self.pending,
             Filter::Awaiting => self.awaiting,
             Filter::Resolved => self.resolved,
-        }
-    }
-
-    fn completion_blocker(self, inputs: &PanelInputs) -> Option<&'static str> {
-        if inputs.draft.is_some() {
-            Some(i18n::t!("comments.finish_draft"))
-        } else if self.round_total != self.round_resolved {
-            Some(i18n::t!("comments.resolve_first"))
-        } else if !inputs.writable {
-            Some(i18n::t!("comments.not_ready"))
-        } else {
-            None
         }
     }
 }
@@ -140,6 +128,41 @@ pub(in crate::comments) struct Popup {
     pub(super) menu: Menu,
     focus: FocusHandle,
     previous: Option<FocusHandle>,
+}
+
+fn review_button(
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    tooltip: &'static str,
+    color: u32,
+    disabled: bool,
+) -> Stateful<Div> {
+    let ink = Hsla::from(rgb(color));
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(ui::u(4.))
+        .pl(ui::u(7.))
+        .pr(ui::u(8.))
+        .h(ui::u(24.))
+        .mr(ui::u(3.))
+        .rounded(ui::u(5.))
+        .bg(ink.opacity(0.10))
+        .text_color(ink)
+        .text_size(ui::u(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(icon.element(ink).size(ui::u(14.)))
+        .child(ui::menu_label(label))
+        .tooltip(move |_, cx| ui::text_tooltip(tooltip, cx))
+        .when(disabled, |b| b.opacity(0.4))
+        .when(!disabled, |b| {
+            b.cursor_pointer().hover(move |s| s.bg(ink.opacity(0.18)))
+        })
 }
 
 impl Editor {
@@ -192,12 +215,19 @@ impl Editor {
         cx: &Context<Self>,
     ) -> Div {
         let review = self.review();
-        let round = view.round(review);
+        let session = view.session(review);
+        let add_disabled_reason = if view.history.is_some() {
+            Some(i18n::t!("comments.history_read_only"))
+        } else if !inputs.has_selection {
+            Some(i18n::t!("comments.select"))
+        } else {
+            None
+        };
         let title = if let Some(index) = view
             .history
             .and_then(|id| review.sessions.iter().position(|s| s.id == id))
         {
-            i18n::t!("comments.round", number = index + 1)
+            i18n::t!("comments.session", number = index + 1)
         } else if view.filter == Filter::All {
             i18n::t!("comments.title").to_owned()
         } else {
@@ -255,29 +285,76 @@ impl Editor {
                     })),
             )
             .child(div().flex_1())
-            .when(inputs.has_selection && view.history.is_none(), |row| {
-                row.child(
-                    ui::icon_button(
-                        "comment-new",
-                        Icon::Plus,
-                        i18n::t!("comments.new"),
-                        false,
-                        false,
-                        theme,
+            .when_some(session.filter(|_| view.history.is_none()), |row, id| {
+                if let Some(r) = review.processing() {
+                    let total = r.requests.len();
+                    row.child(
+                        div()
+                            .text_size(ui::u(12.))
+                            .text_color(rgb(theme.muted))
+                            .child(i18n::t!(
+                                "comments.processing",
+                                done = total - review.outstanding(r),
+                                total = total
+                            )),
                     )
-                    .on_click(cx.listener(|e, _, w, cx| {
+                } else if counts.session_total > counts.session_resolved {
+                    let ready = inputs.writable && inputs.draft.is_none();
+                    row.child(
+                        review_button(
+                            "review-submit",
+                            Icon::Upload,
+                            i18n::t!("comments.submit_short"),
+                            i18n::t!("comments.submit"),
+                            theme.accent,
+                            !ready,
+                        )
+                        .when(ready, |b| {
+                            b.on_click(cx.listener(move |e, _, w, cx| {
+                                e.close_comment_menu(w, cx);
+                                cx.emit(EditorEvent::SubmitReview(id));
+                            }))
+                        }),
+                    )
+                } else if inputs.writable && inputs.draft.is_none() {
+                    row.child(
+                        review_button(
+                            "review-complete",
+                            Icon::CircleCheck,
+                            i18n::t!("comments.complete_short"),
+                            i18n::t!("comments.complete"),
+                            theme.tip,
+                            false,
+                        )
+                        .on_click(cx.listener(move |e, _, w, cx| e.complete_review(id, w, cx))),
+                    )
+                } else {
+                    row
+                }
+            })
+            .child(
+                ui::icon_button(
+                    "comment-new",
+                    Icon::Plus,
+                    add_disabled_reason.unwrap_or(i18n::t!("comments.new")),
+                    false,
+                    add_disabled_reason.is_some(),
+                    theme,
+                )
+                .when(add_disabled_reason.is_none(), |button| {
+                    button.on_click(cx.listener(|e, _, w, cx| {
                         e.close_comment_menu(w, cx);
                         e.begin_comment(Compose::New, cx);
                         e.focus_comment_input(w, cx);
-                    })),
-                )
-            })
-            .when_some(round, |row, id| {
+                    }))
+                }),
+            )
+            .when_some(session, |row, id| {
                 row.child(
                     ui::icon_button(
-                        "review-round-diff",
+                        "review-session-diff",
                         Icon::FileDiff,
-                        i18n::t!("comments.round_changes"),
+                        i18n::t!("comments.session_changes"),
                         false,
                         false,
                         theme,
@@ -286,22 +363,6 @@ impl Editor {
                         e.close_comment_menu(w, cx);
                         e.request_review_diff(id, None, cx);
                     })),
-                )
-                .when(
-                    view.history.is_none() && counts.completion_blocker(inputs).is_none(),
-                    |row| {
-                        row.child(
-                            ui::icon_button(
-                                "review-complete",
-                                Icon::Check,
-                                i18n::t!("comments.complete"),
-                                true,
-                                false,
-                                theme,
-                            )
-                            .on_click(cx.listener(move |e, _, w, cx| e.complete_review(id, w, cx))),
-                        )
-                    },
                 )
             })
             .when(!review.sessions.is_empty(), |row| {
@@ -436,51 +497,59 @@ impl Editor {
                     .on_click(cx.listener(|e, _, w, cx| e.switch_view(View::default(), w, cx))),
                 );
             }
-            if let Some(id) = view.round(review) {
+            if let Some(id) = view.session(review) {
                 let number = review.sessions.iter().position(|s| s.id == id)? + 1;
-                let name = i18n::t!("comments.round", number = number);
+                let name = i18n::t!("comments.session", number = number);
                 let progress = i18n::t!(
                     "comments.resolved_count",
-                    resolved = counts.round_resolved,
-                    total = counts.round_total
+                    resolved = counts.session_resolved,
+                    total = counts.session_total
                 );
-                menu = menu.child(caption(format!("{name}  ·  {progress}"))).child(
-                    row(
-                        "review-copy-id".into(),
-                        i18n::t!("comments.copy_session").into(),
-                        Some(Icon::Copy),
-                        false,
-                    )
-                    .on_click(cx.listener(move |e, _, w, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(id.to_string()));
-                        e.close_comment_menu(w, cx);
-                    })),
-                );
-                if view.history.is_none() {
-                    let item = row(
-                        "review-menu-complete".into(),
-                        i18n::t!("comments.complete").into(),
-                        Some(Icon::Check),
-                        false,
+                menu = menu.child(caption(format!("{name}  ·  {progress}")));
+                for (i, r) in review.sessions[number - 1].rounds.iter().enumerate().rev() {
+                    if r.finished_at.is_none() {
+                        continue;
+                    }
+                    let round_id = r.id;
+                    menu = menu.child(
+                        row(
+                            format!("review-diff-{}", i + 1),
+                            i18n::t!("comments.round", number = i + 1),
+                            Some(Icon::FileDiff),
+                            false,
+                        )
+                        .on_click(cx.listener(move |e, _, w, cx| {
+                            e.close_comment_menu(w, cx);
+                            e.request_review_diff(id, Some(round_id), cx);
+                        })),
                     );
-                    menu = menu.child(if let Some(reason) = counts.completion_blocker(inputs) {
-                        item.cursor_default()
-                            .opacity(0.5)
-                            .tooltip(move |_, cx| ui::text_tooltip(reason, cx))
-                    } else {
-                        item.on_click(cx.listener(move |e, _, w, cx| e.complete_review(id, w, cx)))
-                    });
+                }
+                if view.history.is_none() {
+                    menu = menu.child(
+                        row(
+                            "review-resume".into(),
+                            i18n::t!("comments.resume").into(),
+                            Some(Icon::Copy),
+                            false,
+                        )
+                        .on_click(cx.listener(move |e, _, w, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                "note review resume {id}"
+                            )));
+                            e.close_comment_menu(w, cx);
+                        })),
+                    );
                 } else if inputs.writable && inputs.draft.is_none() {
                     menu = menu.child(
                         row(
-                            "review-delete-round".into(),
-                            i18n::t!("comments.delete_round").into(),
+                            "review-delete-session".into(),
+                            i18n::t!("comments.delete_session").into(),
                             Some(Icon::Trash),
                             false,
                         )
                         .on_click(cx.listener(move |e, _, w, cx| {
                             e.close_comment_menu(w, cx);
-                            e.confirm_delete_comment(Delete::Round(id), w, cx);
+                            e.confirm_delete_comment(Delete::Session(id), w, cx);
                         })),
                     );
                 }
@@ -499,7 +568,7 @@ impl Editor {
                     menu = menu.child(
                         row(
                             format!("review-history-{i}"),
-                            i18n::t!("comments.round", number = i + 1),
+                            i18n::t!("comments.session", number = i + 1),
                             Some(Icon::Lock),
                             view.history == Some(id),
                         )
@@ -610,7 +679,7 @@ mod tests {
     };
 
     #[test]
-    fn follow_ups_are_pending_and_resolved_comments_do_not_inflate_round_counts() {
+    fn follow_ups_are_pending_and_resolved_comments_do_not_inflate_session_counts() {
         let mut counts = Counts::default();
         for status in [
             ProcessingStatus::Pending,
@@ -625,7 +694,7 @@ mod tests {
         assert_eq!(counts.count(Filter::Pending), 2);
         assert_eq!(counts.count(Filter::Awaiting), 1);
         assert_eq!(counts.count(Filter::Resolved), 2);
-        assert_eq!((counts.round_total, counts.round_resolved), (4, 1));
+        assert_eq!((counts.session_total, counts.session_resolved), (4, 1));
         assert!(Filter::Pending.includes(ProcessingStatus::NeedsFollowUp));
     }
 

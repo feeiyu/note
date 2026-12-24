@@ -542,7 +542,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.comments.draft.as_ref().is_some_and(|d| match delete {
-            Delete::Round(_) => true,
+            Delete::Session(_) => true,
             Delete::Thread(id) => d.target.thread() == Some(id),
             Delete::Reply(key) => d.target.composer() == Compose::Edit(key),
         }) {
@@ -552,10 +552,10 @@ impl Editor {
         }
         let review = self.comments.session.review().clone();
         let (title, detail, label) = match delete {
-            Delete::Round(_) => (
-                i18n::t!("comments.delete_round_title"),
-                Some(i18n::t!("comments.delete_round_detail")),
-                i18n::t!("comments.delete_round"),
+            Delete::Session(_) => (
+                i18n::t!("comments.delete_session_title"),
+                Some(i18n::t!("comments.delete_session_detail")),
+                i18n::t!("comments.delete_session"),
             ),
             Delete::Thread(_) => (
                 i18n::t!("comments.delete_title"),
@@ -663,10 +663,12 @@ impl Editor {
             .as_ref()
             .filter(|_| !agent)
             .map(|d| d.input.read(cx).revision());
-        let history_changed = matches!(
-            change,
-            Change::Complete(_) | Change::Delete(Delete::Round(_))
-        );
+        let history_changed = matches!(change, Change::Delete(Delete::Session(_)));
+        let completed = if let Change::Complete(id) = &change {
+            Some((*id, self.buffer.snapshot()))
+        } else {
+            None
+        };
         let request = self.comments.session.begin_write(change);
         let snapshot = self.buffer.snapshot();
         let task = cx
@@ -702,7 +704,9 @@ impl Editor {
                                         bubbles::CardReveal::ScrollTo(key.thread);
                                 }
                             }
-                            if history_changed {
+                            if let Some((id, snapshot)) = completed {
+                                cx.emit(EditorEvent::ReviewCompleted(id, snapshot));
+                            } else if history_changed {
                                 cx.emit(EditorEvent::ReviewHistoryChanged);
                             }
                             Ok(posted)

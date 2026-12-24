@@ -9,6 +9,7 @@ use review::Review;
 use serde_json::{Value, json};
 use skills::Skills;
 use std::{io, path::PathBuf};
+use workspace::review_protocol::ReviewRequest;
 
 /// Open Markdown files in Note or work with a running editor
 #[derive(Parser)]
@@ -20,7 +21,8 @@ use std::{io, path::PathBuf};
     args_conflicts_with_subcommands = true,
     after_help = "Examples:
   note draft.md notes.md
-  note review start draft.md
+  note review draft.md
+  note review resume <SESSION>
   note skills install --agent codex
 
 Use 'note help <command>' for details, or 'note -- <PATH>' to open a command name as a file."
@@ -37,11 +39,11 @@ struct Cli {
 enum Command {
     /// Review an open Markdown document in a running Note instance (Linux)
     #[command(
-        subcommand,
-        after_help = "Start with 'note review start PATH', then pass the returned session_id to the other commands.
+        after_help = "Run 'note review PATH' or 'note review start PATH' to wait for a submission.
+Reconnect with 'note review resume SESSION'. Use --no-wait to return immediately.
 Use 'note review <COMMAND> --help' for options and examples."
     )]
-    Review(Review),
+    Review(Box<Review>),
     /// Manage AI agent skills
     #[command(subcommand)]
     Skills(Skills),
@@ -61,17 +63,53 @@ pub fn parse() -> Vec<PathBuf> {
     let result = match cli.command {
         None => return cli.paths,
         Some(Command::Skills(Skills::Install { agent })) => skills::install(agent),
-        Some(Command::Review(action)) => action.request(io::stdin().lock()).map(|request| {
-            let mut response = send(&request).unwrap_or_else(failure);
-            if let Some(id) = request.get("request_id") {
-                response["request_id"] = id.clone();
-            }
-            response
-        }),
+        Some(Command::Review(action)) => {
+            let wait = action.waits();
+            action
+                .request(io::stdin().lock())
+                .and_then(|request| run_review(request, wait))
+        }
     };
     let response = result.unwrap_or_else(failure);
     println!("{response}");
     std::process::exit(i32::from(response["success"] != true))
+}
+
+// Keep long user think time outside the short IPC timeout. Every resume
+// call is read-only and releases the socket for concurrent review commands.
+fn run_review(request: ReviewRequest, wait: bool) -> Result<Value> {
+    let mut response = send(&request)?;
+    if let Some(id) = request.request_id() {
+        response["request_id"] = json!(id);
+    }
+    if !wait || response["success"] != true || response.get("history_error").is_some() {
+        return Ok(response);
+    }
+    let Some(session) = response["session_id"].as_str().map(str::to_owned) else {
+        return Ok(response);
+    };
+    if matches!(request, ReviewRequest::Resume { .. }) && response["waiting"] != true {
+        return Ok(response);
+    }
+    eprintln!("note review resume {session}");
+    let resume = ReviewRequest::Resume {
+        session_id: session.parse()?,
+    };
+    loop {
+        if response["waiting"] == true || response["error"] == "document_busy" {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }
+        let mut next = send(&resume)?;
+        if next["waiting"] != true && next["error"] != "document_busy" {
+            if matches!(request, ReviewRequest::Start { .. }) {
+                for name in ["path", "request_id", "reused"] {
+                    next[name] = response[name].clone();
+                }
+            }
+            return Ok(next);
+        }
+        response["waiting"] = true.into();
+    }
 }
 
 fn failure(error: impl std::fmt::Display) -> Value {
@@ -79,11 +117,11 @@ fn failure(error: impl std::fmt::Display) -> Value {
 }
 
 #[cfg(target_os = "linux")]
-fn send(request: &Value) -> Result<Value> {
+fn send(request: &ReviewRequest) -> Result<Value> {
     crate::review_ipc::request(request)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn send(_: &Value) -> Result<Value> {
+fn send(_: &ReviewRequest) -> Result<Value> {
     anyhow::bail!("Note review currently requires Linux")
 }

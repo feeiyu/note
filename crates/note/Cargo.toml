@@ -9,7 +9,6 @@ anyhow.workspace = true
 auto_update.workspace = true
 async-channel.workspace = true
 clap.workspace = true
-editor.workspace = true
 release_channel.workspace = true
 log.workspace = true
 i18n.workspace = true

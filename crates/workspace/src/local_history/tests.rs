@@ -285,7 +285,9 @@ fn fixture(directory: PathBuf, path: &Path, time: i64, pinned: bool) -> VersionI
             id,
             timestamp_ms: time,
             source: Source::Manual,
-            review: None,
+            batch: None,
+            round_number: None,
+            final_delta: None,
             bytes: 1,
             digest: hash,
             references: pinned.then(|| "key".into()).into_iter().collect(),
@@ -442,90 +444,68 @@ fn review_versions_share_saved_text_and_survive_pruning_moves_and_reindexing() -
     let root = dir.path().join("History");
     let mut store = Store::at(root.clone());
     let session = Uuid::new_v4();
-    store.record_review(&path, session, "draft", None)?;
+    store.begin_session(&path, session, "draft")?;
     let saved = store.record(&path, "saved", Source::Save, None)?.unwrap();
-    let receipt = review::Receipt {
-        session,
-        thread: Uuid::new_v4(),
-        request: Uuid::new_v4(),
-        author: Some("Codex".into()),
-        revision: Some(1),
-        fingerprint: Some([7; 32]),
-    };
-    let first = Uuid::new_v4();
-    store.record_review(&path, first, "saved", Some((receipt.clone(), "edited")))?;
-    let entries = store.list(&path)?;
-    assert_eq!(entries.len(), 3);
-    assert!(entries.iter().all(Entry::protected));
-    assert_eq!(
-        store.delete(saved).unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
-    );
+    let round = Uuid::new_v4();
+    store.begin_round(&path, session, round, 1, "saved")?;
+    let first = delta(session, "saved", "edited");
+    let (request, id) = (first.receipt.request, first.id);
+    store.append_deltas(&path, round, "saved", "edited", vec![first.clone()])?;
     assert!(
         store
-            .record_review(
-                &path,
-                Uuid::new_v4(),
-                "edited",
-                Some((receipt.clone(), "duplicate"))
-            )
+            .append_deltas(&path, round, "edited", "edited", vec![first])
             .is_err()
     );
-    let second = Uuid::new_v4();
     let unsaved = "未保存\r\n\0";
-    store.record_review(
-        &path,
-        second,
-        unsaved,
-        Some((
-            review::Receipt {
-                request: Uuid::new_v4(),
-                ..receipt.clone()
-            },
-            "done",
-        )),
-    )?;
-    assert_eq!(store.list(&path)?[1].source, Source::BeforeAgentEdit);
+    let second = delta(session, unsaved, "done");
+    let id2 = second.id;
+    store.append_deltas(&path, round, unsaved, "done", vec![second])?;
+    let version = store.finish_round(&path, session, round, "done")?;
+    assert_eq!(store.list(&path)?.len(), 3);
+    assert_eq!(
+        store.delete(version).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
     store.budget = 1;
     store.per_file = 1;
     for text in ["more", "latest"] {
         store.record(&path, text, Source::Manual, None)?;
     }
-    assert_eq!(store.list(&path)?.len(), 6);
+    assert_eq!(store.list(&path)?.len(), 3);
     store.moved(&path, &moved)?;
     fs::remove_file(root.join("catalog.sqlite"))?;
     let store = Store::at(root);
     assert_eq!(store.read(session)?, "draft");
-    assert_eq!(store.read(first)?, "edited");
-    assert_eq!(store.read(second)?, "done");
-    assert!(store.review_snapshots(&path, session, Some(first)).is_err());
+    assert_eq!(store.read(round)?, "saved");
+    assert_eq!(store.read(version)?, "done");
+    assert!(store.review_snapshots(&path, session, Some(id)).is_err());
     assert!(
         store
-            .review_snapshots(&moved, Uuid::new_v4(), Some(first))
+            .review_snapshots(&moved, Uuid::new_v4(), Some(id))
             .is_err()
     );
     assert!(store.review_snapshots(&moved, saved, None).is_err());
     let start = store.review_snapshots(&moved, session, None)?;
     assert_eq!(start.before.rope, "draft");
     assert!(start.after.is_none());
-    let pair = store.review_snapshots(&moved, session, Some(second))?;
+    let pair = store.review_snapshots(&moved, session, Some(id2))?;
     assert_eq!(pair.edit_number, Some(2));
     assert_eq!(pair.before.rope, unsaved);
     assert_eq!(pair.after.unwrap().rope, "done");
     assert_eq!(
-        store.review_lookup(&moved, session, receipt.request, [7; 32])?,
-        Some(first)
+        store.previous_edits(&moved, session, round, request, [1; 32])?,
+        [id]
     );
     assert_eq!(
         store
-            .review_lookup(&moved, session, receipt.request, [9; 32])
+            .previous_edits(&moved, session, round, request, [9; 32])
             .unwrap_err()
             .to_string(),
         "request_id_conflict"
     );
     let changes = store.review_changes(&moved, session)?;
-    assert_eq!(changes[0]["change_id"], first.to_string());
-    assert_eq!(changes[1]["change_id"], second.to_string());
+    assert_eq!(changes[0].change_id, id);
+    assert_eq!(changes[1].change_id, id2);
     Ok(())
 }
 
@@ -534,20 +514,52 @@ fn receipt(session: Uuid) -> review::Receipt {
         session,
         thread: Uuid::new_v4(),
         request: Uuid::new_v4(),
-        author: Some("Agent".into()),
-        revision: Some(1),
-        fingerprint: Some([1; 32]),
+        author: "Agent".into(),
+        revision: 1,
+        fingerprint: [1; 32],
     }
 }
 
-fn write_rounds(path: &Path, rounds: &[(Uuid, Option<i64>)]) -> io::Result<()> {
+fn delta(session: Uuid, from: &str, to: &str) -> round::Delta {
+    round::Delta {
+        id: Uuid::new_v4(),
+        receipt: receipt(session),
+        gap: None,
+        patches: vec![editor::AppliedReplacement {
+            range: 0..from.len(),
+            text: to.into(),
+        }],
+    }
+}
+
+fn publish_round(
+    store: &Store,
+    path: &Path,
+    session: Uuid,
+    before: &str,
+    after: &str,
+) -> io::Result<Uuid> {
+    let round = Uuid::new_v4();
+    store.begin_round(path, session, round, 1, before)?;
+    store.append_deltas(
+        path,
+        round,
+        before,
+        after,
+        vec![delta(session, before, after)],
+    )?;
+    store.finish_round(path, session, round, after)
+}
+
+fn write_sessions(path: &Path, sessions: &[(Uuid, Option<i64>)]) -> io::Result<()> {
     use note_comments::{Review, ReviewSession, storage};
     let sidecar = storage::path_for(path);
     let review = Review {
-        version: if rounds.is_empty() { 1 } else { 2 },
-        sessions: rounds
+        version: if sessions.is_empty() { 1 } else { 2 },
+        sessions: sessions
             .iter()
             .map(|&(id, end)| ReviewSession {
+                rounds: vec![],
                 id,
                 started_at: chrono::DateTime::UNIX_EPOCH,
                 completed_at: end.and_then(chrono::DateTime::from_timestamp_millis),
@@ -573,18 +585,18 @@ fn one_hundred_edits_do_not_displace_fifty_ordinary_versions() -> io::Result<()>
         );
     }
     let session = Uuid::new_v4();
-    store.record_review(&path, session, "0", None)?;
+    store.begin_session(&path, session, "0")?;
+    let round = Uuid::new_v4();
+    store.begin_round(&path, session, round, 1, "0")?;
     for i in 0..100 {
-        store.record_review(
-            &path,
-            Uuid::new_v4(),
-            &i.to_string(),
-            Some((receipt(session), &(i + 1).to_string())),
-        )?;
+        let (a, b) = (i.to_string(), (i + 1).to_string());
+        store.append_deltas(&path, round, &a, &b, vec![delta(session, &a, &b)])?;
     }
+    store.finish_round(&path, session, round, "100")?;
     let entries = store.list(&path)?;
-    assert_eq!(entries.len(), 151);
-    assert_eq!(entries.iter().filter(|e| e.protected()).count(), 101);
+    assert_eq!(store.review_changes(&path, session)?.len(), 100);
+    assert_eq!(entries.len(), 52);
+    assert_eq!(entries.iter().filter(|e| e.protected()).count(), 2);
     assert!(store.read(manual[0]).is_err());
     assert!(
         manual[1..]
@@ -595,49 +607,37 @@ fn one_hundred_edits_do_not_displace_fifty_ordinary_versions() -> io::Result<()>
 }
 
 #[test]
-fn retain_ten_completed_rounds_and_release_only_their_own_references() -> io::Result<()> {
+fn retain_ten_completed_empty_sessions_and_release_only_their_own_references() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::at(dir.path().join("History"));
     let path = dir.path().join("review.md");
-    let mut rounds = vec![];
-    let mut changes = vec![];
+    let mut sessions = vec![];
     let mut shared = Uuid::nil();
     for i in 0..12 {
         let session = Uuid::new_v4();
-        let change = Uuid::new_v4();
-        rounds.push((session, (i < 11).then_some(i)));
-        changes.push(change);
-        store.record_review(&path, session, "start", None)?;
+        sessions.push((session, (i < 11).then_some(i)));
+        store.begin_session(&path, session, "start")?;
         if i == 0 {
             shared = store
                 .record(&path, "before", Source::Manual, Some("other".into()))?
                 .unwrap();
         }
-        store.record_review(&path, change, "before", Some((receipt(session), "after")))?;
     }
-    write_rounds(&path, &rounds)?;
+    write_sessions(&path, &sessions)?;
     store.refresh_review_history()?;
-    assert!(store.read(rounds[0].0).is_err());
-    assert!(store.read(changes[0]).is_err());
+    assert!(store.read(sessions[0].0).is_err());
     assert_eq!(store.read(shared)?, "before");
     assert!(store.delete(shared).is_err());
     store.set_reference(shared, "other".into(), false)?;
     store.delete(shared)?;
-    for i in 1..12 {
-        assert_eq!(store.read(rounds[i].0)?, "start");
-        assert_eq!(
-            store
-                .review_snapshots(&path, rounds[i].0, Some(changes[i]))?
-                .before
-                .rope,
-            "before"
-        );
+    for (id, _) in &sessions[1..] {
+        assert_eq!(store.read(*id)?, "start");
     }
     let sidecar = note_comments::storage::path_for(&path);
     assert_eq!(note_comments::storage::read(&sidecar)?.0.sessions.len(), 12);
     fs::write(&sidecar, b"broken")?;
     assert!(store.sync_reviews(&path).is_err());
-    assert_eq!(store.read(changes[11])?, "after");
+    assert_eq!(store.read(sessions[11].0)?, "start");
     fs::remove_file(sidecar)?;
     store.remove_reviews_under(dir.path())?;
     assert!(store.list(&path)?.is_empty());
@@ -655,13 +655,11 @@ fn budget_evicts_oldest_completed_round_across_files_before_ordinary_history() -
     let newer = Uuid::new_v4();
     let older = Uuid::new_v4();
     let active = Uuid::new_v4();
-    store.record_review(&a, newer, "new", None)?;
-    store.record_review(&b, older, "old", None)?;
-    let edit = Uuid::new_v4();
-    store.record_review(&b, edit, "old", Some((receipt(older), "rev")))?;
-    store.record_review(&a, active, "now", None)?;
-    write_rounds(&a, &[(newer, Some(200)), (active, None)])?;
-    write_rounds(&b, &[(older, Some(100))])?;
+    store.begin_session(&a, newer, "new")?;
+    store.begin_session(&b, older, "old")?;
+    store.begin_session(&a, active, "now")?;
+    write_sessions(&a, &[(newer, Some(200)), (active, None)])?;
+    write_sessions(&b, &[(older, Some(100))])?;
     // Simulate a catalog from before round-aware retention. The path
     // sorted first has the newer completion and must not be evicted first.
     rusqlite::Connection::open(root.join("catalog.sqlite"))
@@ -686,19 +684,13 @@ fn budget_evicts_oldest_completed_round_across_files_before_ordinary_history() -
 }
 
 #[test]
-fn saving_an_ai_edit_keeps_one_body_after_deleting_the_round() -> io::Result<()> {
+fn saving_an_ai_edit_keeps_one_body_after_deleting_the_session() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::at(dir.path().join("History"));
     let path = dir.path().join("draft.md");
-    let round = Uuid::new_v4();
-    let change = Uuid::new_v4();
-    store.record_review(&path, round, "draft", None)?;
-    store.record_review(
-        &path,
-        change,
-        "edited",
-        Some((receipt(round), "edited again")),
-    )?;
+    let session = Uuid::new_v4();
+    store.begin_session(&path, session, "draft")?;
+    let change = publish_round(&store, &path, session, "edited", "edited again")?;
     let saved = store
         .record(&path, "edited again", Source::Save, None)?
         .unwrap();
@@ -709,11 +701,137 @@ fn saving_an_ai_edit_keeps_one_body_after_deleting_the_round() -> io::Result<()>
     );
     let slot = store.lookup(&path)?.pop().unwrap().directory;
     assert_eq!(fs::read_dir(&slot)?.count(), 4); // three distinct bodies and entries.json
-    write_rounds(&path, &[])?;
+    write_sessions(&path, &[])?;
     store.sync_reviews(&path)?;
     assert_eq!(store.list(&path)?.len(), 1);
     assert_eq!(fs::read_dir(slot)?.count(), 2);
     assert_eq!(store.read(saved)?, "edited again");
     assert!(store.read(change).is_err());
+    Ok(())
+}
+
+#[test]
+fn journal_isolates_agent_diffs_from_typing_and_freezes_the_session() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::at(tmp.path().join("History"));
+    let path = tmp.path().join("review.md");
+    let (session, r, a, b) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    write_sessions(&path, &[(session, None)])?;
+    store.begin_session(&path, session, "起点")?;
+    store.begin_round(&path, session, r, 1, "甲乙")?;
+    let delta = |id, range, text: &str| round::Delta {
+        id,
+        receipt: receipt(session),
+        gap: None,
+        patches: vec![editor::AppliedReplacement {
+            range,
+            text: text.into(),
+        }],
+    };
+    store.append_deltas(&path, r, "甲乙", "A乙", vec![delta(a, 0..3, "A")])?;
+    store.append_deltas(&path, r, "新A乙", "新AB", vec![delta(b, 4..7, "B")])?;
+    assert_eq!(store.list(&path)?.len(), 1);
+    let version = store.finish_round(&path, session, r, "新AB")?;
+    assert_eq!(
+        store.finish_round(&path, session, r, "后来的内容")?,
+        version
+    );
+    assert_eq!(store.list(&path)?.len(), 2);
+    for (id, before, after) in [
+        (r, "甲乙", "新AB"),
+        (a, "甲乙", "A乙"),
+        (b, "新A乙", "新AB"),
+    ] {
+        let pair = store.review_snapshots(&path, session, Some(id))?;
+        assert_eq!(pair.before.rope, before);
+        assert_eq!(pair.after.unwrap().rope, after);
+    }
+    store.close_review(&path, session, "复核完成")?;
+    let pair = store.review_snapshots(&path, session, None)?;
+    assert_eq!(pair.before.rope, "起点");
+    assert_eq!(pair.after.unwrap().rope, "复核完成");
+    Ok(())
+}
+
+#[test]
+fn one_active_session_protects_all_submissions_then_retires_by_round() -> io::Result<()> {
+    use note_comments::{Review, ReviewRound, ReviewSession, SubmittedRequest, storage};
+    let tmp = tempfile::tempdir()?;
+    let mut store = Store::at(tmp.path().join("History"));
+    let path = tmp.path().join("review.md");
+    let session = Uuid::new_v4();
+    let mut rounds = vec![];
+    store.begin_session(&path, session, "start")?;
+    for number in 1..=12 {
+        let id = Uuid::new_v4();
+        let receipt = receipt(session);
+        let thread_id = receipt.thread;
+        let text = number.to_string();
+        store.begin_round(&path, session, id, number, "start")?;
+        store.append_deltas(
+            &path,
+            id,
+            "start",
+            &text,
+            vec![round::Delta {
+                id: Uuid::new_v4(),
+                receipt,
+                gap: None,
+                patches: vec![editor::AppliedReplacement {
+                    range: 0..5,
+                    text: text.clone(),
+                }],
+            }],
+        )?;
+        let version = store.finish_round(&path, session, id, &text)?;
+        let now = chrono::Utc::now();
+        rounds.push(ReviewRound {
+            id,
+            submitted_at: now,
+            finished_at: Some(now),
+            after_version_id: Some(version),
+            requests: vec![SubmittedRequest {
+                thread_id,
+                request_revision: 1,
+                reply_id: None,
+                fingerprint: None,
+            }],
+        });
+    }
+    let sidecar = storage::path_for(&path);
+    let mut model = Review {
+        version: 3,
+        threads: vec![],
+        sessions: vec![ReviewSession {
+            id: session,
+            started_at: chrono::DateTime::UNIX_EPOCH,
+            completed_at: None,
+            rounds,
+        }],
+    };
+    let baseline = storage::write(&sidecar, &model, None)?;
+    store.sync_reviews(&path)?;
+    assert_eq!(store.list(&path)?.len(), 13);
+    model.sessions[0].completed_at = Some(chrono::Utc::now());
+    storage::write(&sidecar, &model, baseline)?;
+    store.close_review(&path, session, "12")?;
+    store.refresh_review_history()?;
+    assert_eq!(store.list(&path)?.len(), 11);
+    assert_eq!(store.read(session)?, "start");
+    for (i, r) in model.sessions[0].rounds.iter().enumerate() {
+        assert_eq!(
+            store.review_snapshots(&path, session, Some(r.id)).is_ok(),
+            i >= 2
+        );
+    }
+    store.budget = 1;
+    store.record(&path, "x", Source::Manual, None)?;
+    assert!(store.read(session).is_err());
+    assert_eq!(store.list(&path)?.len(), 1);
     Ok(())
 }

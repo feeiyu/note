@@ -24,13 +24,16 @@ impl MessageKey {
 
 #[derive(Clone, Copy)]
 pub enum Delete {
-    Round(Uuid),
+    Session(Uuid),
     Thread(Uuid),
     Reply(MessageKey),
 }
 
 pub enum Change {
     Start(Uuid),
+    Submit(Uuid, Uuid),
+    Respond(Uuid, Vec<(Uuid, Comment)>, [u8; 32]),
+    FinishRound(Uuid, Uuid),
     Complete(Uuid),
     Add(Range<usize>, Comment),
     Reply(Uuid, Comment),
@@ -77,8 +80,14 @@ impl Session {
             previous: self.saved.clone(),
             // A reply or completion may be durable before the Markdown is saved.
             // Capture the matching live ranges, never the subsequent UI state.
-            review_locations: (matches!(change, Change::Complete(_) | Change::Reply(..))
-                && self.review().active_session().is_some())
+            review_locations: (matches!(
+                change,
+                Change::Complete(_)
+                    | Change::Reply(..)
+                    | Change::Respond(..)
+                    | Change::Submit(..)
+                    | Change::FinishRound(..)
+            ) && self.review().active_session().is_some())
             .then(|| self.locations.clone()),
             change,
             provisional,
@@ -127,12 +136,21 @@ impl WriteRequest {
     fn write(self, sidecar: Option<&Path>, rope: &Rope) -> io::Result<Written> {
         let mut file = self.previous.file.as_ref().clone();
         if let Some(locations) = self.review_locations {
-            file.checkpoint_round(rope, &locations)?;
+            file.checkpoint_session(rope, &locations)?;
         }
         let mut rebound = None;
         let mut removed = Vec::new();
         let mut posted = None;
         match self.change {
+            Change::Submit(session, id) => file.submit_round(session, id)?,
+            Change::FinishRound(id, version) => file.finish_round(id, version)?,
+            Change::Respond(id, replies, fingerprint) => {
+                posted = replies.first().map(|(thread, c)| MessageKey {
+                    thread: *thread,
+                    message: c.id,
+                });
+                file.respond(id, replies, fingerprint)?;
+            }
             Change::Start(id) => file.start_session(id)?,
             Change::Complete(id) => file.complete_session(id)?,
             Change::Add(range, comment) => {
@@ -148,15 +166,9 @@ impl WriteRequest {
                 });
                 let thread = file.thread_mut(thread)?;
                 if comment.is_agent {
-                    if thread.session_id.is_none() || thread.status != Status::Open {
-                        return Err(invalid("agent replies require an open review request"));
-                    }
-                    if comment.reply_revision != Some(thread.request_revision) {
-                        return Err(invalid("review request changed; read it before replying"));
-                    }
-                } else {
-                    thread.request_changed()?;
+                    return Err(invalid("agent replies require a submitted round"));
                 }
+                thread.request_changed()?;
                 thread.comments.push(comment);
             }
             Change::Edit(key, body) => {
@@ -175,7 +187,7 @@ impl WriteRequest {
                 }
                 posted = Some(key);
             }
-            Change::Delete(Delete::Round(id)) => {
+            Change::Delete(Delete::Session(id)) => {
                 let index = file
                     .sessions
                     .iter()
@@ -191,6 +203,8 @@ impl WriteRequest {
                 });
                 if file.sessions.is_empty() {
                     file.version = 1;
+                } else if file.sessions.iter().all(|s| s.rounds.is_empty()) {
+                    file.version = 2;
                 }
             }
             Change::Delete(Delete::Thread(id)) => {

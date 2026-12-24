@@ -15,7 +15,7 @@ mod catalog;
 mod layout;
 mod retention;
 pub(crate) mod review;
-mod review_import;
+pub(crate) mod round;
 
 use catalog::Catalog;
 use layout::identity;
@@ -31,8 +31,10 @@ pub enum Source {
     Manual,
     BeforeRestore,
     ReviewStart,
-    BeforeAgentEdit,
-    AgentEdit,
+    #[serde(rename = "before_agent_edit")]
+    RoundBase,
+    #[serde(rename = "agent_edit")]
+    RoundResult,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -45,7 +47,11 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     references: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    review: Option<review::Edit>,
+    batch: Option<round::Batch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) round_number: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    final_delta: Option<Vec<editor::AppliedReplacement>>,
 }
 
 impl Entry {
@@ -130,7 +136,9 @@ impl Document {
             digest: hash,
             bytes: text.len() as u64,
             references: BTreeSet::new(),
-            review: None,
+            batch: None,
+            round_number: None,
+            final_delta: None,
         })
     }
 
@@ -231,6 +239,17 @@ impl Store {
     }
 
     pub fn list(&self, path: &Path) -> io::Result<Vec<Entry>> {
+        Ok(self
+            .all_entries(path)?
+            .into_iter()
+            .filter(|e| match e.source {
+                Source::RoundBase => false,
+                Source::RoundResult => e.round_number.is_some(),
+                _ => true,
+            })
+            .collect())
+    }
+    fn all_entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
         let (_lock, _catalog) = self.lock()?;
         let mut entries: Vec<_> = self
             .lookup(&identity(path)?)?
@@ -411,14 +430,13 @@ impl Store {
         let count = docs
             .iter()
             .flat_map(|doc| &doc.entries)
-            .filter(|entry| entry.counts_toward_file_limit())
+            .filter(|entry| entry.ordinary_source())
             .count();
         let mut order = Vec::new();
         if count > self.per_file {
             for doc in docs.iter() {
                 for entry in &doc.entries {
-                    if entry.counts_toward_file_limit() && !entry.protected() && entry.id != newest
-                    {
+                    if entry.ordinary_source() && !entry.protected() && entry.id != newest {
                         order.push((entry.timestamp_ms, entry.id));
                     }
                 }
@@ -449,12 +467,12 @@ impl Store {
         while let Some((path, candidate)) = catalog.oldest_over_budget(self.budget, newest)? {
             let mut docs = self.lookup(&path)?;
             let id = match candidate {
-                catalog::Evict::Review(session) => {
+                catalog::Evict::Review(retention_id) => {
                     if docs
                         .iter()
-                        .any(|d| d.completed_reviews.contains_key(&session))
+                        .any(|d| d.completed_reviews.contains_key(&retention_id))
                     {
-                        Self::retire_reviews(&mut docs, &[session].into());
+                        Self::retire_reviews(&mut docs, &[retention_id].into());
                         self.prune_file(&mut docs, None, newest)?;
                     }
                     catalog.replace(&path, &docs)?;

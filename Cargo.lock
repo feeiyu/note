@@ -4934,7 +4934,6 @@ dependencies = [
  "async-io",
  "auto_update",
  "clap",
- "editor",
  "embed-resource",
  "env_logger",
  "futures-lite",

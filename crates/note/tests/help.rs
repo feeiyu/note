@@ -43,7 +43,16 @@ fn shows_help_and_version_without_a_desktop() {
 fn documents_each_review_operation() {
     let commands = help(&["review", "--help"]);
     for op in [
-        "start", "read", "list", "status", "changes", "add", "edit", "reply",
+        "start",
+        "resume",
+        "finish-round",
+        "read",
+        "list",
+        "status",
+        "changes",
+        "add",
+        "edit",
+        "reply",
     ] {
         assert!(commands.contains(op));
         let page = help(&["review", op, "--help"]);

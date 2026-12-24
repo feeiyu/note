@@ -77,7 +77,7 @@ pub use note_comments::CommentSnapshot;
 pub use outline_tree::{OutlineFolds, OutlineTree};
 pub use panes::{MarkdownLabel, OutlineHost};
 pub use recovery::{MAX_RECOVERY_BYTES, RecoverySnapshot, ScrollPosition};
-pub use review_edit::ReviewEdit;
+pub use review_edit::{AppliedReplacement, ReviewEdit};
 pub use search_layout::SearchMatchOption;
 pub use shortcuts::init_shortcuts;
 pub use text_input::TextInput;
@@ -120,6 +120,8 @@ pub enum EditorEvent {
     Navigation(NavigationPoint),
     ExternalChange,
     ReviewHistoryChanged,
+    SubmitReview(note_comments::Uuid),
+    ReviewCompleted(note_comments::Uuid, text::Snapshot),
     ReviewDiff {
         session: note_comments::Uuid,
         change: Option<note_comments::Uuid>,

@@ -111,9 +111,9 @@ fn start_review_server(window: WindowHandle<Workspace>, cx: &mut App) {
             if reply.is_closed() {
                 continue;
             }
-            let Ok(task) = window.update(cx, |workspace, window, cx| {
-                workspace.review_request(request, window, cx)
-            }) else {
+            let Ok(task) =
+                window.update(cx, |workspace, _, cx| workspace.review_request(request, cx))
+            else {
                 break;
             };
             let _ = reply.try_send(task.await);

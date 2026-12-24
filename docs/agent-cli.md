@@ -39,83 +39,74 @@ note skills install --agent generic
 
 ## 开始与读取
 
-用户可以先在 Note 中写好评论。`start` 会把当前文档已发表且未解决的讨论纳入本轮，保留讨论 ID 和全部回复。使用 `note review list "$s" --pending` 获取待处理项，并以返回的 `request_revision` 为准。已解决的普通评论、未提交的草稿和已完成的轮次不会被自动纳入。重复启动沿用当前轮次和原有的对比起点。
-
 ```sh
+note review ./draft.md
+# 显式写法与上面等价
 note review start ./draft.md
-# 用返回的 session_id 替换下面的值
-s='00000000-0000-4000-8000-000000000001'
-note review status "$s"
-note review read "$s"
-note review list "$s" --pending
-note review list "$s"
-note review changes "$s"
 ```
 
-| 命令 | 返回信息 |
+任选一条启动。Note 会沿用当前会话，纳入原文已有的未解决讨论。终端先在标准错误输出 `note review resume <会话 ID>`。用户在 Note 中写好评论并点击评论面板的 **提交** 后，标准输出才返回本轮 JSON。中断等待不会结束审查。需要立即拿到会话 ID 时，加 `--no-wait`。
+
+每次提交产生新的 `round_id`，同一会话的 `session_id` 不变。以下用 `$s` 表示会话 ID，`$r` 表示本轮 ID。等待由 CLI 内部短请求实现，等待用户期间不占用服务端连接。
+
+| 命令 | 用途 |
 | --- | --- |
-| `start PATH` | `session_id`、规范路径 `path` 和是否沿用当前会话 `reused` |
-| `status SESSION` | 未解决数 `open`、总数 `total` 和是否已完成 `completed` |
-| `read SESSION` | **当前编辑器**的 Markdown 原文 `text`、正文版本 `document_revision`、保存状态 `saved` 和路径 |
-| `list SESSION [--pending]` | `threads` 中每条讨论的 `id`、请求版本 `request_revision`、处理状态 `processing_status`、原始引用 `original_quote`、当前引用 `current_quote` 和评论 `comments`。`--pending` 只看待处理的请求。 |
-| `changes SESSION` | 按时间查看[本机历史](local-history.md)中的修改记录，含修改 ID、请求 ID、线程 ID、作者与意见版本。修改 ID 即修改后的版本 ID。 |
+| `note review resume "$s"` | 等待提交。处理中立即返回尚未回复的意见及讨论上下文，全部已回复时返回空数组。已完成时返回 `completed: true`。可用 `--no-wait` 立即查询。 |
+| `note review status "$s"` | 查看 `state`（reviewing、processing、completed）、轮次、未解决数和本轮待回复数。 |
+| `note review read "$s"` | 获取实时正文 `text`、正文版本 `document_revision`、保存状态和路径。 |
+| `note review list "$s" --pending` | 仅看本轮提交后仍待处理的请求。去掉 `--pending` 可看全部讨论，包括尚未提交的意见。 |
+| `note review changes "$s"` | 按顺序查看本机保留的修改记录、轮次、讨论、请求 ID 和作者。 |
+| `note review finish-round "$s" --round "$r"` | 检查本轮意见均已回复、解决或失效，归档本轮并交给用户复核。同一轮重复执行复用原结果。 |
 
 ## 添加评论、修改与回复
 
-审阅操作和技能安装向标准输出写一个 JSON 对象，帮助和版本信息使用纯文本。`success: true` 时退出码为 0；失败时退出码非 0，查看 `error`。把 `--json` 放在具体操作名之后，如 `note review edit "$s" --json`，表示从标准输入读取一个**字段对象**，不含命令名、路径或会话 ID。也可用同名选项，把下划线改为短横线，如 `--document-revision`、`--request-revision`。`--edits` 和 `--change-ids` 的值是完整 JSON 数组。不同来源不能重复指定同一字段。
-
-以下示例中，替换 UUID、版本和原文后再运行。实际使用时，建议用 JSON 序列化工具传递多行文本，不要把文档内容直接拼进 shell 命令。
+命令向标准输出写一个 JSON 对象。成功时退出码为 0，失败时查看 `error`。使用 `--json` 从标准输入读字段对象，命令名、路径或会话 ID 仍由命令行指定。同一字段只能提供一次。以下 UUID 和正文版本需要换成实际值。
 
 ```sh
 note review add "$s" --json <<'JSON'
 {"document_revision":"从 read 获取","quote":"计划明天发布","body":"建议写明具体日期。"}
 JSON
+```
 
+`add` 可以在提交前提出意见。重复引用可带紧邻的 `prefix`、`suffix`。用户点击评论面板的 **提交** 后，使用返回的 `round_id`、各讨论的 `thread_id` 和 `request_revision`。处理中新增或修改的意见留给下一轮。
+
+```sh
 note review edit "$s" --json <<'JSON'
 {
-  "thread_id":"00000000-0000-4000-8000-000000000002",
-  "request_revision":1,
+  "round_id":"00000000-0000-4000-8000-000000000001",
   "document_revision":"从最新 read 获取",
-  "edits":[{"old_text":"计划明天发布","new_text":"计划 6 月 18 日发布"}]
+  "edits":[
+    {"thread_id":"00000000-0000-4000-8000-000000000002","request_revision":1,"old_text":"计划明天发布","new_text":"计划 6 月 18 日发布"},
+    {"thread_id":"00000000-0000-4000-8000-000000000003","request_revision":2,"old_text":"超时时间待定","new_text":"超时时间为 10 秒"}
+  ]
 }
 JSON
 
 note review reply "$s" --json <<'JSON'
 {
-  "thread_id":"00000000-0000-4000-8000-000000000002",
-  "request_revision":1,
-  "body":"已写明发布日期，请核对。",
-  "change_ids":["00000000-0000-4000-8000-000000000003"]
+  "round_id":"00000000-0000-4000-8000-000000000001",
+  "replies":[
+    {"thread_id":"00000000-0000-4000-8000-000000000002","request_revision":1,"body":"已写明发布日期，请核对。"},
+    {"thread_id":"00000000-0000-4000-8000-000000000003","request_revision":2,"body":"已补充 10 秒超时。"}
+  ]
 }
 JSON
+
+note review finish-round "$s" --round "$r" --wait
 ```
 
-- `add` 引用当前原文，重复时可补充紧邻的 `prefix`、`suffix`。返回 `thread_id`、`message_id`。
-- `edit` 和 `reply` 使用 `list` 中对应讨论的 `id` 与 `request_revision`。修改须基于 `read` 的当前正文版本；每项 `old_text` 要足够长，能唯一定位。用 `edit` 返回的 `change_id` 关联回复；不改正文的回复可以省略 `change_ids`。通过 `read` 再次核对正文及保存状态。
-- 写入命令可带 `author`（默认 `Agent`）和 `request_id`（UUID，省略时生成并随结果返回）。不确定写入是否成功时，先检查 `status`、`list`、`read` 和 `changes`，仅在重试原请求时复用同一 ID。若版本已变化，重新读取、判断和组织请求，不要只改版本号强行重试。
-- 人工核对回复和正文后，在 Note 里解决讨论并完成审阅。智能体不替人解决或完成。正文和评论可能含未保存的私密信息；仅让可信的本机程序使用此功能。同一用户的进程可以连接，`author` 是显示名，不是身份认证。
+- 可以分次编辑。仅处理一条讨论时，可在顶层提供 `thread_id` 和 `request_revision`，单条回复直接提供 `body`。参数写法见 `note review edit --help` 和 `note review reply --help`。
+- 同一讨论的修改做完后再回复。默认关联本轮该讨论的全部改动，也可指定 `change_ids`。同一批回复全部校验通过才会写入，已回复的意见不能再改，直到用户再次提交。
+- `add`、`edit` 和 `reply` 支持 `author` 和 `request_id`（UUID）。超时后先检查当前状态和正文，仅在重试相同请求时复用 ID。版本冲突时重新判断意见，避免覆盖新内容。
+- `finish-round --wait` 归档后继续等待下一次提交或完成。也可以分开执行 `finish-round` 和 `resume`。仅运行 `resume` 不会归档。只有用户能解决讨论和完成审查。
+- 正文和评论可能含未保存的私密信息，仅让可信的本机程序使用此功能。同一用户的进程可以连接，`author` 仅为显示名。
 
+### 命令与内部请求
+
+单条和批量写法使用同一个[请求协议](../crates/workspace/src/review_protocol.rs)。CLI 把顶层的讨论 ID 和意见版本补到相应的编辑项，将单条回复转成只含一项的 `replies`。编辑器逐条检查轮次和意见版本，整批验证通过后才应用修改。
 
 ## 编辑的执行顺序
 
 同一请求的 `edits` 按数组顺序应用到临时正文，后一项可匹配前一项产生的文本。若 `old_text` 完全等于当前评论选区，Note 优先替换该选区。否则要求在正文中精确且唯一地匹配，重复时请补充原文上下文。插入可在 `new_text` 中保留原句并追加新内容，删除使用空字符串。任一项失败时整批不应用。
 
 成功的 `edit` 已经修改编辑器缓冲区。若结果包含 `history_error`，表示本地快照未能保存，请不要重复编辑。用 `read` 核实结果，再在原帖说明情况。若编辑已成功而回帖失败，用 `changes` 查询修改 ID，需要时只补发回复。界面的验收和对比操作见[AI 审阅](comments.md#ai-审阅)。
-
-## 实际运行示例
-
-下面的示例在 Linux 上用 Note 界面和本地 CLI 完成。用户先在正文中询问重试上限，智能体加入后另提两条意见。第一轮修改后，两条待复核，一条待处理。
-
-![审阅面板与原文高亮](images/review-panel.png)
-
-点击第一条回复右上角的文件增删图标（**查看改动**），分栏显示同一次编辑涉及的正文和表格。此后修改的退避时间未混入这一次对比。
-
-![单次修改的左右对比](images/review-edit.png)
-
-点击评论标题栏的文件增删图标（**整轮改动**）并切换到单栏，能同时看到退避时间和验证计划的变化。
-
-![整轮修改的单栏对比](images/review-round.png)
-
-确认后逐条解决，再点击标题栏的 **✓** 完成审阅。通过 **⋯ → 审阅历史** 查看本轮的原文引用、回复和追问记录。
-
-![完成审阅后的历史记录](images/review-saved.png)
