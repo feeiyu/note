@@ -294,6 +294,37 @@ fn routes_file_suffixes_case_insensitively_and_prefers_compound_whiteboard_suffi
 }
 
 #[gpui::test]
+fn relaunch_reuses_dirty_tabs_and_opens_folders(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("note.md");
+    let folder = dir.path().join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&file, "body").unwrap();
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(vec![file.clone()], window, cx));
+    visual.run_until_parked();
+    visual.simulate_input("draft");
+    workspace.update_in(visual, |w, window, cx| {
+        let active = w.active;
+        w.reopen(vec![], window, cx);
+        assert_eq!(w.active, active);
+        assert_eq!(w.tabs.len(), 1);
+        w.reopen(
+            vec![folder.clone(), dir.path().join("new.md"), file],
+            window,
+            cx,
+        );
+        assert_eq!(w.folders.roots, [folder.canonicalize().unwrap()]);
+        assert_eq!(w.tabs.len(), 2);
+        assert_eq!(w.active, active);
+        let editor = w.tabs[0].editor.text().unwrap().read(cx);
+        assert!(editor.is_dirty());
+        assert_eq!(editor.markdown_snapshot().unwrap().rope, "draftbody");
+    });
+}
+
+#[gpui::test]
 fn external_drops_open_documents_and_reuse_tabs_across_surfaces(cx: &mut TestAppContext) {
     cx.update(theme::init);
     let dir = tempfile::tempdir().unwrap();

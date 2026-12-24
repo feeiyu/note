@@ -28,7 +28,7 @@ use workspace::review_protocol::ReviewRequest;
 Use 'note help <command>' for details, or 'note -- <PATH>' to open a command name as a file."
 )]
 struct Cli {
-    /// Files to open (omit to launch Note)
+    /// Files or folders to open in Note (omit to launch or activate the window)
     #[arg(value_name = "PATH", value_hint = clap::ValueHint::AnyPath)]
     paths: Vec<PathBuf>,
     #[command(subcommand)]

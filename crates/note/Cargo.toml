@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 auto_update.workspace = true
 async-channel.workspace = true
+ipc-channel = "0.19"
 clap.workspace = true
 release_channel.workspace = true
 log.workspace = true
@@ -26,7 +27,16 @@ uuid.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io = "2"
 futures-lite = "2"
+
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["net", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+    "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true

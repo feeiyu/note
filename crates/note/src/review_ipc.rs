@@ -1,5 +1,6 @@
 //! One private socket per running Note window. Discovery must finish before any
 //! mutation: a second match, an invalid probe, or a hung window is not a miss.
+use crate::unix_ipc::private_directory;
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::Sender;
 use async_io::{Async, Timer};
@@ -11,7 +12,7 @@ use std::{
     io::ErrorKind,
     net::Shutdown,
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+        fs::{FileTypeExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -32,21 +33,6 @@ fn directory() -> Result<PathBuf> {
     let path = base.join(format!("note-review-{}", geteuid().as_raw()));
     private_directory(&path)?;
     Ok(path)
-}
-
-fn private_directory(path: &Path) -> Result<()> {
-    if let Err(error) = fs::DirBuilder::new().mode(0o700).create(path)
-        && error.kind() != ErrorKind::AlreadyExists
-    {
-        return Err(error.into());
-    }
-    let meta = path.symlink_metadata()?;
-    ensure!(
-        meta.is_dir() && meta.uid() == geteuid().as_raw() && meta.mode() & 0o077 == 0,
-        "unsafe Note review directory: {}",
-        path.display()
-    );
-    Ok(())
 }
 
 async fn timeout<T>(duration: Duration, task: impl Future<Output = Result<T>>) -> Result<T> {
@@ -192,19 +178,6 @@ async fn exchange(stream: Async<UnixStream>, request: &ReviewRequest) -> Result<
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn refuses_shared_or_redirected_directories() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("private");
-        private_directory(&dir).unwrap();
-        private_directory(&dir).unwrap();
-        let link = temp.path().join("link");
-        std::os::unix::fs::symlink(&dir, &link).unwrap();
-        assert!(private_directory(&link).is_err());
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(private_directory(&dir).is_err());
-    }
 
     async fn mock(server: &Server, matches: u64) -> Result<Value> {
         let (tx, rx) = async_channel::bounded(1);

@@ -18,14 +18,22 @@ pub struct Session {
 
 impl Session {
     pub fn load() -> Self {
-        Self::at(path())
+        Self::load_from(
+            path(),
+            release_channel::CHANNEL == release_channel::Channel::Dev,
+        )
     }
 
+    #[cfg(test)]
     pub(super) fn at(path: Result<PathBuf, String>) -> Self {
+        Self::load_from(path, false)
+    }
+
+    fn load_from(path: Result<PathBuf, String>, parallel: bool) -> Self {
         Self {
             loaded: path
                 .map_err(i18n::Message::from)
-                .and_then(Store::open)
+                .and_then(|path| Store::open_session(path, parallel))
                 .and_then(|store| store.load().map(|snapshot| (store, snapshot))),
         }
     }
@@ -327,7 +335,7 @@ pub(super) fn path() -> Result<PathBuf, String> {
     Ok(data_directory()?.join("db/session.sqlite"))
 }
 
-pub(super) fn data_directory() -> Result<PathBuf, String> {
+pub fn data_directory() -> Result<PathBuf, String> {
     let base = if cfg!(target_os = "windows") {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -343,20 +351,41 @@ pub(super) fn data_directory() -> Result<PathBuf, String> {
 }
 
 impl Store {
+    #[cfg(test)]
     pub fn open(path: PathBuf) -> Result<Arc<Self>, i18n::Message> {
+        Self::open_session(path, false)
+    }
+
+    fn open_session(mut path: PathBuf, parallel: bool) -> Result<Arc<Self>, i18n::Message> {
         let parent = path
             .parent()
             .ok_or_else(|| i18n::Message::new("session.no_parent"))?;
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path.with_extension("lock"))
-            .map_err(|e| e.to_string())?;
-        lock.try_lock_exclusive()
-            .map_err(|_| i18n::Message::new("session.locked"))?;
+        // Dev can run multiple GUIs. Give each one a reusable recovery slot
+        // without ever letting two writers share a snapshot.
+        let mut slot = 1;
+        let lock = loop {
+            let lock = File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path.with_extension("lock"))
+                .map_err(|e| e.to_string())?;
+            match lock.try_lock_exclusive() {
+                Ok(()) => break lock,
+                Err(error)
+                    if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                {
+                    if !parallel {
+                        return Err(i18n::Message::new("session.locked"));
+                    }
+                    slot += 1;
+                    path.set_file_name(format!("session-{slot}.sqlite"));
+                }
+                Err(error) => return Err(error.to_string().into()),
+            }
+        };
         let connection = Connection::open(&path).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
@@ -632,6 +661,20 @@ mod tests {
         };
         store.save(&empty).unwrap();
         assert!(store.load().unwrap().unwrap() == empty);
+    }
+
+    #[test]
+    fn parallel_dev_sessions_keep_separate_recovery_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.sqlite");
+        let first = Store::open_session(path.clone(), true).unwrap();
+        let second = Store::open_session(path.clone(), true).unwrap();
+        second.save(&sample()).unwrap();
+        assert!(first.load().unwrap().is_none());
+        assert!(Store::open(path.clone()).is_err());
+        drop(second);
+        let restored = Store::open_session(path, true).unwrap();
+        assert!(restored.load().unwrap().unwrap() == sample());
     }
 
     #[test]

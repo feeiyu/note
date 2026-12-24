@@ -1065,6 +1065,22 @@ impl Workspace {
         }
     }
 
+    /// Handle a subsequent launch without reloading the session or replacing dirty tabs.
+    pub fn reopen(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.session_exit, Some(SessionExit::Close)) {
+            self.session_exit = None;
+            self.session_discard = false;
+        }
+        if !paths.is_empty() && self.entry_page() == Some(onboarding::Page::FirstRun) {
+            self.entry_intent(onboarding::Intent::Finish, window, cx);
+        }
+        for path in paths {
+            self.open_path(path, window, cx);
+        }
+        cx.activate(true);
+        window.activate_window();
+    }
+
     pub(super) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let path = canonical_path(path);
         let metadata = path.metadata().ok();

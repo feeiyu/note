@@ -2,20 +2,26 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cli;
+mod instance;
 #[cfg(target_os = "linux")]
 mod review_ipc;
+#[cfg(unix)]
+mod unix_ipc;
 mod updates;
 
 use gpui::*;
 use workspace::Workspace;
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     let paths = cli::parse();
     env_logger::Builder::from_env(
         env_logger::Env::default()
             .default_filter_or("warn,note=info,gpui_renderer_wgpu=info,gpui_platform_linux=info"),
     )
     .init();
+    let Some(launches) = instance::start(&paths)? else {
+        return Ok(());
+    };
     gpui_platform::application()
         .with_assets(ui::UiAssets)
         .run(move |cx: &mut App| {
@@ -72,18 +78,27 @@ fn main() {
                 cx.update(|cx| {
                     #[cfg(target_os = "linux")]
                     start_review_server(window, cx);
+                    // Auxiliary windows cannot serve launches after the workspace closes.
+                    let workspace_id = AnyWindowHandle::from(window).window_id();
+                    cx.on_window_closed(move |cx, id| {
+                        if id == workspace_id {
+                            cx.quit();
+                        }
+                    })
+                    .detach();
                     updates::start(window, cx);
                     cx.activate(true);
                 });
-            })
-            .detach();
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
+                while let Ok((paths, reply)) = launches.recv().await {
+                    let result = window.update(cx, |workspace, window, cx| {
+                        workspace.reopen(paths, window, cx)
+                    });
+                    let _ = reply.send(result.map_err(|error| error.to_string()));
                 }
             })
             .detach();
         });
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
