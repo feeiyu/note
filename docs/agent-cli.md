@@ -1,8 +1,10 @@
 # 用命令行参与 Markdown 审阅
 
-在 Linux 上，用与 Note 图形界面相同的用户和运行时目录执行 `note review`。先在 Note 里打开一份有文件名的 Markdown；可以有未保存的修改。命令只连接正在运行的 Note，不启动应用、不直接读写 Markdown 或评论文件。若没有匹配的文档、存在多个匹配，或有实例未能响应探测，命令会报错，而不会任选一个实例写入。
+在 Linux、macOS 和 Windows 上，用打开文档的那份 Note 程序执行 `note review`。命令只连接同一用户、同一发布通道的运行中窗口。Stable、Preview、Dev 互不代替。使用自定义数据目录时，命令行与图形界面应使用同一目录。
 
-跨平台支持仍在设计中，详见[双向 Channel 设计提案](review-ipc.md)。对比内容的存放位置与保留规则见[差异快照](comments.md#差异快照)。
+下文的 `note` 表示对应通道的可执行文件。Linux 和 Windows 的 Preview 包使用 `note-preview`；macOS 可直接运行应用包内的程序，例如 `"/Applications/Note Preview.app/Contents/MacOS/note" review draft.md`。Dev 构建请使用实际编译出的程序路径。
+
+先在 Note 里打开一份有文件名的 Markdown；可以有未保存的修改。命令不启动应用、不直接读写 Markdown 或评论文件。Dev 多开时，目标必须在当前通道中唯一匹配；无法确认时命令会报错。连接方式见[审阅 IPC](review-ipc.md)，对比内容的存放位置与保留规则见[差异快照](comments.md#差异快照)。
 
 ## 查看命令帮助
 
@@ -97,7 +99,7 @@ note review finish-round "$s" --round "$r" --wait
 
 - 可以分次编辑。仅处理一条讨论时，可在顶层提供 `thread_id` 和 `request_revision`，单条回复直接提供 `body`。参数写法见 `note review edit --help` 和 `note review reply --help`。
 - 同一讨论的修改做完后再回复。默认关联本轮该讨论的全部改动，也可指定 `change_ids`。同一批回复全部校验通过才会写入，已回复的意见不能再改，直到用户再次提交。
-- `add`、`edit` 和 `reply` 支持 `author` 和 `request_id`（UUID）。超时后先检查当前状态和正文，仅在重试相同请求时复用 ID。版本冲突时重新判断意见，避免覆盖新内容。
+- `add`、`edit` 和 `reply` 支持 `author` 和 `request_id`（UUID）。`outcome: "unknown"` 表示未能确认执行结果，不代表写入失败。超时或断连后先检查当前状态、正文和修改记录，仅在重试相同请求时复用 ID。版本冲突时重新判断意见，避免覆盖新内容。
 - `finish-round --wait` 归档后继续等待下一次提交或完成。也可以分开执行 `finish-round` 和 `resume`。仅运行 `resume` 不会归档。只有用户能解决讨论和完成审查。
 - 正文和评论可能含未保存的私密信息，仅让可信的本机程序使用此功能。同一用户的进程可以连接，`author` 仅为显示名。
 

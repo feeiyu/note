@@ -14,6 +14,17 @@ use note_comments::{Change, Comment, Status, Uuid};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::ops::Range;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Kept inside the GUI, never supplied by the CLI.
+#[derive(PartialEq)]
+pub struct ReviewOwner {
+    editor: WeakEntity<Editor>,
+    path: PathBuf,
+}
 
 fn fingerprint(payload: impl Serialize) -> Result<[u8; 32], String> {
     use sha2::{Digest, Sha256};
@@ -109,47 +120,63 @@ impl Workspace {
         .detach();
     }
 
-    pub fn review_request(&mut self, req: Request, cx: &mut Context<Self>) -> Task<Value> {
-        let target = req.target();
-        let matches: Vec<_> = self
-            .tabs
-            .iter()
-            .filter_map(|tab| {
-                let editor = tab.editor.text()?;
-                let e = editor.read(cx);
-                let path = tab.path(cx)?;
-                if DocumentKind::for_path(path) != DocumentKind::Markdown {
-                    return None;
+    pub fn review_owner(
+        &self,
+        target: &ReviewTarget,
+        cx: &App,
+    ) -> Result<Option<ReviewOwner>, &'static str> {
+        let mut matches = self.tabs.iter().filter_map(|tab| {
+            let editor = tab.editor.text()?;
+            let e = editor.read(cx);
+            let path = tab.path(cx)?;
+            if DocumentKind::for_path(path) != DocumentKind::Markdown {
+                return None;
+            }
+            let found = match target {
+                ReviewTarget::File { path: target } => target == path,
+                ReviewTarget::Session { session_id } => {
+                    e.review().sessions.iter().any(|s| s.id == *session_id)
                 }
-                let found = match &target {
-                    ReviewTarget::File { path: target } => target == path,
-                    ReviewTarget::Session { session_id } => {
-                        e.review().sessions.iter().any(|s| s.id == *session_id)
-                    }
-                };
-                found.then(|| (editor.downgrade(), path.to_owned()))
+            };
+            found.then(|| ReviewOwner {
+                editor: editor.downgrade(),
+                path: path.to_owned(),
             })
-            .collect();
-        if matches!(req, Request::Probe(_)) {
-            return Task::ready(json!({"success":true,"matches":matches.len()}));
+        });
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err("ambiguous_owner");
         }
-        let [(editor, path)] = matches.as_slice() else {
-            return Task::ready(failure(if matches.is_empty() {
-                "document_not_open"
-            } else {
-                "ambiguous_owner"
-            }));
+        Ok(first)
+    }
+
+    pub fn review_request(
+        &mut self,
+        req: Request,
+        expected: Option<ReviewOwner>,
+        cancelled: Arc<AtomicBool>,
+        cx: &mut Context<Self>,
+    ) -> Task<Value> {
+        let owner = match self.review_owner(&req.target(), cx) {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return Task::ready(failure("document_not_open")),
+            Err(error) => return Task::ready(failure(error)),
         };
-        let (editor, path) = (editor.clone(), path.clone());
-        cx.spawn(
-            async move |workspace, cx| match req.run(&workspace, editor, path, cx).await {
+        if expected.is_some_and(|expected| expected != owner) {
+            return Task::ready(failure("document_changed"));
+        }
+        cx.spawn(async move |workspace, cx| {
+            match req
+                .run(&workspace, owner.editor, owner.path, cancelled, cx)
+                .await
+            {
                 Ok(mut out) => {
                     out["success"] = true.into();
                     out
                 }
                 Err(error) => failure(error),
-            },
-        )
+            }
+        })
     }
 }
 
@@ -236,7 +263,7 @@ impl Request {
             "state":if completed {"completed"}else if round.is_some(){"processing"}else{"reviewing"},
             "round_number":current.rounds.len(),"round_id":round.map(|r|r.id)});
         if !completed {
-            result["next_command"] = format!("note review resume {session}").into();
+            result["next_command"] = format!("{} review resume {session}", ui::CLI_NAME).into();
         }
         if resume {
             if round.is_none() {
@@ -309,7 +336,7 @@ impl Request {
             if let Some(id) = active {
                 e.show_active_review(cx);
                 return Ok(Outcome::Done(
-                    json!({"session_id":id,"path":path,"reused":true,"next_command":format!("note review resume {id}")}),
+                    json!({"session_id":id,"path":path,"reused":true,"next_command":format!("{} review resume {id}", ui::CLI_NAME)}),
                 ));
             }
             let id = Uuid::new_v4();
@@ -358,7 +385,7 @@ impl Request {
                     before,
                 })
             }
-            Self::Start { .. } | Self::Probe(_) => Err("invalid_target".into()),
+            Self::Start { .. } => Err("invalid_target".into()),
             _ if active != Some(session) => Err("session_closed".into()),
             Self::Reply(reply) => reply.apply(e, history.changes, cx),
             Self::Add(add) => add.apply(e, &before, cx),
@@ -597,6 +624,7 @@ impl Request {
         workspace: &WeakEntity<Workspace>,
         editor: WeakEntity<Editor>,
         path: PathBuf,
+        cancelled: Arc<AtomicBool>,
         cx: &mut AsyncApp,
     ) -> Result<Value, String> {
         let closed = |_| "document_closed".to_owned();
@@ -623,6 +651,11 @@ impl Request {
             }
             _ => {}
         }
+        // Once apply starts, finish the transaction and its history write even
+        // if the CLI disappears. Preparation above may have awaited disk I/O.
+        if cancelled.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
         let outcome = editor
             .update(cx, |e, cx| self.apply(e, &path, history, cx))
             .map_err(closed)??;
@@ -637,7 +670,7 @@ impl Request {
                 editor
                     .update(cx, |e, cx| e.show_active_review(cx))
                     .map_err(closed)?;
-                let mut out = json!({"session_id":id,"path":path,"reused":false,"next_command":format!("note review resume {id}")});
+                let mut out = json!({"session_id":id,"path":path,"reused":false,"next_command":format!("{} review resume {id}", ui::CLI_NAME)});
                 match history_job(workspace, cx, move |store| {
                     store.begin_session(&path, id, &before.rope.to_string())
                 })
@@ -741,6 +774,7 @@ mod tests {
     use super::{AddRequest, Change, Request, Store, Uuid, Value, Workspace, json};
     use crate::comments_tests::click;
     use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+    use std::sync::{Arc, atomic::AtomicBool};
 
     #[test]
     fn quoted_selection_needs_unambiguous_context() {
@@ -767,10 +801,51 @@ mod tests {
 
     fn call(w: &Entity<Workspace>, v: &mut VisualTestContext, r: Value) -> Value {
         let request: Request = serde_json::from_value(r).unwrap();
-        let task = w.update(v, |w, cx| w.review_request(request, cx));
+        let task = w.update(v, |w, cx| {
+            w.review_request(request, None, Arc::default(), cx)
+        });
         let result = v.foreground_executor().block_test(task);
         v.run_until_parked();
         result
+    }
+
+    #[gpui::test]
+    fn rejected_requests_do_not_start_a_review(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("review.md");
+        let other = dir.path().join("other.md");
+        for file in [&path, &other] {
+            std::fs::write(file, "text").unwrap();
+        }
+        cx.update(theme::init);
+        let (w, v) = cx
+            .add_window_view(|win, cx| Workspace::new(vec![path.clone(), other.clone()], win, cx));
+        v.run_until_parked();
+        let start = |path| Request::Start {
+            path,
+            request_id: Uuid::new_v4(),
+        };
+        let task = w.update(v, |w, cx| {
+            let owner = w.review_owner(&start(other).target(), cx).unwrap().unwrap();
+            w.review_request(start(path.clone()), Some(owner), Arc::default(), cx)
+        });
+        assert_eq!(
+            v.foreground_executor().block_test(task)["error"],
+            "document_changed"
+        );
+        let task = w.update(v, |w, cx| {
+            w.review_request(
+                start(path.clone()),
+                None,
+                Arc::new(AtomicBool::new(true)),
+                cx,
+            )
+        });
+        assert_eq!(
+            v.foreground_executor().block_test(task)["error"],
+            "cancelled"
+        );
+        assert!(!path.with_extension("md.comments.json").exists());
     }
 
     #[gpui::test]
@@ -858,8 +933,9 @@ mod tests {
 
         assert_eq!(store.list(&path).unwrap().len(), 2);
         assert!(v.debug_bounds("timeline-entry-1").is_some());
+        let session_title = format!("review.md ({})", i18n::t!("compare.review_session"));
         for (change, title) in [
-            (None, "review.md (Review)"),
+            (None, session_title.as_str()),
             (Some(id), "review.md (1/1)"),
             (Some(round), "review.md (1)"),
         ] {

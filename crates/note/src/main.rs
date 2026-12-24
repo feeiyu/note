@@ -3,8 +3,6 @@
 
 mod cli;
 mod instance;
-#[cfg(target_os = "linux")]
-mod review_ipc;
 #[cfg(unix)]
 mod unix_ipc;
 mod updates;
@@ -19,7 +17,7 @@ fn main() -> anyhow::Result<()> {
             .default_filter_or("warn,note=info,gpui_renderer_wgpu=info,gpui_platform_linux=info"),
     )
     .init();
-    let Some(launches) = instance::start(&paths)? else {
+    let Some(calls) = instance::start(&paths)? else {
         return Ok(());
     };
     gpui_platform::application()
@@ -76,8 +74,6 @@ fn main() -> anyhow::Result<()> {
             cx.spawn(async move |cx| {
                 let window = window.await.expect("open GPUI window");
                 cx.update(|cx| {
-                    #[cfg(target_os = "linux")]
-                    start_review_server(window, cx);
                     // Auxiliary windows cannot serve launches after the workspace closes.
                     let workspace_id = AnyWindowHandle::from(window).window_id();
                     cx.on_window_closed(move |cx, id| {
@@ -89,50 +85,42 @@ fn main() -> anyhow::Result<()> {
                     updates::start(window, cx);
                     cx.activate(true);
                 });
-                while let Ok((paths, reply)) = launches.recv().await {
-                    let result = window.update(cx, |workspace, window, cx| {
-                        workspace.reopen(paths, window, cx)
-                    });
-                    let _ = reply.send(result.map_err(|error| error.to_string()));
+                while let Ok(call) = calls.recv().await {
+                    match call {
+                        instance::Call::Open(paths, reply) => {
+                            let result = window.update(cx, |workspace, window, cx| {
+                                workspace.reopen(paths, window, cx)
+                            });
+                            let _ = reply.send(result.map_err(|error| error.to_string()));
+                        }
+                        instance::Call::Locate(target, reply) => {
+                            let Ok(owner) = window
+                                .update(cx, |workspace, _, cx| workspace.review_owner(&target, cx))
+                            else {
+                                break;
+                            };
+                            let _ = reply.try_send(owner);
+                        }
+                        instance::Call::Review {
+                            request,
+                            expected,
+                            cancelled,
+                            reply,
+                        } => {
+                            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                                continue;
+                            }
+                            let Ok(task) = window.update(cx, |workspace, _, cx| {
+                                workspace.review_request(*request, expected, cancelled, cx)
+                            }) else {
+                                break;
+                            };
+                            let _ = reply.try_send(task.await);
+                        }
+                    }
                 }
             })
             .detach();
         });
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn start_review_server(window: WindowHandle<Workspace>, cx: &mut App) {
-    let (tx, rx) = async_channel::bounded(1);
-    let server = match review_ipc::Server::bind() {
-        Ok(server) => server,
-        Err(error) => {
-            log::warn!("Note review unavailable: {error:#}");
-            return;
-        }
-    };
-    let mut task = Some(cx.background_executor().spawn(async move {
-        if let Err(error) = server.serve(tx).await {
-            log::warn!("Note review server stopped: {error:#}");
-        }
-    }));
-    cx.on_app_quit(move |_| {
-        task.take();
-        async {}
-    })
-    .detach();
-    cx.spawn(async move |cx| {
-        while let Ok((request, reply)) = rx.recv().await {
-            if reply.is_closed() {
-                continue;
-            }
-            let Ok(task) =
-                window.update(cx, |workspace, _, cx| workspace.review_request(request, cx))
-            else {
-                break;
-            };
-            let _ = reply.try_send(task.await);
-        }
-    })
-    .detach();
 }

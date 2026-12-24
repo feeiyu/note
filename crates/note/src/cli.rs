@@ -37,7 +37,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Review an open Markdown document in a running Note instance (Linux)
+    /// Review an open Markdown document in the same Note release channel
     #[command(
         after_help = "Run 'note review PATH' or 'note review start PATH' to wait for a submission.
 Reconnect with 'note review resume SESSION'. Use --no-wait to return immediately.
@@ -76,9 +76,9 @@ pub fn parse() -> Vec<PathBuf> {
 }
 
 // Keep long user think time outside the short IPC timeout. Every resume
-// call is read-only and releases the socket for concurrent review commands.
+// call is read-only and releases its channels for concurrent review commands.
 fn run_review(request: ReviewRequest, wait: bool) -> Result<Value> {
-    let mut response = send(&request)?;
+    let mut response = crate::instance::request(&request).unwrap_or_else(failure);
     if let Some(id) = request.request_id() {
         response["request_id"] = json!(id);
     }
@@ -91,7 +91,7 @@ fn run_review(request: ReviewRequest, wait: bool) -> Result<Value> {
     if matches!(request, ReviewRequest::Resume { .. }) && response["waiting"] != true {
         return Ok(response);
     }
-    eprintln!("note review resume {session}");
+    eprintln!("{} review resume {session}", release_channel::CLI_NAME);
     let resume = ReviewRequest::Resume {
         session_id: session.parse()?,
     };
@@ -99,7 +99,7 @@ fn run_review(request: ReviewRequest, wait: bool) -> Result<Value> {
         if response["waiting"] == true || response["error"] == "document_busy" {
             std::thread::sleep(std::time::Duration::from_millis(600));
         }
-        let mut next = send(&resume)?;
+        let mut next = crate::instance::request(&resume).unwrap_or_else(failure);
         if next["waiting"] != true && next["error"] != "document_busy" {
             if matches!(request, ReviewRequest::Start { .. }) {
                 for name in ["path", "request_id", "reused"] {
@@ -114,14 +114,4 @@ fn run_review(request: ReviewRequest, wait: bool) -> Result<Value> {
 
 fn failure(error: impl std::fmt::Display) -> Value {
     json!({"success": false, "error": format!("{error:#}")})
-}
-
-#[cfg(target_os = "linux")]
-fn send(request: &ReviewRequest) -> Result<Value> {
-    crate::review_ipc::request(request)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn send(_: &ReviewRequest) -> Result<Value> {
-    anyhow::bail!("Note review currently requires Linux")
 }

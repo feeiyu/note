@@ -227,7 +227,7 @@ struct Input(Map<String, Value>);
 
 impl Input {
     fn read(stdin: impl Read) -> Result<Self> {
-        const LIMIT: u64 = 8 << 20;
+        const LIMIT: u64 = crate::instance::REQUEST_LIMIT as u64;
         let mut bytes = Vec::new();
         stdin.take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(

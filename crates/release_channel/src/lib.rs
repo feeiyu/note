@@ -32,6 +32,12 @@ pub const APP_NAME: &str = match CHANNEL {
     Channel::Preview => "Note Preview",
     Channel::Dev => "Note Dev",
 };
+/// Command used in CLI hints and copied commands. Preview is installed
+/// alongside Stable; using `note` would address the wrong GUI.
+pub const CLI_NAME: &str = match CHANNEL {
+    Channel::Preview => "note-preview",
+    Channel::Stable | Channel::Dev => "note",
+};
 pub const APP_ID: &str = match CHANNEL {
     Channel::Stable => "com.github.feeiyu.note",
     Channel::Preview => "com.github.feeiyu.note.preview",

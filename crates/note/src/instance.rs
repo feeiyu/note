@@ -1,37 +1,76 @@
-//! Like Zed, use the platform endpoint only for discovery. The launching
-//! process hosts a one-shot server. The GUI connects back with two channels.
+//! The platform endpoint carries only a rendezvous address. Both launch and
+//! review have the GUI connect back with two typed channels.
+mod dev;
 #[cfg(unix)]
 #[path = "instance/unix.rs"]
 mod platform;
 #[cfg(windows)]
 #[path = "instance/windows.rs"]
 mod platform;
+mod review;
 
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
 use ipc_channel::ipc::{self, IpcOneShotServer, IpcReceiver, IpcSender};
 use release_channel::{CHANNEL, Channel};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{ffi::OsString, path::PathBuf, sync::mpsc, thread, time::Duration};
+use workspace::{
+    ReviewOwner,
+    review_protocol::{ReviewRequest, ReviewTarget},
+};
+
+pub(crate) use review::REQUEST_LIMIT;
+pub use review::request;
 
 const PREFIX: &str = "note-cli://";
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Serialize, Deserialize)]
-struct Handshake {
-    requests: IpcSender<Vec<OsString>>,
-    responses: IpcReceiver<Result<(), String>>,
+struct Handshake<Q, R, Tag = ()> {
+    requests: IpcSender<Q>,
+    responses: IpcReceiver<R>,
+    // Unit adds no bytes to the existing launch handshake.
+    tag: Tag,
 }
 
-pub type Open = (Vec<PathBuf>, IpcSender<Result<(), String>>);
+pub enum Call {
+    Open(Vec<PathBuf>, IpcSender<Result<(), String>>),
+    Locate(
+        ReviewTarget,
+        mpsc::SyncSender<Result<Option<ReviewOwner>, &'static str>>,
+    ),
+    Review {
+        request: Box<ReviewRequest>,
+        expected: Option<ReviewOwner>,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        reply: mpsc::SyncSender<serde_json::Value>,
+    },
+}
 
 /// Only a new GUI receives a queue. Dev allows parallel, independent windows.
-pub fn start(paths: &[PathBuf]) -> Result<Option<Receiver<Open>>> {
+pub fn start(paths: &[PathBuf]) -> Result<Option<Receiver<Call>>> {
     let (tx, rx) = async_channel::bounded(32);
-    if CHANNEL != Channel::Dev && !platform::start(paths, tx)? {
+    let slot = if CHANNEL == Channel::Dev {
+        Some(dev::claim()?)
+    } else {
+        None
+    };
+    if !platform::start(paths, tx, slot)? {
         return Ok(None);
     }
     Ok(Some(rx))
+}
+
+// Only used by short-lived CLI processes. accept() has no native timeout.
+fn with_timeout<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("note-cli".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })?;
+    rx.recv_timeout(TIMEOUT).context("Note IPC timed out")?
 }
 
 fn forward(paths: &[PathBuf], send: impl FnOnce(&str) -> Result<()>) -> Result<()> {
@@ -40,29 +79,21 @@ fn forward(paths: &[PathBuf], send: impl FnOnce(&str) -> Result<()>) -> Result<(
         .iter()
         .map(|path| std::path::absolute(path).map(PathBuf::into_os_string))
         .collect::<std::io::Result<Vec<_>>>()?;
-    let (server, name) = IpcOneShotServer::<Handshake>::new()?;
+    let (server, name) = IpcOneShotServer::<Handshake<Vec<OsString>, Result<(), String>>>::new()?;
     send(&format!("{PREFIX}{name}"))?;
-
-    // accept() itself has no timeout. Never hang the launcher on a stalled GUI.
-    let (tx, rx) = mpsc::sync_channel(1);
-    thread::Builder::new()
-        .name("note-launch".into())
-        .spawn(move || {
-            let exchange = || -> Result<()> {
-                let (_, handshake) = server.accept()?;
-                handshake.requests.send(paths)?;
-                handshake.responses.recv()?.map_err(anyhow::Error::msg)
-            };
-            let _ = tx.send(exchange());
-        })?;
-    rx.recv_timeout(TIMEOUT)
-        .context("running Note did not confirm launch")?
+    with_timeout(move || {
+        let (_, handshake) = server.accept()?;
+        handshake.requests.send(paths)?;
+        handshake.responses.recv()?.map_err(anyhow::Error::msg)
+    })
 }
 
-fn handle(message: &[u8], tx: &Sender<Open>) -> Result<()> {
-    let name = std::str::from_utf8(message)?
-        .strip_prefix(PREFIX)
-        .context("invalid launch URL")?;
+fn channels<Q, R, Tag>(name: &str, tag: Tag) -> Result<(IpcReceiver<Q>, IpcSender<R>)>
+where
+    Q: Serialize + DeserializeOwned,
+    R: Serialize + DeserializeOwned,
+    Tag: Serialize + DeserializeOwned,
+{
     ensure!(
         !name.is_empty() && !name.contains('\0'),
         "invalid IPC address"
@@ -80,23 +111,27 @@ fn handle(message: &[u8], tx: &Sender<Open>) -> Result<()> {
     client.send(Handshake {
         requests,
         responses,
+        tag,
     })?;
+    Ok((rx, reply))
+}
+
+fn handle(message: &[u8], tx: &Sender<Call>) -> Result<()> {
+    let url = std::str::from_utf8(message)?;
+    if let Some(address) = url.strip_prefix(review::PREFIX) {
+        return review::serve(address, tx);
+    }
+    let name = url.strip_prefix(PREFIX).context("invalid launch URL")?;
+    let (rx, reply) = channels::<Vec<OsString>, _, _>(name, ())?;
     let paths = rx.try_recv_timeout(Duration::from_secs(3))?;
     let paths = paths.into_iter().map(PathBuf::from).collect();
-    tx.send_blocking((paths, reply))
+    tx.send_blocking(Call::Open(paths, reply))
         .map_err(|_| anyhow::anyhow!("Note window closed"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dev_launch_skips_discovery() {
-        if CHANNEL == Channel::Dev {
-            assert!(start(&[]).unwrap().unwrap().is_closed());
-        }
-    }
 
     #[test]
     fn exchanges_native_paths_and_propagates_replies() -> Result<()> {
@@ -115,7 +150,9 @@ mod tests {
             .collect::<std::io::Result<Vec<_>>>()?;
         let worker = thread::spawn(move || {
             for expected in [expected, vec![]] {
-                let (paths, reply): Open = rx.recv_blocking().unwrap();
+                let Call::Open(paths, reply) = rx.recv_blocking().unwrap() else {
+                    panic!()
+                };
                 assert_eq!(paths, expected);
                 reply
                     .send(if paths.is_empty() {

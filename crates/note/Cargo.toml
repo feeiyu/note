@@ -24,12 +24,8 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-async-io = "2"
-futures-lite = "2"
-
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["net", "process"] }
+rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

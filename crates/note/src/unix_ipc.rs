@@ -1,4 +1,4 @@
-//! Private socket directories shared by the instance and review protocols.
+//! Private socket directories for the instance endpoint.
 use anyhow::{Result, ensure};
 use rustix::process::geteuid;
 use std::{
@@ -14,6 +14,10 @@ pub(crate) fn private_directory(path: &Path) -> Result<()> {
     {
         return Err(error.into());
     }
+    check_directory(path)
+}
+
+pub(crate) fn check_directory(path: &Path) -> Result<()> {
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_dir() && meta.uid() == geteuid().as_raw() && meta.mode() & 0o077 == 0,

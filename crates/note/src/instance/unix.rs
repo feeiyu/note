@@ -1,5 +1,5 @@
-use super::{Open, Sender, forward, handle};
-use crate::unix_ipc::private_directory;
+use super::{Call, Sender, dev, forward, handle};
+use crate::unix_ipc::{check_directory, private_directory};
 use anyhow::{Result, ensure};
 use rustix::process::geteuid;
 use std::{
@@ -43,8 +43,13 @@ fn bind(path: &Path) -> Result<Socket> {
     Ok(Socket::Listener(UnixDatagram::bind(path)?))
 }
 
-fn socket_path(data_dir: &Path) -> Result<PathBuf> {
-    let name = format!("note-{}.sock", release_channel::CHANNEL.name());
+fn socket_path(data_dir: &Path, slot: u32) -> Result<PathBuf> {
+    let channel = release_channel::CHANNEL.name();
+    let name = if slot == 0 {
+        format!("note-{channel}.sock")
+    } else {
+        format!("note-{channel}-{slot}.sock")
+    };
     let path = data_dir.join("ipc").join(&name);
     if SocketAddr::from_pathname(&path).is_ok() {
         return Ok(path);
@@ -59,13 +64,31 @@ fn socket_path(data_dir: &Path) -> Result<PathBuf> {
         .join(format!("{:x}-{:x}-{name}", meta.dev(), meta.ino())))
 }
 
-pub(super) fn start(paths: &[PathBuf], tx: Sender<Open>) -> Result<bool> {
+/// Review must never acquire the instance, create files or start a GUI.
+pub(super) fn send(slot: u32, url: &str) -> Result<()> {
+    let dir = workspace::data_directory().map_err(anyhow::Error::msg)?;
+    let path = socket_path(&dir, slot)?;
+    check_directory(path.parent().unwrap())?;
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.file_type().is_socket() && meta.uid() == geteuid().as_raw(),
+        "invalid Note socket"
+    );
+    let socket = UnixDatagram::unbound()?;
+    socket.connect(path)?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    socket.send(url.as_bytes())?;
+    Ok(())
+}
+
+pub(super) fn start(paths: &[PathBuf], tx: Sender<Call>, slot: Option<dev::Slot>) -> Result<bool> {
     let dir = workspace::data_directory().map_err(anyhow::Error::msg)?;
     fs::create_dir_all(&dir)?;
-    let path = socket_path(&dir)?;
+    let path = socket_path(&dir, slot.as_ref().map_or(0, |s| s.number))?;
     private_directory(path.parent().unwrap())?;
     let listener = match bind(&path)? {
         Socket::Client(socket) => {
+            ensure!(slot.is_none(), "Note Dev instance slot already in use");
             socket.set_write_timeout(Some(Duration::from_secs(3)))?;
             forward(paths, |url| {
                 socket.send(url.as_bytes())?;
@@ -78,10 +101,11 @@ pub(super) fn start(paths: &[PathBuf], tx: Sender<Open>) -> Result<bool> {
     thread::Builder::new()
         .name("note-instance".into())
         .spawn(move || {
+            let _slot = slot;
             let mut buf = [0; 1024];
             while let Ok(len) = listener.recv(&mut buf) {
                 if let Err(error) = handle(&buf[..len], &tx) {
-                    log::warn!("Note launch request failed: {error:#}");
+                    log::warn!("Note IPC request failed: {error:#}");
                 }
             }
         })?;
@@ -103,10 +127,11 @@ mod tests {
         let second = support.join("note-preview");
         fs::create_dir_all(&first)?;
         fs::create_dir_all(&second)?;
-        let path = socket_path(&first)?;
+        let path = socket_path(&first, 0)?;
         SocketAddr::from_pathname(&path)?;
-        assert_eq!(path, socket_path(&first)?);
-        assert_ne!(path, socket_path(&second)?);
+        assert_eq!(path, socket_path(&first, 0)?);
+        assert_ne!(path, socket_path(&second, 0)?);
+        assert_ne!(path, socket_path(&first, 1)?);
         Ok(())
     }
 

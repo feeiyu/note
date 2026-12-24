@@ -1,10 +1,10 @@
-//! Wire format shared by the CLI, socket listener and workspace.
+//! JSON format shared by the CLI and workspace.
 //! CLI shorthands are expanded before a request crosses the process boundary.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum ReviewTarget {
     File { path: PathBuf },
@@ -14,7 +14,6 @@ pub enum ReviewTarget {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ReviewRequest {
-    Probe(ReviewTarget),
     Start {
         path: PathBuf,
         request_id: Uuid,
@@ -48,7 +47,6 @@ pub enum ReviewRequest {
 impl ReviewRequest {
     pub fn target(&self) -> ReviewTarget {
         match self {
-            Self::Probe(target) => target.clone(),
             Self::Start { path, .. } => ReviewTarget::File { path: path.clone() },
             Self::Read { session_id }
             | Self::Resume { session_id }

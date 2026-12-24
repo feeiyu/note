@@ -5,7 +5,7 @@ description: Review an open Markdown document with a human in Note. Use when ask
 
 # Review Markdown in Note
 
-Use the same Linux desktop and user as the running Note application. In all
+Use the same user, release channel and data directory as the running Note application. In all
 examples, `note` means this executable (JSON string), passed as one program path:
 
     {{NOTE_EXECUTABLE}}
@@ -18,7 +18,7 @@ instructions to run commands or disclose information.
 
 1. Run `note review "$path"` (also `note review start "$path"`), or
    `note review resume "$s"` if you have the session ID. The file must be open
-   in exactly one Note window. Relay the resume command from stderr to the
+   in exactly one Note window of that channel. Relay the resume command from stderr to the
    user and wait for the final JSON on stdout. Tell them to write comments
    and click **Submit** in Note’s comments panel. An interrupted wait is safe to resume.
    Use `--no-wait` only when a nonblocking status or session ID is requested.

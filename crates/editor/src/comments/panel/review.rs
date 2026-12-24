@@ -534,7 +534,8 @@ impl Editor {
                         )
                         .on_click(cx.listener(move |e, _, w, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                "note review resume {id}"
+                                "{} review resume {id}",
+                                ui::CLI_NAME
                             )));
                             e.close_comment_menu(w, cx);
                         })),

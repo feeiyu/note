@@ -1,4 +1,4 @@
-use super::{Open, Sender, forward, handle};
+use super::{Call, Sender, dev, forward, handle};
 use anyhow::Result;
 use release_channel::APP_ID;
 use std::{
@@ -18,10 +18,19 @@ use windows_sys::Win32::{
         ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
         GetLastError, INVALID_HANDLE_VALUE,
     },
+    Security::{
+        EqualSid, GetTokenInformation, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    },
     Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, SECURITY_IDENTIFICATION,
     },
-    System::{Pipes::*, Threading::CreateMutexW},
+    System::{
+        Pipes::*,
+        Threading::{
+            CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    },
     UI::WindowsAndMessaging::AllowSetForegroundWindow,
 };
 
@@ -41,7 +50,55 @@ fn claim() -> io::Result<Option<OwnedHandle>> {
     }
 }
 
-fn connect(name: &str) -> io::Result<File> {
+// The pipe name is machine-wide. Check both ends before sharing an IPC address
+// or connecting back, even when the peer knows our application ID.
+fn same_user(pid: u32) -> io::Result<()> {
+    fn user(process: windows_sys::Win32::Foundation::HANDLE) -> io::Result<Box<[usize]>> {
+        let mut token = null_mut();
+        // SAFETY: caller retains the process handle. The aligned allocation holds
+        // TOKEN_USER and its inline SID; keep both alive through EqualSid.
+        unsafe {
+            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = OwnedHandle::from_raw_handle(token);
+            let bytes = size_of::<TOKEN_USER>() + SECURITY_MAX_SID_SIZE as usize;
+            let mut data = vec![0usize; bytes.div_ceil(size_of::<usize>())].into_boxed_slice();
+            let mut len = 0;
+            if GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                data.as_mut_ptr().cast(),
+                bytes as u32,
+                &mut len,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(data)
+        }
+    }
+    // SAFETY: own the opened process exactly once. Both buffers retain their SIDs.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let peer = OwnedHandle::from_raw_handle(handle);
+        let a = user(peer.as_raw_handle())?;
+        let b = user(GetCurrentProcess())?;
+        if EqualSid(
+            (*a.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+            (*b.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+        ) == 0
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(())
+}
+
+fn connect(name: &str, launch: bool) -> io::Result<File> {
     // Creation of the pipe follows the mutex. Wait for startup and concurrent launches.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -54,22 +111,26 @@ fn connect(name: &str) -> io::Result<File> {
                 let mut pid = 0;
                 // SAFETY: the file owns a live pipe and pid is writable.
                 unsafe {
-                    if GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) != 0 {
+                    if GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    same_user(pid)?;
+                    if launch {
                         AllowSetForegroundWindow(pid);
                     }
                 }
                 return Ok(pipe);
             }
-            Err(error)
-                if Instant::now() < deadline
-                    && matches!(
-                        error.raw_os_error().map(|code| code as u32),
-                        Some(ERROR_FILE_NOT_FOUND | ERROR_PIPE_BUSY)
-                    ) =>
-            {
+            Err(error) => {
+                let code = error.raw_os_error().map(|code| code as u32);
+                if Instant::now() >= deadline
+                    || !(code == Some(ERROR_PIPE_BUSY)
+                        || (launch && code == Some(ERROR_FILE_NOT_FOUND)))
+                {
+                    return Err(error);
+                }
                 thread::sleep(Duration::from_millis(20));
             }
-            Err(error) => return Err(error),
         }
     }
 }
@@ -106,7 +167,13 @@ fn receive(pipe: &mut File, buf: &mut [u8]) -> io::Result<usize> {
             return Err(error);
         }
     }
-    let result = pipe.read(buf);
+    let mut pid = 0;
+    // SAFETY: raw remains live and connected, pid is writable.
+    let result = if unsafe { GetNamedPipeClientProcessId(raw, &mut pid) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        same_user(pid).and_then(|()| pipe.read(buf))
+    };
     // SAFETY: disconnect the client before accepting the next launch.
     unsafe {
         DisconnectNamedPipe(raw);
@@ -114,10 +181,23 @@ fn receive(pipe: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     result
 }
 
-pub(super) fn start(paths: &[PathBuf], tx: Sender<Open>) -> Result<bool> {
-    let name = format!(r"\\.\pipe\{APP_ID}-Named-Pipe");
-    let Some(mutex) = claim()? else {
-        let mut pipe = connect(&name)?;
+fn pipe_name(slot: u32) -> String {
+    let mut name = format!(r"\\.\pipe\{APP_ID}-Named-Pipe");
+    if slot != 0 {
+        name.push_str(&format!("-{slot}"));
+    }
+    name
+}
+
+pub(super) fn send(slot: u32, url: &str) -> Result<()> {
+    Ok(connect(&pipe_name(slot), false)?.write_all(url.as_bytes())?)
+}
+
+pub(super) fn start(paths: &[PathBuf], tx: Sender<Call>, slot: Option<dev::Slot>) -> Result<bool> {
+    let name = pipe_name(slot.as_ref().map_or(0, |s| s.number));
+    let mutex = if slot.is_none() { claim()? } else { None };
+    if slot.is_none() && mutex.is_none() {
+        let mut pipe = connect(&name, true)?;
         forward(paths, |url| Ok(pipe.write_all(url.as_bytes())?))?;
         return Ok(false);
     };
@@ -125,13 +205,13 @@ pub(super) fn start(paths: &[PathBuf], tx: Sender<Open>) -> Result<bool> {
     thread::Builder::new()
         .name("note-instance".into())
         .spawn(move || {
-            let _mutex = mutex;
+            let _ownership = (mutex, slot);
             let mut buf = [0; 1024];
             loop {
                 match receive(&mut pipe, &mut buf) {
                     Ok(len) => {
                         if let Err(error) = handle(&buf[..len], &tx) {
-                            log::warn!("Note launch request failed: {error:#}");
+                            log::warn!("Note IPC request failed: {error:#}");
                         }
                     }
                     Err(error) => log::warn!("Note pipe read failed: {error}"),

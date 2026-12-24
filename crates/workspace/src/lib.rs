@@ -31,6 +31,7 @@ use ui::{platform_window, window_frame, window_icon};
 
 pub use commands::{BuildInfo, CheckForUpdates};
 pub use prompt::install_prompt_renderer;
+pub use review::ReviewOwner;
 pub use session::{Session, data_directory};
 pub use update_indicator::UpdateIndicator;
 pub use workspace::Workspace;
