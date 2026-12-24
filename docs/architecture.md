@@ -7,6 +7,7 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 | --- | --- |
 | [`note`](../crates/note/src/main.rs) | 应用启动、安装资源、初始化图形平台 |
 | [`workspace`](../crates/workspace/src/workspace.rs) · [`onboarding`](../crates/onboarding) | 窗口、标签、目录、会话；启动引导和欢迎页视图 |
+| [`local_history`](../crates/workspace/src/local_history.rs) · [`timeline`](../crates/workspace/src/timeline.rs) | 文档快照、版本引用与清理，文件时间线和只读对比。详见[本地历史](local-history.md) |
 | [`editor`](../crates/editor/src/lib.rs) | 输入意图、选区投影、编辑提交与撤销分组、输入法、视口、评论交互和 GPUI 任务执行 |
 | [`editor_core`](../crates/editor_core/src/lib.rs) | 有向选区、光标身份与归并、多光标编辑计划和端点映射；仅依赖 `text` 和 `vim` |
 | [`editor_layout`](../crates/editor_layout/src/lib.rs) | 文本排版、软换行、行内媒体、光标与选区几何、命中测试和滚动高度索引 |

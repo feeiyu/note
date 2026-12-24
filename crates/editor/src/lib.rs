@@ -120,7 +120,7 @@ pub enum EditorEvent {
     ShowComments {
         focus_draft: bool,
     },
-    Saved,
+    Saved(text::Snapshot),
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -1322,7 +1322,7 @@ impl Editor {
         self.status = i18n::t!("status.saving").into();
         let snapshot = self.buffer.snapshot();
         let revision = snapshot.revision;
-        let saved_rope = snapshot.rope.clone();
+        let saved = snapshot.clone();
         let baseline = self.external.baseline.clone();
         let mut checkpoint = self.comment_checkpoint();
         let task = cx.background_executor().spawn(async move {
@@ -1365,12 +1365,12 @@ impl Editor {
                         Ok((path, comments, _)) => {
                             editor.path = Some(path);
                             editor.saved_revision = revision;
-                            editor.external.baseline = Some(saved_rope);
+                            editor.external.baseline = Some(saved.rope.clone());
                             editor.external.missing = false;
                             editor.external.pending = None;
                             editor.status = i18n::t!("status.saved").into();
                             editor.accept_comment_checkpoint(comments, cx);
-                            cx.emit(EditorEvent::Saved);
+                            cx.emit(EditorEvent::Saved(saved));
                         }
                         Err(error) => {
                             editor.status = i18n::t!("status.save_failed", error = error);

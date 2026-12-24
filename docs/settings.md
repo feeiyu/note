@@ -45,6 +45,7 @@ Controls follow the setting's type:
 | `outline_panel.dock` | `"left"` | Outline placement: `"left"` or `"right"` |
 | `drawing_tools_panel.dock` | `"left"` | Excalidraw element properties panel placement: `"left"` or `"right"` |
 | `comments_panel.dock` | `"right"` | Comments panel placement: `"left"` or `"right"` |
+| `timeline_panel.dock` | `"left"` | [Timeline](local-history.md) panel placement, `"left"` or `"right"` |
 | `status_bar_panel_order` | `{}` | JSON-only: [order panel icons on each side](#side-panels-and-status-bar) |
 | `source_mode` | `false` | The **是否默认所见即所得** switch is on when this is `false` (rich Markdown), off when `true` (source); applies to documents opened or created afterward |
 | `preview_edit` | See [Preview editing](#preview-editing) | Shared triggers and per-type display while editing images, Mermaid, display math and embedded drawings |
@@ -167,6 +168,7 @@ defaults; `null` unbinds a command. Use space-separated GPUI keystrokes.
 | Open file panel | `workspace.show_files` | `ctrl-shift-e` |
 | Open outline panel (Markdown) | `workspace.show_outline` | `ctrl-shift-o` |
 | Open comments panel (Markdown) | `workspace.show_comments` | `ctrl-shift-c` |
+| Open timeline panel (Markdown and comparisons) | `workspace.show_timeline` | `ctrl-shift-t` |
 | Show element properties (whiteboard) | `drawing.show_tools` | `ctrl-shift-i` |
 
 Toggling a side restores its previous selection when available. Opening a
@@ -382,8 +384,8 @@ side. It does not change where panels dock. The default orders are:
 
 | Side | Icons, before filtering by dock and document type |
 | --- | --- |
-| `left` | `project`, `outline`, `drawing_tools`, `comments`, `search` |
-| `right` | `project`, `search`, `outline`, `drawing_tools`, `comments` |
+| `left` | `project`, `outline`, `drawing_tools`, `comments`, `timeline`, `search` |
+| `right` | `project`, `search`, `outline`, `drawing_tools`, `comments`, `timeline` |
 
 For example, to put search first on the left and comments first on the right:
 

@@ -22,7 +22,10 @@ cargo test --locked -p editor typography_tests
 cargo test --locked -p editor input_tests
 cargo test --locked -p editor interaction::tests
 cargo test --locked -p workspace
+cargo test --locked -p workspace --lib -- local_history:: timeline::
 ```
+
+[本地历史回归](../crates/workspace/src/local_history/tests.rs)会强制多个路径使用相同的哈希，覆盖编号空洞、并发写入、损坏索引、旧目录迁移和移动中断。另有 1,000 个无关文档的用例，直接统计读取的 `entries.json` 数量，防止查找、保存或容量清理重新引入全量扫描。
 
 工作区评论回归默认检查：面板确实已渲染，正文普通编辑不重建卡片也不重新计算列表；引用内部编辑与撤销要更新卡片。无需启用 `benchmarks`。
 

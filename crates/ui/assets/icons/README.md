@@ -13,6 +13,7 @@ the SVG's intrinsic 24-unit size is not the button's hit target.
 `note.svg` is the existing Note brand mark, not a Lucide asset. It and all
 `../app/` platform icons are intentionally unchanged.
 
+`file_diff` adds a plus and minus to the file outline for comparisons in tabs and menus.
 `compare_files` and `select_for_compare` are local 24-unit file-tree icons.
 Two populated columns represent comparison. A dashed second column indicates
 that the other file has yet to be selected.
@@ -25,7 +26,7 @@ These assets use 16-unit geometry:
 | --- | --- |
 | case_sensitive, whole_word, regex | Familiar search option symbols |
 | replace, replace_next, replace_all | Distinct replacement controls |
-| plus_minus, split_columns, split_rows, swap, arrow_up, arrow_down | Comparison tab, layout, swap and navigation controls |
+| split_columns, split_rows, swap, arrow_up, arrow_down | Comparison layout, swap and navigation controls |
 | outline_left, outline_right | Filled half identifies the file shown in the comparison outline |
 | copy | Original compact copy control shared by tables and code blocks |
 | preview_code, maximize | Original preview source-edit and expand controls |
@@ -76,7 +77,7 @@ Center/middle map to `CenterHorizontallyIcon`/`CenterVerticallyIcon`.
 These upstream-authored designs are MIT licensed; see `EXCALIDRAW_LICENSE`.
 The separate `align_*` assets remain the text alignment controls.
 
-`binding_orbit`, `binding_inside`, `arrow_curved` and `arrow_elbow` are local
+`history`, `binding_orbit`, `binding_inside`, `arrow_curved` and `arrow_elbow` are local
 designs, not Lucide assets. They use the same 24-unit viewBox and 2-unit stroke.
 The binding icons place the anchor on the shape boundary or inside the shape;
 path-type icons distinguish a curve from a right-angle connector.

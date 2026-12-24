@@ -7,6 +7,7 @@ Write directly in the rendered document, switch to Markdown source, or sketch on
 
 - **Markdown editing** — format text, check off tasks, edit tables, and read code with syntax highlighting.
 - **Markdown Diff** — select two Markdown files in the file tree and compare them in source or WYSIWYG mode.
+- **[Local History](docs/local-history.md)** — use the file timeline to capture drafts, compare versions, and restore a snapshot as an undoable edit.
 - **[PDF export](docs/markdown-editing.md#导出为-pdf)** — choose **File → Export as PDF…** to export the current buffer, including unsaved edits. No external tools are required.
 - **[Review comments](docs/comments.md)** — select a passage, discuss it, and resolve the thread without adding markup to the document.
 - **[Native Vim mode](docs/vim.md)** — basic support for Normal, Insert, and Visual modes, with multi-cursor editing.

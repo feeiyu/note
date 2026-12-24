@@ -300,10 +300,12 @@ impl Workspace {
             .group(group)
             .debug_selector(move || format!("file-tab-{id}"))
             .relative()
-            .max_w(ui::u(if matches!(editor, DocumentRef::Compare(_)) {
-                380.
-            } else {
-                TAB_MAX_WIDTH
+            .max_w(ui::u(match editor {
+                DocumentRef::Compare(view) if !view.single && view.history_origin().is_some() => {
+                    480.
+                }
+                DocumentRef::Compare(_) => 380.,
+                _ => TAB_MAX_WIDTH,
             }))
             .map(|tab| match editor {
                 DocumentRef::Compare(view) => {
@@ -376,15 +378,24 @@ impl Workspace {
                     .truncate()
                     .text_size(ui::u(12.))
                     .map(|label| match editor {
-                        DocumentRef::Compare(view) => {
-                            let [left, right] = view.names();
+                        DocumentRef::Compare(view) if !view.single => {
+                            let [left, right] = view.tab_parts().map(|(file, suffix)| {
+                                div()
+                                    .flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .child(div().min_w_0().truncate().child(file))
+                                    .when(!suffix.is_empty(), |side| {
+                                        side.child(div().flex_none().child(suffix))
+                                    })
+                            });
                             label
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(div().min_w_0().truncate().child(left))
-                                .child(div().flex_none().child("<->"))
-                                .child(div().min_w_0().truncate().child(right))
+                                .child(left)
+                                .child(div().flex_none().child("↔"))
+                                .child(right)
                         }
                         _ => label.child(name),
                     }),

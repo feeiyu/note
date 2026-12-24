@@ -324,6 +324,10 @@ pub(super) struct Store {
 }
 
 pub(super) fn path() -> Result<PathBuf, String> {
+    Ok(data_directory()?.join("db/session.sqlite"))
+}
+
+pub(super) fn data_directory() -> Result<PathBuf, String> {
     let base = if cfg!(target_os = "windows") {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -335,9 +339,7 @@ pub(super) fn path() -> Result<PathBuf, String> {
             .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
     }
     .ok_or(i18n::t!("session.no_directory"))?;
-    Ok(base
-        .join(release_channel::DIRECTORY)
-        .join("db/session.sqlite"))
+    Ok(base.join(release_channel::DIRECTORY))
 }
 
 impl Store {

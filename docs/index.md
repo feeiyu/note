@@ -18,6 +18,7 @@
 | 工作区 / Workspace | [引导页、最近目录、标签与面板](workspace.md) |
 | 命令面板 / Command palette | [搜索、执行与命令清单](command-palette.md) |
 | 目录管理 / File tree | [文件操作、过滤与外部修改保护](project-panel.md) |
+| 本地历史 / Local History | [文件时间线、快照、版本对比与恢复](local-history.md) |
 | 会话恢复 / Session recovery | [检查点、存储位置与恢复边界](session-recovery.md) |
 | 外观与设置 / Appearance and settings | [设置](settings.md) · [主题](themes.md) · [窗口外框](window-chrome.md) · [界面语言](internationalization.md) |
 

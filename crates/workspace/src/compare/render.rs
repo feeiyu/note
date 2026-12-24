@@ -14,6 +14,7 @@ pub(super) struct Layout {
     pub tables: [std::cell::RefCell<std::collections::HashMap<usize, Vec<Pixels>>>; 2],
     pub snapshots: [text::Snapshot; 2],
     pub split: bool,
+    pub single: bool,
     pub source: bool,
     pub current: usize,
     pub theme: theme::Theme,
@@ -111,6 +112,8 @@ impl Layout {
         let pairs = diff.pairs(self.source);
         let pair = &pairs[index];
         let theme = self.theme;
+        let border = px(3.);
+        let margin = px(20.);
         let base = div()
             .w(self.widths[side])
             .flex_none()
@@ -119,7 +122,7 @@ impl Layout {
             .overflow_hidden();
         let Some(row) = pair.rows[side] else {
             return base
-                .border_l(px(3.))
+                .border_l(border)
                 .border_color(transparent_black())
                 .bg(rgb(theme.panel));
         };
@@ -128,34 +131,9 @@ impl Layout {
         let current = pair.hunk == Some(self.current);
         let color = ink(side, theme);
         let muted = rgb(theme.line_number);
-        let sign = if changed { ["−", "+"][side] } else { "" };
-        let mut gutter = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .text_size(ui::u(12.))
-            .line_height(ui::u(18.))
-            .text_color(muted);
-        for (i, number) in pair.rows.into_iter().enumerate() {
-            if !self.split || i == side {
-                let number = number
-                    .filter(|_| !changed || i == side)
-                    .map(|n| (n + 1).to_string())
-                    .unwrap_or_default();
-                gutter = gutter.child(div().w(ui::u(36.)).text_right().child(number));
-            }
-        }
-        gutter = gutter.child(
-            div()
-                .w(ui::u(28.))
-                .text_center()
-                .text_size(ui::u(16.))
-                .text_color(color)
-                .child(sign),
-        );
         let tint = changed.then(|| color.opacity(if theme.is_dark { 0.14 } else { 0.085 }));
         let cell = base
-            .border_l(px(3.))
+            .border_l(border)
             .border_color(if current { color } else { transparent_black() })
             .when_some(tint, |el, bg| el.bg(bg));
 
@@ -169,15 +147,20 @@ impl Layout {
         if hidden && pair.languages.is_none() && (!changed || pair.endings.is_none()) {
             return cell.h(px(1.));
         }
-        let width =
-            (self.widths[side] - ui::scaled(if self.split { 64. } else { 100. }, cx) - px(23.))
-                .max(px(1.));
+        let show_numbers = !self.single || self.source;
+        let both_numbers = !self.split && !self.single;
+        let inset = if show_numbers {
+            ui::scaled(if both_numbers { 100. } else { 64. }, cx)
+        } else {
+            margin - border
+        };
+        let width = (self.widths[side] - inset - border - margin).max(px(1.));
         let marks = &pair.marks[side];
-        let mut body = div().flex_1().min_w_0().mr(px(20.)).flex().flex_col();
+        let mut body = div().flex_1().min_w_0().mr(margin).flex().flex_col();
         let renderer = MarkdownRenderer::new(&theme, &self.typography);
         let mut spacing = md::RowSpacing::default();
         let tab_size = settings::get(cx).tab_size as usize;
-        let mut gap = px(0.);
+        let mut gutter_top = px(0.);
         if !self.source && !hidden {
             spacing = md::RowSpacing::resolve(
                 &line.block,
@@ -196,9 +179,8 @@ impl Layout {
             {
                 spacing.fence_joined_after = true;
             }
-            gap = spacing.leading + if item == 0 { px(8.) } else { px(0.) };
-            body = body.pt(gap);
-            gutter = gutter.pt(gap);
+            gutter_top = spacing.leading + if item == 0 { px(8.) } else { px(0.) };
+            body = body.pt(gutter_top);
         }
         if let Some(block) = preview {
             body = body.child(self.preview(item, side, block, width, window, cx));
@@ -241,11 +223,11 @@ impl Layout {
                 |item| diff.lines[side][item].text.clone(),
                 window,
             );
-            if !self.source && line.code {
+            if show_numbers && !self.source && line.code {
                 // Code padding belongs to the block, not to the first/last line number.
                 let offset =
                     text.text_top() + (px(text.layout().line_height()) - ui::scaled(18., cx)) / 2.;
-                gutter = gutter.items_start().pt(gap + offset);
+                gutter_top += offset;
             }
             text.place_media(|p, layout| self.inline_media(side, p, layout, window, cx));
             body = body.child(self.paint(item, side, None, text, highlights, tint));
@@ -276,6 +258,37 @@ impl Layout {
                     .child(endings[side]),
             );
         }
+        if !show_numbers {
+            return cell.pl(inset).child(body);
+        }
+        let sign = if changed { ["−", "+"][side] } else { "" };
+        let mut gutter = div()
+            .debug_selector(move || format!("compare-gutter-{side}-{row}"))
+            .pt(gutter_top)
+            .flex_none()
+            .flex()
+            .items_center()
+            .when(!self.source && line.code, |el| el.items_start())
+            .text_size(ui::u(12.))
+            .line_height(ui::u(18.))
+            .text_color(muted);
+        for (i, number) in pair.rows.into_iter().enumerate() {
+            if both_numbers || i == side {
+                let number = number
+                    .filter(|_| !changed || i == side)
+                    .map(|n| (n + 1).to_string())
+                    .unwrap_or_default();
+                gutter = gutter.child(div().w(ui::u(36.)).text_right().child(number));
+            }
+        }
+        gutter = gutter.child(
+            div()
+                .w(ui::u(28.))
+                .text_center()
+                .text_size(ui::u(16.))
+                .text_color(color)
+                .child(sign),
+        );
         cell.child(gutter).child(body)
     }
 

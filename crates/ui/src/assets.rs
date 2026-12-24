@@ -68,7 +68,6 @@ mod tests {
                     | Icon::Copy
                     | Icon::PreviewCode
                     | Icon::Maximize
-                    | Icon::PlusMinus
                     | Icon::SplitColumns
                     | Icon::SplitRows
                     | Icon::OutlineLeft

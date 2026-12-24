@@ -32,6 +32,7 @@
 | 显示或隐藏左侧／右侧面板 | `Ctrl/Cmd+Shift+B` / `Ctrl/Cmd+Shift+R` |
 | 打开文件面板 | `Ctrl/Cmd+Shift+E` |
 | 打开大纲／评论面板（Markdown） | `Ctrl/Cmd+Shift+O` / `Ctrl/Cmd+Shift+C` |
+| 打开[时间线](local-history.md) | `Ctrl/Cmd+Shift+T`、状态栏时钟图标或 **视图 → 时间线** |
 | 显示元素属性面板（白板） | `Ctrl/Cmd+Shift+I` |
 | [全局查找与替换](project-search.md) | 状态栏放大镜、`Ctrl/Cmd+Shift+F` 或 **编辑 → 在文件中查找** |
 | 命令面板 | `Ctrl+Shift+P`（macOS：`Cmd+Shift+P`），或 **视图 → 命令面板** |
@@ -96,8 +97,8 @@ JavaScript（如 `.js`、`.jsx`）、C++（如 `.cpp`、`.hpp`、`.c++`）和纯
 重复按不会收起面板。这些快捷键都可在 **设置 → 键盘快捷键** 中修改、解绑或恢复默认值，
 也可以编辑 [`key_bindings`](settings.md#keyboard-shortcuts)。
 
-状态栏左侧默认将查找放在最后，Markdown 标签下依次为文件、大纲、查找，
-白板标签下依次为文件、元素属性、查找。可在 `settings.json` 中用
+状态栏左侧默认将查找放在最后，Markdown 标签下依次为文件、大纲、时间线、查找，
+白板标签下依次为文件、元素属性、查找。Markdown 标签下评论面板默认位于右侧。可在 `settings.json` 中用
 [`status_bar_panel_order`](settings.md#side-panels-and-status-bar) 分别指定左右两侧从左到右的图标顺序。
 例如 `{"status_bar_panel_order":{"left":["search"]}}` 将查找排在左侧第一位，
 其余图标按默认顺序跟在后面。排序不会改变面板的停靠位置。

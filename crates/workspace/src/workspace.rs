@@ -61,6 +61,7 @@ pub struct Workspace {
     pub(super) tab_menu: Option<super::tab_menu::TabMenu>,
     close_prompt_pending: bool,
     ui_scale: f32,
+    pub(super) timeline: super::timeline::Timeline,
     pub(super) folders: super::project_panel::Folders,
     pub(super) docks: super::docks::Docks,
     pub(super) project_search: super::project_search_panel::ProjectSearch,
@@ -121,6 +122,7 @@ impl Workspace {
             tab_menu: None,
             close_prompt_pending: false,
             ui_scale: ui::scale(cx),
+            timeline: super::timeline::Timeline::new(cx),
             folders: Default::default(),
             docks: super::docks::Docks::new(cx),
             project_search: super::project_search_panel::ProjectSearch::new(cx),
@@ -888,9 +890,18 @@ impl Workspace {
                     EditorEvent::CycleTab(direction) => {
                         workspace.cycle_tab(*direction, window, cx);
                     }
-                    EditorEvent::Saved => {
+                    EditorEvent::Saved(snapshot) => {
                         if let Some(path) = editor.read(cx).path() {
                             workspace.remember_saved_path(id, path.to_owned(), cx);
+                            if let Some(path) = workspace
+                                .tabs
+                                .iter()
+                                .find(|tab| tab.id == id)
+                                .and_then(|tab| tab.requested_path.clone())
+                                && DocumentKind::for_path(&path) == DocumentKind::Markdown
+                            {
+                                workspace.record_save(path, snapshot.clone(), cx);
+                            }
                         }
                         // An untitled text tab can now enter the open-file scope.
                         if workspace.folders.roots.is_empty() {
@@ -1579,6 +1590,7 @@ impl Workspace {
     ) -> Div {
         let theme = theme::theme(cx);
         let kind = docks::DockDocument::of(document, cx);
+        self.sync_timeline(kind, cx);
         if let Some(drawing) = document.and_then(DocumentView::drawing) {
             let visible = self.docks.drawing_tools_visible();
             drawing.update(cx, |editor, cx| {
@@ -1653,6 +1665,7 @@ impl Workspace {
             .children(menu)
             .children(self.tab_menu_view(cx))
             .children(self.project_menu(cx))
+            .children(self.timeline_menu(window, cx))
     }
 }
 

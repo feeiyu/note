@@ -91,7 +91,9 @@ impl Compare {
         let switch =
             ui::compact_icon_button("compare-outline-switch", icon, tooltip, false, &theme)
                 .invisible()
-                .group_hover("outline-card", |style| style.visible())
+                .when(!self.single, |el| {
+                    el.group_hover("outline-card", |style| style.visible())
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.outline.side = next;
                     this.navigation = Navigation::FollowScroll;

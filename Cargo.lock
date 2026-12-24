@@ -9684,6 +9684,7 @@ dependencies = [
 name = "workspace"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
  "chrono",
  "drawing",
  "drawing_ui",
@@ -9725,6 +9726,7 @@ dependencies = [
  "trash",
  "ui",
  "unicode-segmentation",
+ "uuid",
 ]
 
 [[package]]

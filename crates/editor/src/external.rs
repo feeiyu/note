@@ -118,12 +118,43 @@ impl Editor {
 
     fn install_external_buffer(&mut self, buffer: Buffer, cx: &mut Context<Self>) {
         self.external.pending = None;
+        self.replace_document(&buffer.rope().to_string(), cx);
+        self.external.baseline = Some(buffer.rope().clone());
+        self.saved_revision = self.buffer.snapshot().revision;
+        self.status = i18n::t!("status.refreshed").into();
+    }
+
+    /// Apply a backed-up revision as one undoable edit, retaining the disk
+    /// baseline so the next save still checks for external modifications.
+    pub fn restore_markdown(&mut self, revision: u64, text: &str, cx: &mut Context<Self>) -> bool {
+        if !self.path_operation_ready()
+            || !self.can_edit_document()
+            || self.external.pending.is_some()
+            || self.marked.is_some()
+            || self
+                .markdown_snapshot()
+                .is_none_or(|s| s.revision != revision)
+        {
+            return false;
+        }
+        self.dismiss_popups(cx);
+        self.clear_multi_cursor();
+        self.replace_document(text, cx);
+        self.adopt_host_selection();
+        self.status = i18n::t!("timeline.restored").into();
+        cx.notify();
+        true
+    }
+
+    fn replace_document(&mut self, text: &str, cx: &mut Context<Self>) {
         let before = self.buffer.snapshot();
         let (top, column, offset) = (self.top, self.column, self.top_offset);
         self.buffer.end_group();
-        let edit = self
-            .buffer
-            .replace(0..before.rope.len_chars(), &buffer.rope().to_string());
+        let edit = self.buffer.replace_with_selection(
+            0..before.rope.len_chars(),
+            text,
+            Some((self.cursor, self.anchor)),
+        );
         self.cursor = self.cursor.min(self.buffer.rope().len_chars());
         self.anchor = self.anchor.min(self.buffer.rope().len_chars());
         self.marked = None;
@@ -137,9 +168,6 @@ impl Editor {
         self.column = column;
         self.top_offset = offset;
         self.caret_reveal = None;
-        self.external.baseline = Some(buffer.rope().clone());
-        self.saved_revision = self.buffer.snapshot().revision;
-        self.status = i18n::t!("status.refreshed").into();
     }
 }
 

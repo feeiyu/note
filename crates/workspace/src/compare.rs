@@ -8,16 +8,27 @@ mod selection;
 mod viewport;
 
 use super::*;
+use crate::local_history::VersionId;
 use gpui::prelude::*;
 use i18n::t;
 use model::{Comparison, DisplayIndex};
-use std::rc::Rc;
+use std::{path::Path, rc::Rc};
 use ui::Icon;
 
-struct Input {
-    path: PathBuf,
-    unsaved: bool,
-    snapshot: text::Snapshot,
+#[derive(Clone)]
+pub(super) struct Input {
+    pub path: PathBuf,
+    pub version: Option<(VersionId, String)>,
+    pub unsaved: bool,
+    pub snapshot: text::Snapshot,
+}
+
+type Side<'a> = (&'a Path, Option<VersionId>);
+
+impl Input {
+    fn side(&self) -> Side<'_> {
+        (&self.path, self.version.as_ref().map(|(id, _)| *id))
+    }
 }
 
 enum Source {
@@ -37,6 +48,7 @@ impl Source {
                     .map_err(|err| format!("{} — {err}", i18n::display_path(&path)))?;
                 Ok(Input {
                     path,
+                    version: None,
                     unsaved: false,
                     snapshot: buffer.snapshot(),
                 })
@@ -46,6 +58,67 @@ impl Source {
 }
 
 impl Workspace {
+    // Match by the two resources, not tab text or current left/right order.
+    // A single read-only snapshot uses the same version on both sides.
+    pub(super) fn comparison_tab(
+        &self,
+        sides: [Side<'_>; 2],
+        cx: &App,
+    ) -> Option<(usize, Entity<Compare>, bool)> {
+        self.tabs.iter().find_map(|tab| {
+            let DocumentView::Compare(view) = &tab.editor else {
+                return None;
+            };
+            let current = view.read(cx).inputs.each_ref().map(Input::side);
+            let reversed = current != sides;
+            if reversed && current != [sides[1], sides[0]] {
+                return None;
+            }
+            Some((tab.id, view.clone(), reversed))
+        })
+    }
+
+    pub(super) fn open_comparison(
+        &mut self,
+        owner: Option<usize>,
+        left: Input,
+        right: Option<Input>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Equal inputs in unified layout render one read-only Markdown document.
+        let single = right.is_none();
+        let right = right.unwrap_or_else(|| left.clone());
+        let mut inputs = [left, right];
+        // Recheck after I/O: another request may have opened or swapped the tab.
+        if let Some((id, view, reversed)) =
+            self.comparison_tab(inputs.each_ref().map(Input::side), cx)
+        {
+            if reversed {
+                inputs.swap(0, 1);
+            }
+            view.update(cx, |view, cx| {
+                view.history_owner = owner;
+                view.refresh(
+                    inputs.map(|input| input.version.is_none().then_some(input)),
+                    cx,
+                )
+            });
+            self.activate(id, window, cx);
+            return;
+        }
+        let view = cx.new(|cx| {
+            let mut view = Compare::new(inputs, window, cx);
+            view.history_owner = owner;
+            view.single = single;
+            view.split &= !single;
+            view
+        });
+        self.register_tab(&view, DocumentView::Compare, None, window, cx, |_, _, _| {
+            Subscription::new(|| {})
+        });
+    }
+
     pub(super) fn compare_selected(
         &mut self,
         _: &crate::project_actions::CompareSelected,
@@ -56,6 +129,19 @@ impl Workspace {
         let Some(paths) = self.folders.comparison_paths() else {
             return;
         };
+        let previous = self
+            .comparison_tab(paths.map(|p| (p.as_path(), None)), cx)
+            .map(|(_, view, reversed)| {
+                let mut snapshots = view
+                    .read(cx)
+                    .inputs
+                    .each_ref()
+                    .map(|input| input.snapshot.clone());
+                if reversed {
+                    snapshots.swap(0, 1);
+                }
+                snapshots
+            });
         let [Some(left), Some(right)] = paths.map(|path| {
             let path = path.clone();
             let canonical = crate::workspace::canonical_path(path.clone());
@@ -69,6 +155,7 @@ impl Workspace {
                     let editor = editor.read(cx);
                     Some(Source::Open(Input {
                         path,
+                        version: None,
                         unsaved: editor.is_dirty(),
                         snapshot: editor.markdown_snapshot()?,
                     }))
@@ -84,21 +171,23 @@ impl Workspace {
         cx.spawn_in(window, async move |workspace, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { Ok::<_, String>([left.load()?, right.load()?]) })
+                .spawn(async move {
+                    let mut inputs = [left.load()?, right.load()?];
+                    // Disk loads create fresh ropes. Compare them off the UI
+                    // thread and retain unchanged snapshots and scroll state.
+                    if let Some(previous) = previous {
+                        for (input, old) in inputs.iter_mut().zip(previous) {
+                            if input.snapshot.rope == old.rope {
+                                input.snapshot = old;
+                            }
+                        }
+                    }
+                    Ok::<_, String>(inputs)
+                })
                 .await;
             workspace
                 .update_in(cx, |this, window, cx| match result {
-                    Ok(inputs) => {
-                        let view = cx.new(|cx| Compare::new(inputs, window, cx));
-                        this.register_tab(
-                            &view,
-                            DocumentView::Compare,
-                            None,
-                            window,
-                            cx,
-                            |_, _, _| Subscription::new(|| {}),
-                        );
-                    }
+                    Ok([left, right]) => this.open_comparison(None, left, Some(right), window, cx),
                     Err(error) => {
                         drop(window.prompt(
                             PromptLevel::Warning,
@@ -125,6 +214,8 @@ enum Navigation {
 
 pub(super) struct Compare {
     pub(super) focus: FocusHandle,
+    history_owner: Option<usize>,
+    pub(super) single: bool,
     viewport: viewport::Viewport,
     outline: outline::Outline,
     inputs: [Input; 2],
@@ -148,6 +239,8 @@ impl Compare {
         window.focus(&focus, cx);
         let mut view = Self {
             focus,
+            history_owner: None,
+            single: false,
             viewport: viewport::Viewport::new(window.viewport_size().width),
             outline: Default::default(),
             inputs,
@@ -176,6 +269,34 @@ impl Compare {
         });
         view.compute(cx);
         view
+    }
+
+    pub(super) fn history_origin(&self) -> Option<(usize, &std::path::Path)> {
+        Some((self.history_owner?, &self.inputs[0].path))
+    }
+
+    pub(super) fn revisit_history(&mut self, owner: usize, current: Input, cx: &mut Context<Self>) {
+        self.history_owner = Some(owner);
+        // Historical sides are immutable, including after the source file
+        // has been closed and reopened under a new editor tab ID.
+        if let Some(side) = self.inputs.iter().position(|input| input.version.is_none()) {
+            let mut updates = [None, None];
+            updates[side] = Some(current);
+            self.refresh(updates, cx);
+        }
+    }
+
+    fn refresh(&mut self, updates: [Option<Input>; 2], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for (side, update) in self.inputs.iter_mut().zip(updates) {
+            if let Some(update) = update {
+                changed |= !side.snapshot.rope.is_instance(&update.snapshot.rope);
+                *side = update;
+            }
+        }
+        if changed {
+            self.compute(cx);
+        }
     }
 
     pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) {
@@ -303,29 +424,54 @@ impl Compare {
         self.scroll_to(self.index.changes[self.current].start.saturating_sub(3));
     }
 
-    pub(super) fn names(&self) -> [String; 2] {
+    // The tab can truncate each file name independently while retaining
+    // both timestamps and the unsaved marker.
+    pub(super) fn tab_parts(&self) -> [(String, String); 2] {
         self.inputs.each_ref().map(|input| {
-            input
+            let file = input
                 .path
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
-                .into_owned()
+                .into_owned();
+            let suffix = match (self.single, input.version.as_ref()) {
+                (true, Some((_, time))) => format!(" · {time}"),
+                (_, Some((_, time))) => format!("({time})"),
+                (_, None) if self.history_owner.is_some() && input.unsaved => {
+                    format!("({})", t!("compare.unsaved"))
+                }
+                _ => String::new(),
+            };
+            (file, suffix)
         })
     }
 
+    fn names(&self) -> [String; 2] {
+        self.tab_parts().map(|(file, suffix)| file + &suffix)
+    }
+
     pub(super) fn display_name(&self) -> String {
-        self.names().join(" <-> ")
+        let [left, right] = self.names();
+        if self.single {
+            left
+        } else {
+            format!("{left} ↔ {right}")
+        }
     }
 
     pub(super) fn tab_tooltip(&self) -> String {
         let paths = self.inputs.each_ref().map(|input| {
             let mut path = i18n::display_path(&input.path);
-            if input.unsaved {
+            if let Some((_, label)) = &input.version {
+                path.push_str(&format!("  ({label})"));
+            } else if input.unsaved {
                 path.push_str(&format!("  ({})", t!("compare.unsaved")));
             }
             path
         });
+        if self.single {
+            return paths[0].clone();
+        }
         format!(
             "{}  {}\n{}  {}",
             t!("compare.old"),
@@ -486,7 +632,7 @@ impl Render for Compare {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(self.toolbar(ready, cx));
+            .when(!self.single, |el| el.child(self.toolbar(ready, cx)));
         if ready {
             let diff = self.diff.clone();
             let index = self.index.clone();
@@ -499,6 +645,7 @@ impl Render for Compare {
                 tables: Default::default(),
                 snapshots: self.inputs.each_ref().map(|i| i.snapshot.clone()),
                 split: self.split,
+                single: self.single,
                 source: self.source,
                 current: self.current,
                 theme,
@@ -543,6 +690,7 @@ mod tests {
     pub(super) fn input(path: impl Into<std::path::PathBuf>, text: &str) -> super::Input {
         super::Input {
             path: path.into(),
+            version: None,
             unsaved: false,
             snapshot: text::Buffer::new(text::Rope::from_str(text)).snapshot(),
         }
@@ -589,7 +737,7 @@ mod tests {
         });
         click(visual, "compare.split");
         view.read_with(visual, |v, _| {
-            assert_eq!(v.display_name(), "原稿.md <-> 修订.md");
+            assert_eq!(v.display_name(), "原稿.md ↔ 修订.md");
             assert_eq!(v.diff.counts, [1, 2]);
             assert_eq!(v.index.len, 5);
             assert!(!v.source && v.split);
@@ -611,7 +759,7 @@ mod tests {
         assert_eq!(view.read_with(visual, |v, _| v.diff.counts), [2, 1]);
         assert_eq!(
             view.read_with(visual, |v, _| v.display_name()),
-            "修订.md <-> 原稿.md"
+            "修订.md ↔ 原稿.md"
         );
         assert!(visual.debug_bounds("compare-copy").is_none());
         let tooltip = view.read_with(visual, |v, _| v.tab_tooltip());
@@ -981,6 +1129,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn repeated_file_comparison_keeps_swapped_layout_and_refreshes_changed_disk_text(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.md");
+        std::fs::write(&a, "old").unwrap();
+        std::fs::write(dir.path().join("b.md"), "other").unwrap();
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(vec![dir.path().into()], window, cx));
+        visual.run_until_parked();
+        let compare = |v: &mut VisualTestContext| {
+            toggle_file(v, "directory-row-1");
+            toggle_file(v, "directory-row-2");
+            right_click(v, "directory-row-1");
+            click(v, "project-command-0");
+        };
+        compare(visual);
+        click(visual, "compare.source");
+        click(visual, "compare.unified");
+        click(visual, "compare-swap");
+        let view = workspace.read_with(visual, |w, _| {
+            let super::DocumentView::Compare(view) = w.active_menu_document().unwrap() else {
+                panic!()
+            };
+            view.clone()
+        });
+        let generation = view.read_with(visual, |view, _| view.generation);
+        compare(visual);
+        view.read_with(visual, |view, _| assert_eq!(view.generation, generation));
+        std::fs::write(&a, "updated").unwrap();
+        compare(visual);
+        workspace.read_with(visual, |w, cx| {
+            assert_eq!(w.tabs.len(), 1);
+            let view = view.read(cx);
+            assert_eq!(view.display_name(), "b.md ↔ a.md");
+            assert_eq!(view.diff.lines[1][0].text, "updated");
+            assert!(view.source && !view.split);
+        });
+    }
+
+    #[gpui::test]
     fn tree_comparison_uses_current_edits_and_preserves_tab_focus(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let dir = tempfile::tempdir().unwrap();
@@ -1013,7 +1203,7 @@ mod tests {
         });
         assert!(
             visual
-                .debug_bounds("tab-icon-1-icons/plus_minus.svg")
+                .debug_bounds("tab-icon-1-icons/file_diff.svg")
                 .is_some()
         );
         assert!(visual.debug_bounds("compare-files").is_none());
@@ -1076,7 +1266,7 @@ mod tests {
             let super::DocumentView::Compare(view) = &w.tabs[0].editor else {
                 panic!()
             };
-            assert_eq!(view.read(cx).display_name(), "c.md <-> b.md");
+            assert_eq!(view.read(cx).display_name(), "c.md ↔ b.md");
         });
 
         // Ctrl selection takes precedence without replacing the comparison base.
@@ -1089,7 +1279,7 @@ mod tests {
             let super::DocumentView::Compare(view) = w.active_menu_document().unwrap() else {
                 panic!()
             };
-            assert_eq!(view.read(cx).display_name(), "b.md <-> a.md");
+            assert_eq!(view.read(cx).display_name(), "b.md ↔ a.md");
         });
         right_click(visual, "directory-row-3");
         visual.simulate_keystrokes("escape");

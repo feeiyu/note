@@ -263,6 +263,7 @@ pub struct Settings {
     pub file_scan_inclusions: Vec<String>,
     pub outline_panel: PanelSettings,
     pub comments_panel: PanelSettings,
+    pub timeline_panel: PanelSettings,
     pub drawing_tools_panel: PanelSettings,
     pub search_panel: PanelSettings,
     pub status_bar_panel_order: StatusBarPanelOrder,
@@ -330,6 +331,7 @@ impl Default for Settings {
                 dock: PanelPosition::Right,
                 ..Default::default()
             },
+            timeline_panel: PanelSettings::default(),
             drawing_tools_panel: PanelSettings::default(),
             search_panel: PanelSettings::default(),
             status_bar_panel_order: StatusBarPanelOrder::default(),
@@ -1377,6 +1379,7 @@ mod tests {
         let defaults: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.project_panel.dock, PanelPosition::Left);
         assert_eq!(defaults.outline_panel.dock, PanelPosition::Left);
+        assert_eq!(defaults.timeline_panel.dock, PanelPosition::Left);
         assert_eq!(defaults.search_panel.dock, PanelPosition::Left);
         let settings: Settings = serde_json::from_str(
             r#"{"project_panel":{"dock":"right","future":42},"outline_panel":{"dock":"left"},"search_panel":{"dock":"right"}}"#,
@@ -1390,7 +1393,7 @@ mod tests {
             settings
         );
         assert_eq!(settings.project_panel.extra["future"], 42);
-        for panel in ["outline_panel", "search_panel"] {
+        for panel in ["outline_panel", "search_panel", "timeline_panel"] {
             assert!(
                 serde_json::from_value::<Settings>(
                     serde_json::json!({(panel): {"dock": "bottom"}})

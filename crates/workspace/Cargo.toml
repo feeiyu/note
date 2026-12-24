@@ -8,6 +8,10 @@ license.workspace = true
 benchmarks = ["dep:profiling", "gpui_platform/text-system", "editor/benchmarks"]
 
 [dependencies]
+hex.workspace = true
+async-channel.workspace = true
+uuid.workspace = true
+tempfile.workspace = true
 chrono.workspace = true
 i18n.workspace = true
 editor_layout.workspace = true
@@ -47,14 +51,12 @@ rusqlite.workspace = true
 fs2.workspace = true
 
 [dev-dependencies]
-hex.workspace = true
 image_hosting.workspace = true
 editor.workspace = true
 editor.features = ["test-support"]
 gpui.workspace = true
 gpui.features = ["test-support"]
 gpui_platform.workspace = true
-tempfile.workspace = true
 
 [[bench]]
 name = "comment_frames"

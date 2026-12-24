@@ -869,6 +869,7 @@ impl Workspace {
                     let operation = created.map_or(operation, Operation::File);
                     match &operation {
                         Operation::Move(from, to) => {
+                            workspace.move_history(from.clone(), to.clone(), cx);
                             for tab in &mut workspace.tabs {
                                 if let Some(path) = tab
                                     .requested_path
@@ -977,7 +978,7 @@ impl Workspace {
             if self.folders.comparison_paths().is_some() {
                 items.push((
                     i18n::t!("files.compare_selected"),
-                    ui::Icon::PlusMinus,
+                    ui::Icon::FileDiff,
                     "",
                     Box::new(CompareSelected),
                 ));

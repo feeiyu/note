@@ -260,6 +260,7 @@ impl Category {
                 I::new("workspace.files", TogglePanel(Panel::Project)).group(),
                 I::new("editor.outline", TogglePanel(Panel::Outline)),
                 I::new("comments.title", TogglePanel(Panel::Comments)),
+                I::new("timeline.title", TogglePanel(Panel::Timeline)),
                 I::new("app_menu.drawing_tools", TogglePanel(Panel::DrawingTools)),
                 I::text("app_menu.source", TextCommand::Source)
                     .binding()

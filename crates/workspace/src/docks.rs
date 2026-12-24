@@ -58,6 +58,12 @@ pub(super) fn init(cx: &mut App) {
                 &["ctrl-shift-c", "cmd-shift-c"],
             ),
             Shortcut::new(
+                Panel::Timeline.show_label(),
+                Show(Panel::Timeline),
+                workspace,
+                &["ctrl-shift-t", "cmd-shift-t"],
+            ),
+            Shortcut::new(
                 Panel::DrawingTools.show_label(),
                 Show(Panel::DrawingTools),
                 workspace,
@@ -74,6 +80,7 @@ pub(super) enum Panel {
     Outline,
     DrawingTools,
     Comments,
+    Timeline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,12 +104,13 @@ impl DockDocument {
 
 impl Panel {
     // Keep this in index order: dock positions are indexed by panel.
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Project,
         Self::Search,
         Self::Outline,
         Self::DrawingTools,
         Self::Comments,
+        Self::Timeline,
     ];
 
     fn index(self) -> usize {
@@ -127,6 +135,7 @@ impl Panel {
                 Self::Outline => "outline",
                 Self::DrawingTools => "drawing_tools",
                 Self::Comments => "comments",
+                Self::Timeline => "timeline",
             };
             match preferred.iter().position(|id| id == name) {
                 Some(index) => index,
@@ -146,6 +155,7 @@ impl Panel {
             Self::Outline => settings.outline_panel.dock,
             Self::DrawingTools => settings.drawing_tools_panel.dock,
             Self::Comments => settings.comments_panel.dock,
+            Self::Timeline => settings.timeline_panel.dock,
         }
     }
 
@@ -156,6 +166,7 @@ impl Panel {
             Self::Outline => "toggle-outline-panel",
             Self::DrawingTools => "toggle-drawing-tools",
             Self::Comments => "toggle-comments",
+            Self::Timeline => "toggle-timeline",
         }
     }
 
@@ -166,13 +177,16 @@ impl Panel {
             Self::Outline => "workspace.show_outline",
             Self::DrawingTools => "drawing.show_tools",
             Self::Comments => "workspace.show_comments",
+            Self::Timeline => "workspace.show_timeline",
         }
     }
 
     pub(super) fn available(self, kind: DockDocument) -> bool {
         match self {
             Self::Project | Self::Search => true,
-            Self::Outline => matches!(kind, DockDocument::Markdown | DockDocument::Compare),
+            Self::Outline | Self::Timeline => {
+                matches!(kind, DockDocument::Markdown | DockDocument::Compare)
+            }
             Self::Comments => kind == DockDocument::Markdown,
             Self::DrawingTools => kind == DockDocument::Drawing,
         }
@@ -273,6 +287,7 @@ impl Docks {
                     Panel::Search => search_width,
                     Panel::DrawingTools => drawing_tools_width,
                     Panel::Comments => comments_width,
+                    Panel::Timeline => None,
                 };
                 for (index, dock) in self.sides.iter_mut().enumerate() {
                     let on_side =
@@ -332,6 +347,7 @@ impl Docks {
                 Panel::Outline => "workspace.close_outline",
                 Panel::DrawingTools => "drawing.close_tools",
                 Panel::Comments => "workspace.close_comments",
+                Panel::Timeline => "workspace.close_timeline",
             }
         } else {
             panel.show_label()
@@ -545,6 +561,7 @@ impl Workspace {
         let content = match panel {
             Panel::Project => self.project_panel(width, window, cx).into_any_element(),
             Panel::Search => wrap_card(self.project_search_panel(card_width, window, cx)),
+            Panel::Timeline => wrap_card(self.timeline_panel(card_width, cx)),
             Panel::Outline => wrap_card(match document? {
                 DocumentView::Text(editor) => {
                     editor.update(cx, |editor, cx| editor.outline_panel(card_width, cx))
@@ -621,6 +638,7 @@ impl Workspace {
             Panel::Outline => "pane-divider",
             Panel::DrawingTools => "drawing-tools-divider",
             Panel::Comments => "comments-divider",
+            Panel::Timeline => "timeline-divider",
         };
         let gap = ui::panel_padding(cx);
         let hit_width = if gap > 0. { gap } else { DIVIDER };
@@ -749,6 +767,7 @@ impl Workspace {
                             Panel::Outline => ui::Icon::ListTree,
                             Panel::DrawingTools => ui::Icon::SlidersHorizontal,
                             Panel::Comments => ui::Icon::MessageCircle,
+                            Panel::Timeline => ui::Icon::History,
                         },
                         self.docks.panel_tooltip(panel, visible),
                         visible,
@@ -907,6 +926,7 @@ impl Workspace {
                                 Panel::Outline => settings.outline_panel.dock = target,
                                 Panel::DrawingTools => settings.drawing_tools_panel.dock = target,
                                 Panel::Comments => settings.comments_panel.dock = target,
+                                Panel::Timeline => settings.timeline_panel.dock = target,
                             });
                             workspace.docks.sync(kind, cx);
                             if settings::error(cx).is_none() {
@@ -974,6 +994,15 @@ mod tests {
                 "tooltip:Open outline panel · Ctrl-Shift-O"
             },
         );
+        hover(
+            visual,
+            Panel::Timeline,
+            if cfg!(target_os = "macos") {
+                "tooltip:Open timeline panel · Cmd-Shift-T"
+            } else {
+                "tooltip:Open timeline panel · Ctrl-Shift-T"
+            },
+        );
         hover(visual, Panel::Comments, "tooltip:Open comments panel");
         visual.simulate_keystrokes("f8 f9");
         hover(visual, Panel::Project, "tooltip:Open file panel · Ctrl-K E");
@@ -1009,6 +1038,10 @@ mod tests {
         assert!(visual.debug_bounds("right-dock").is_none());
         assert!(visual.debug_bounds("outline-card").is_some());
         visual.simulate_keystrokes("ctrl-shift-c ctrl-shift-c");
+        assert!(visual.debug_bounds("comments-card").is_some());
+        visual.simulate_keystrokes("ctrl-shift-t ctrl-shift-t");
+        assert!(visual.debug_bounds("timeline-card").is_some());
+        assert!(visual.debug_bounds("outline-card").is_none());
         assert!(visual.debug_bounds("comments-card").is_some());
         visual.simulate_keystrokes("ctrl-shift-e ctrl-shift-e");
         assert!(visual.debug_bounds("project-panel").is_some());
