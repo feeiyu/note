@@ -58,7 +58,7 @@ note review changes "$s"
 | `status SESSION` | 未解决数 `open`、总数 `total` 和是否已完成 `completed` |
 | `read SESSION` | **当前编辑器**的 Markdown 原文 `text`、正文版本 `document_revision`、保存状态 `saved` 和路径 |
 | `list SESSION [--pending]` | `threads` 中每条讨论的 `id`、请求版本 `request_revision`、处理状态 `processing_status`、原始引用 `original_quote`、当前引用 `current_quote` 和评论 `comments`。`--pending` 只看待处理的请求。 |
-| `changes SESSION` | 按时间查看修改记录，含修改 ID、请求 ID、线程 ID、作者与意见版本 |
+| `changes SESSION` | 按时间查看[本机历史](local-history.md)中的修改记录，含修改 ID、请求 ID、线程 ID、作者与意见版本。修改 ID 即修改后的版本 ID。 |
 
 ## 添加评论、修改与回复
 

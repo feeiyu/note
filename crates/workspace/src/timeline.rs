@@ -35,9 +35,12 @@ impl Timeline {
         }
     }
 
-    fn start(store: Store, cx: &mut App) -> Self {
+    pub(super) fn start(store: Store, cx: &mut App) -> Self {
         let (tx, rx) = async_channel::unbounded::<Job>();
         let worker = cx.background_executor().spawn(async move {
+            if let Err(err) = store.import_reviews() {
+                eprintln!("Could not migrate review history: {err}");
+            }
             while let Ok(job) = rx.recv().await {
                 job(&store);
             }
@@ -63,7 +66,10 @@ impl Timeline {
         }
     }
 
-    fn enqueue<T: Send + 'static, F: FnOnce(&Store) -> io::Result<T> + Send + 'static>(
+    pub(super) fn enqueue<
+        T: Send + 'static,
+        F: FnOnce(&Store) -> io::Result<T> + Send + 'static,
+    >(
         &self,
         job: F,
     ) -> impl Future<Output = io::Result<T>> + use<T, F> {
@@ -182,7 +188,7 @@ impl Workspace {
         .detach();
     }
 
-    fn load_timeline(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_timeline(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.timeline;
         state.generation += 1;
         let generation = state.generation;
@@ -515,6 +521,9 @@ impl Workspace {
                 Source::Save => t!("timeline.save"),
                 Source::Manual => t!("timeline.manual"),
                 Source::BeforeRestore => t!("timeline.backup"),
+                Source::ReviewStart => t!("timeline.review_start"),
+                Source::BeforeAgentEdit => t!("timeline.before_agent"),
+                Source::AgentEdit => t!("timeline.agent_edit"),
             };
             let time = stamp(entry.timestamp_ms);
             let color = if selected || base {

@@ -12,10 +12,10 @@ use crate::local_history::VersionId;
 use gpui::prelude::*;
 use i18n::t;
 use model::{Comparison, DisplayIndex};
+use note_comments::Uuid;
 use std::{path::Path, rc::Rc};
 use ui::Icon;
 
-use note_comments::Uuid;
 struct ReviewTab {
     source: usize,
     file: String,
@@ -54,11 +54,9 @@ impl Input {
     fn side(&self) -> Side<'_> {
         (&self.path, self.version.as_ref().map(|(id, _)| *id))
     }
-}
 
-impl Input {
     fn review_pair(
-        stored: review_history::Snapshots,
+        stored: local_history::review::Snapshots,
         path: PathBuf,
         current: text::Snapshot,
     ) -> [Self; 2] {
@@ -220,61 +218,31 @@ impl Workspace {
         };
 
         let file = editor.display_name();
-        self.open_review_comparison(
-            move || {
-                let stored = review_history::snapshots(session, change)?
-                    .ok_or_else(|| i18n::Message::new("compare.review_missing"))?;
-                let tab = ReviewTab {
-                    source,
-                    file,
-                    round: index + 1,
-                    edit: stored.edit_number,
-                };
-                Ok((Input::review_pair(stored, path, current), Some(tab)))
-            },
-            window,
-            cx,
-        );
-    }
-    fn open_review_comparison(
-        &mut self,
-        load: impl FnOnce() -> Result<([Input; 2], Option<ReviewTab>), i18n::Message> + Send + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Opening a comparison does not open the two documents as editor tabs.
+        let result = self.timeline.enqueue(move |store| {
+            let stored = store.review_snapshots(&path, session, change)?;
+            let tab = ReviewTab {
+                source,
+                file,
+                round: index + 1,
+                edit: stored.edit_number,
+            };
+            Ok((Input::review_pair(stored, path, current), tab))
+        });
         cx.spawn_in(window, async move |workspace, cx| {
-            let result = cx.background_executor().spawn(async move { load() }).await;
+            let result = result.await;
             workspace
                 .update_in(cx, |this, window, cx| match result {
-                    Ok((inputs, review)) => {
-                        // Snapshots remain usable even if the editor closed while loading.
-                        let insert_at = review
-                            .as_ref()
-                            .and_then(|tab| this.tabs.iter().position(|t| t.id == tab.source))
-                            .map(|index| (index + 1).max(this.pinned_count));
-                        let view = cx.new(|cx| {
-                            let mut view = Compare::new(inputs, window, cx);
-                            view.review = review;
-                            view
-                        });
-                        this.register_tab(
-                            &view,
-                            DocumentView::Compare,
-                            None,
-                            window,
-                            cx,
-                            |_, _, _| Subscription::new(|| {}),
-                        );
-                        if let Some(index) = insert_at {
-                            this.reposition_tab(this.tabs.len() - 1, index, false, cx);
-                        }
-                    }
+                    Ok((inputs, tab)) => this.open_review_comparison(inputs, tab, window, cx),
                     Err(error) => {
+                        let message = if error.kind() == std::io::ErrorKind::NotFound {
+                            t!("compare.review_missing").to_owned()
+                        } else {
+                            error.to_string()
+                        };
                         drop(window.prompt(
                             PromptLevel::Warning,
                             t!("files.open_failed"),
-                            Some(&error.to_string()),
+                            Some(&message),
                             &[t!("common.ok")],
                             cx,
                         ));
@@ -284,6 +252,33 @@ impl Workspace {
         })
         .detach();
     }
+
+    fn open_review_comparison(
+        &mut self,
+        inputs: [Input; 2],
+        review: ReviewTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Snapshots remain usable even if the editor closed while loading.
+        let insert_at = self
+            .tabs
+            .iter()
+            .position(|t| t.id == review.source)
+            .map(|index| (index + 1).max(self.pinned_count));
+        let view = cx.new(|cx| {
+            let mut view = Compare::new(inputs, window, cx);
+            view.review = Some(review);
+            view
+        });
+        self.register_tab(&view, DocumentView::Compare, None, window, cx, |_, _, _| {
+            Subscription::new(|| {})
+        });
+        if let Some(index) = insert_at {
+            self.reposition_tab(self.tabs.len() - 1, index, false, cx);
+        }
+    }
+
     pub(super) fn compare_selected(
         &mut self,
         _: &crate::project_actions::CompareSelected,
@@ -440,7 +435,10 @@ impl Compare {
     }
 
     pub(super) fn history_origin(&self) -> Option<(usize, &std::path::Path)> {
-        Some((self.history_owner?, &self.inputs[0].path))
+        Some((
+            self.history_owner.or_else(|| self.review_source())?,
+            &self.inputs[0].path,
+        ))
     }
 
     pub(super) fn revisit_history(&mut self, owner: usize, current: Input, cx: &mut Context<Self>) {
@@ -615,11 +613,8 @@ impl Compare {
     }
 
     fn names(&self) -> [String; 2] {
-        if self.review.is_some() {
-            return self
-                .inputs
-                .each_ref()
-                .map(|input| t!(input.review_label.unwrap()).to_owned());
+        if let [Some(left), Some(right)] = self.inputs.each_ref().map(|input| input.review_label) {
+            return [t!(left).to_owned(), t!(right).to_owned()];
         }
         self.tab_parts().map(|(file, suffix)| file + &suffix)
     }
@@ -909,7 +904,7 @@ mod tests {
         cx.update(theme::init);
         let pair = |after| {
             super::Input::review_pair(
-                crate::review_history::Snapshots {
+                crate::local_history::review::Snapshots {
                     edit_number: None,
                     path: Some("draft.md".into()),
                     before: input("draft.md", "# Original").snapshot,
@@ -958,29 +953,23 @@ mod tests {
         let editor = workspace.read_with(visual, |w, _| w.tabs[0].editor.clone());
         let open = |edit: Option<usize>, visual: &mut VisualTestContext| {
             workspace.update_in(visual, |w, window, cx| {
-                w.open_review_comparison(
-                    move || {
-                        let tab = super::ReviewTab {
-                            source: 0,
-                            file: "draft.md".into(),
-                            round: 2,
-                            edit,
-                        };
-                        let pair = super::Input::review_pair(
-                            crate::review_history::Snapshots {
-                                edit_number: edit,
-                                path: Some("old-name.md".into()),
-                                before: input("", "before").snapshot,
-                                after: edit.map(|_| input("", "after").snapshot),
-                            },
-                            "draft.md".into(),
-                            input("", "current").snapshot,
-                        );
-                        Ok((pair, Some(tab)))
+                let tab = super::ReviewTab {
+                    source: 0,
+                    file: "draft.md".into(),
+                    round: 2,
+                    edit,
+                };
+                let pair = super::Input::review_pair(
+                    crate::local_history::review::Snapshots {
+                        edit_number: edit,
+                        path: Some("old-name.md".into()),
+                        before: input("", "before").snapshot,
+                        after: edit.map(|_| input("", "after").snapshot),
                     },
-                    window,
-                    cx,
+                    "draft.md".into(),
+                    input("", "current").snapshot,
                 );
+                w.open_review_comparison(pair, tab, window, cx);
             });
             visual.run_until_parked();
         };

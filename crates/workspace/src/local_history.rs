@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 mod catalog;
 mod layout;
+pub(crate) mod review;
+mod review_import;
 
 use catalog::Catalog;
 use layout::identity;
@@ -27,6 +29,9 @@ pub enum Source {
     Save,
     Manual,
     BeforeRestore,
+    ReviewStart,
+    BeforeAgentEdit,
+    AgentEdit,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,6 +43,8 @@ pub struct Entry {
     digest: String,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     references: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<review::Edit>,
 }
 
 impl Entry {
@@ -100,6 +107,30 @@ fn publish(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
 }
 
 impl Document {
+    fn stage(&self, text: &str, source: Source, now: i64) -> io::Result<Entry> {
+        let hash = digest(text);
+        let body = self.directory.join(format!("{hash}.txt"));
+        if regular(&body)? {
+            if fs::read(&body)? != text.as_bytes() {
+                return Err(invalid());
+            }
+        } else {
+            publish(&body, text.as_bytes(), false)?;
+        }
+        Ok(Entry {
+            id: Uuid::new_v4(),
+            source,
+            timestamp_ms: self
+                .entries
+                .last()
+                .map_or(now, |last| now.max(last.timestamp_ms.saturating_add(1))),
+            digest: hash,
+            bytes: text.len() as u64,
+            references: BTreeSet::new(),
+            review: None,
+        })
+    }
+
     fn read(&self, entry: &Entry) -> io::Result<String> {
         let path = self.directory.join(format!("{}.txt", entry.digest));
         if !regular(&path)? {
@@ -309,6 +340,31 @@ impl Store {
             reference,
             now,
         } = pending;
+        let index = self.writable_slot(&mut docs, path)?;
+        let doc = &mut docs[index];
+        let mut entry = doc.stage(text, source, now)?;
+        if source == Source::Save
+            && reference.is_none()
+            && let Some(last) = doc.entries.last()
+        {
+            if last.digest == entry.digest {
+                return Ok(last.id);
+            }
+            if last.source == source
+                && !last.protected()
+                && (0..MERGE_MS).contains(&now.saturating_sub(last.timestamp_ms))
+            {
+                doc.entries.pop();
+            }
+        }
+        let id = entry.id;
+        entry.references.extend(reference);
+        doc.entries.push(entry);
+        self.commit_append(catalog, &mut docs, index, path, id)?;
+        Ok(id)
+    }
+
+    fn writable_slot(&self, docs: &mut Vec<Document>, path: &Path) -> io::Result<usize> {
         if docs.is_empty() {
             docs.push(Document {
                 format: 1,
@@ -322,46 +378,22 @@ impl Store {
             .enumerate()
             .filter_map(|(i, doc)| doc.entries.last().map(|last| (i, last.timestamp_ms)))
             .max_by_key(|&(_, time)| time);
-        let index = latest.map_or(0, |(i, _)| i);
-        let doc = &mut docs[index];
-        let hash = digest(text);
-        let body = doc.directory.join(format!("{hash}.txt"));
-        if regular(&body)? {
-            if fs::read(&body)? != text.as_bytes() {
-                return Err(invalid());
-            }
-        } else {
-            publish(&body, text.as_bytes(), false)?;
-        }
-        if source == Source::Save
-            && reference.is_none()
-            && let Some(last) = doc.entries.last()
-        {
-            if last.digest == hash {
-                return Ok(last.id);
-            }
-            if last.source == source
-                && !last.protected()
-                && (0..MERGE_MS).contains(&now.saturating_sub(last.timestamp_ms))
-            {
-                doc.entries.pop();
-            }
-        }
-        let id = Uuid::new_v4();
-        doc.entries.push(Entry {
-            id,
-            source,
-            timestamp_ms: latest.map_or(now, |(_, t)| now.max(t.saturating_add(1))),
-            digest: hash,
-            bytes: text.len() as u64,
-            references: reference.into_iter().collect(),
-        });
+        Ok(latest.map_or(0, |(i, _)| i))
+    }
+
+    fn commit_append(
+        &self,
+        catalog: &Catalog,
+        docs: &mut [Document],
+        index: usize,
+        path: &Path,
+        id: VersionId,
+    ) -> io::Result<()> {
         catalog.write(|catalog| {
-            self.prune_file(&mut docs, index, id)?;
-            catalog.replace(path, &docs)?;
+            self.prune_file(docs, index, id)?;
+            catalog.replace(path, docs)?;
             self.prune_global(catalog, id)
-        })?;
-        Ok(id)
+        })
     }
 
     fn prune_file(&self, docs: &mut [Document], index: usize, newest: VersionId) -> io::Result<()> {

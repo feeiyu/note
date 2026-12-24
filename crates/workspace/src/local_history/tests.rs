@@ -284,6 +284,7 @@ fn fixture(directory: PathBuf, path: &Path, time: i64, pinned: bool) -> VersionI
             id,
             timestamp_ms: time,
             source: Source::Manual,
+            review: None,
             bytes: 1,
             digest: hash,
             references: pinned.then(|| "key".into()).into_iter().collect(),
@@ -430,4 +431,99 @@ fn damaged_catalog_is_rebuilt_without_losing_references_or_trusting_ambiguous_id
         .unwrap()
         .unwrap();
     assert_eq!(store.read(other).unwrap(), "other");
+}
+
+#[test]
+fn review_versions_share_saved_text_and_survive_pruning_moves_and_reindexing() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("draft.md");
+    let moved = dir.path().join("renamed.md");
+    let root = dir.path().join("History");
+    let mut store = Store::at(root.clone());
+    let session = Uuid::new_v4();
+    store.record_review(&path, session, "draft", None)?;
+    let saved = store.record(&path, "saved", Source::Save, None)?.unwrap();
+    let receipt = review::Receipt {
+        session,
+        thread: Uuid::new_v4(),
+        request: Uuid::new_v4(),
+        author: Some("Codex".into()),
+        revision: Some(1),
+        fingerprint: Some([7; 32]),
+    };
+    let first = Uuid::new_v4();
+    store.record_review(&path, first, "saved", Some((receipt.clone(), "edited")))?;
+    let entries = store.list(&path)?;
+    assert_eq!(entries.len(), 3);
+    assert!(entries.iter().all(Entry::protected));
+    assert_eq!(
+        store.delete(saved).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(
+        store
+            .record_review(
+                &path,
+                Uuid::new_v4(),
+                "edited",
+                Some((receipt.clone(), "duplicate"))
+            )
+            .is_err()
+    );
+    let second = Uuid::new_v4();
+    let unsaved = "未保存\r\n\0";
+    store.record_review(
+        &path,
+        second,
+        unsaved,
+        Some((
+            review::Receipt {
+                request: Uuid::new_v4(),
+                ..receipt.clone()
+            },
+            "done",
+        )),
+    )?;
+    assert_eq!(store.list(&path)?[1].source, Source::BeforeAgentEdit);
+    store.budget = 1;
+    store.per_file = 1;
+    for text in ["more", "latest"] {
+        store.record(&path, text, Source::Manual, None)?;
+    }
+    assert_eq!(store.list(&path)?.len(), 6);
+    store.moved(&path, &moved)?;
+    fs::remove_file(root.join("catalog.sqlite"))?;
+    let store = Store::at(root);
+    assert_eq!(store.read(session)?, "draft");
+    assert_eq!(store.read(first)?, "edited");
+    assert_eq!(store.read(second)?, "done");
+    assert!(store.review_snapshots(&path, session, Some(first)).is_err());
+    assert!(
+        store
+            .review_snapshots(&moved, Uuid::new_v4(), Some(first))
+            .is_err()
+    );
+    assert!(store.review_snapshots(&moved, saved, None).is_err());
+    let start = store.review_snapshots(&moved, session, None)?;
+    assert_eq!(start.before.rope, "draft");
+    assert!(start.after.is_none());
+    let pair = store.review_snapshots(&moved, session, Some(second))?;
+    assert_eq!(pair.edit_number, Some(2));
+    assert_eq!(pair.before.rope, unsaved);
+    assert_eq!(pair.after.unwrap().rope, "done");
+    assert_eq!(
+        store.review_lookup(&moved, session, receipt.request, [7; 32])?,
+        Some(first)
+    );
+    assert_eq!(
+        store
+            .review_lookup(&moved, session, receipt.request, [9; 32])
+            .unwrap_err()
+            .to_string(),
+        "request_id_conflict"
+    );
+    let changes = store.review_changes(&moved, session)?;
+    assert_eq!(changes[0]["change_id"], first.to_string());
+    assert_eq!(changes[1]["change_id"], second.to_string());
+    Ok(())
 }

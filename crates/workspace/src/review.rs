@@ -1,7 +1,7 @@
 //! Route local review commands only to an existing, uniquely owned Markdown buffer.
 //! The CLI never supplies a destination for a write or controls human acceptance.
 use super::*;
-use crate::review_history as history;
+use crate::local_history::{Store, review::Receipt};
 use editor::ReviewEdit;
 use note_comments::{Change, Comment, ProcessingStatus, Status, Uuid};
 use serde::Deserialize;
@@ -80,14 +80,28 @@ impl Workspace {
             }));
         };
         let (editor, path) = (editor.clone(), path.clone());
-        cx.spawn(async move |_, cx| match req.run(editor, path, cx).await {
-            Ok(mut out) => {
-                out["success"] = true.into();
-                out
-            }
-            Err(error) => failure(error),
-        })
+        cx.spawn(
+            async move |workspace, cx| match req.run(&workspace, editor, path, cx).await {
+                Ok(mut out) => {
+                    out["success"] = true.into();
+                    out
+                }
+                Err(error) => failure(error),
+            },
+        )
     }
+}
+
+async fn history_job<T: Send + 'static>(
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut AsyncApp,
+    job: impl FnOnce(&Store) -> std::io::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    workspace
+        .update(cx, |w, _| w.timeline.enqueue(job))
+        .map_err(|_| "document_closed")?
+        .await
+        .map_err(|e| e.to_string())
 }
 
 impl Request {
@@ -309,6 +323,7 @@ impl Request {
 
     async fn run(
         self,
+        workspace: &WeakEntity<Workspace>,
         editor: WeakEntity<Editor>,
         path: PathBuf,
         cx: &mut AsyncApp,
@@ -321,7 +336,7 @@ impl Request {
         let mut fingerprint = [0; 32];
         let mut changes = None;
         if self.op == "edit" {
-            let key = self.request_id.ok_or("missing_request_id")?.to_string();
+            let key = self.request_id.ok_or("missing_request_id")?;
             use sha2::{Digest, Sha256};
             let payload = serde_json::to_vec(&(
                 self.thread_id,
@@ -332,16 +347,19 @@ impl Request {
             ))
             .map_err(|e| e.to_string())?;
             fingerprint = Sha256::digest(payload).into();
-            previous = cx
-                .background_executor()
-                .spawn(async move { history::lookup(session, &key, fingerprint) })
-                .await?;
+            let target = path.clone();
+            previous = history_job(workspace, cx, move |store| {
+                store.review_lookup(&target, session, key, fingerprint)
+            })
+            .await?;
         }
         if self.op == "changes" || (self.op == "reply" && !self.change_ids.is_empty()) {
+            let target = path.clone();
             changes = Some(
-                cx.background_executor()
-                    .spawn(async move { history::changes(session) })
-                    .await?,
+                history_job(workspace, cx, move |store| {
+                    store.review_changes(&target, session)
+                })
+                .await?,
             );
         }
 
@@ -363,14 +381,15 @@ impl Request {
                     return Ok(json!({"session_id":id,"path":path,"reused":true}));
                 };
                 let mut out = json!({"session_id":id,"path":path,"reused":false});
-                if let Err(err) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        history::record(id, None, id, "start", &path, &before, &before)
-                    })
-                    .await
+                match history_job(workspace, cx, move |store| {
+                    store.record_review(&path, id, &before.rope.to_string(), None)
+                })
+                .await
                 {
-                    out["history_error"] = err.into();
+                    Ok(()) => {
+                        workspace.update(cx, |w, cx| w.load_timeline(cx)).ok();
+                    }
+                    Err(err) => out["history_error"] = err.into(),
                 }
                 Ok(out)
             }
@@ -383,28 +402,29 @@ impl Request {
             } => {
                 let id = Uuid::new_v4();
                 let mut out = json!({"document_revision":revision(&after),"saved":saved,"applied_edits":self.edits.len()});
-                let recorded = cx
-                    .background_executor()
-                    .spawn(async move {
-                        history::record(
-                            session,
-                            Some(history::EditOrigin {
-                                thread,
-                                author: self.author.unwrap_or_else(|| "Agent".into()),
-                                revision: self.request_revision.expect("validated review revision"),
-                                fingerprint,
-                            }),
-                            id,
-                            &request.to_string(),
-                            &path,
-                            &before,
-                            &after,
-                        )
-                    })
-                    .await;
+                let receipt = Receipt {
+                    session,
+                    thread,
+                    request,
+                    author: Some(self.author.unwrap_or_else(|| "Agent".into())),
+                    revision: self.request_revision,
+                    fingerprint: Some(fingerprint),
+                };
+                let recorded = history_job(workspace, cx, move |store| {
+                    store.record_review(
+                        &path,
+                        id,
+                        &before.rope.to_string(),
+                        Some((receipt, &after.rope.to_string())),
+                    )
+                })
+                .await;
                 // Never tell the caller to replay an already-applied mutation.
                 match recorded {
-                    Ok(()) => out["change_id"] = json!(id),
+                    Ok(()) => {
+                        workspace.update(cx, |w, cx| w.load_timeline(cx)).ok();
+                        out["change_id"] = json!(id);
+                    }
                     Err(err) => out["history_error"] = err.into(),
                 }
                 Ok(out)
@@ -433,7 +453,7 @@ enum Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, Outcome, Request, Uuid, Value, Workspace, json};
+    use super::{Change, Outcome, Request, Store, Uuid, Value, Workspace, json};
     use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 
     #[test]
@@ -458,6 +478,70 @@ mod tests {
         let result = v.foreground_executor().block_test(task);
         v.run_until_parked();
         result
+    }
+
+    #[gpui::test]
+    fn review_cli_and_timeline_share_the_same_versions(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("History");
+        let path = dir.path().join("review.md");
+        std::fs::write(&path, "before").unwrap();
+        cx.update(theme::init);
+        let (w, v) = cx.add_window_view(|win, cx| {
+            let mut w = Workspace::new(vec![path.clone()], win, cx);
+            w.timeline = crate::timeline::Timeline::start(Store::at(root.clone()), cx);
+            w
+        });
+        v.simulate_resize(size(px(1300.), px(800.)));
+        v.run_until_parked();
+        v.simulate_keystrokes("ctrl-shift-t");
+        v.run_until_parked();
+        let start = json!({"op":"start","path":path});
+        let result = call(&w, v, start.clone());
+        assert_eq!(result["reused"], false, "{result}");
+        assert_eq!(call(&w, v, start)["reused"], true);
+        let session: Uuid = serde_json::from_value(result["session_id"].clone()).unwrap();
+        let read = call(&w, v, json!({"op":"read","session_id":session}));
+        let added = call(
+            &w,
+            v,
+            json!({"op":"add","session_id":session,"request_id":Uuid::new_v4(),
+            "quote":"before","body":"Please revise","document_revision":read["document_revision"]}),
+        );
+        let thread = &added["thread_id"];
+        let edit = json!({"op":"edit","session_id":session,"request_id":Uuid::new_v4(),"thread_id":thread,
+            "request_revision":1,"document_revision":read["document_revision"],
+            "edits":[{"old_text":"before","new_text":"after"}]});
+        let edited = call(&w, v, edit.clone());
+        assert_eq!(edited["saved"], false, "{edited}");
+        let id: Uuid = serde_json::from_value(edited["change_id"].clone()).unwrap();
+        assert_eq!(call(&w, v, edit)["reused"], true);
+        let changes = call(&w, v, json!({"op":"changes","session_id":session}));
+        assert_eq!(changes["changes"][0]["change_id"], id.to_string());
+        let reply = call(
+            &w,
+            v,
+            json!({"op":"reply","session_id":session,"request_id":Uuid::new_v4(),
+            "thread_id":thread,"request_revision":1,"body":"Done","change_ids":[id]}),
+        );
+        assert_eq!(reply["success"], true, "{reply}");
+        let store = Store::at(root);
+        assert_eq!(store.read(session).unwrap(), "before");
+        assert_eq!(store.read(id).unwrap(), "after");
+        assert_eq!(store.list(&path).unwrap().len(), 2);
+        assert!(v.debug_bounds("timeline-entry-1").is_some());
+        for (change, title) in [(Some(id), "review.md (1/1)"), (None, "review.md (1)")] {
+            w.update_in(v, |w, win, cx| {
+                w.show_review_diff(0, session, change, win, cx)
+            });
+            v.run_until_parked();
+            w.read_with(v, |w, cx| {
+                let active = w.tabs.iter().find(|t| t.id == w.active).unwrap();
+                assert_eq!(active.editor.read(cx).display_name(), title);
+            });
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "before");
+        assert!(!dir.path().join("db/review-history.sqlite").exists());
     }
 
     #[gpui::test]
@@ -548,8 +632,12 @@ mod tests {
         let path = dir.path().join("comments.md");
         std::fs::write(&path, "review this").unwrap();
         cx.update(theme::init);
-        let (workspace, visual) =
-            cx.add_window_view(|w, cx| Workspace::new(vec![path.clone()], w, cx));
+        let (workspace, visual) = cx.add_window_view(|window, cx| {
+            let mut w = Workspace::new(vec![path.clone()], window, cx);
+            w.timeline =
+                crate::timeline::Timeline::start(Store::at(dir.path().join("History")), cx);
+            w
+        });
         visual.run_until_parked();
         visual.simulate_keystrokes("ctrl-home shift-right ctrl-alt-m");
         visual.simulate_input("please check");
@@ -560,23 +648,9 @@ mod tests {
         let thread = &before.threads[0];
         assert_eq!(thread.session_id, None);
         let start = json!({"op":"start", "path":path,"request_id":Uuid::new_v4()});
-        // Exercise the real start transaction without recording a test
-        // baseline in the user's device-local history database.
-        let request: Request = serde_json::from_value(start.clone()).unwrap();
-        let editor = workspace.read_with(visual, |ws, _| ws.tabs[0].editor.text().unwrap().clone());
-        let outcome = editor
-            .update(visual, |e, cx| request.apply(e, &path, None, None, cx))
-            .unwrap();
-        let Outcome::Start {
-            id,
-            write,
-            before: Some(_),
-        } = outcome
-        else {
-            panic!("expected a new review");
-        };
-        visual.foreground_executor().block_test(write).unwrap();
-        visual.run_until_parked();
+        let result = call(&workspace, visual, start.clone());
+        assert_eq!(result["reused"], false);
+        let id = &result["session_id"];
         let again = call(&workspace, visual, start);
         assert_eq!(again["reused"], true);
         assert_eq!(again["session_id"], json!(id));
