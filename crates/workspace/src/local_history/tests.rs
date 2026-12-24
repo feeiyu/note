@@ -280,6 +280,7 @@ fn fixture(directory: PathBuf, path: &Path, time: i64, pinned: bool) -> VersionI
         directory,
         format: 1,
         path: identity(path).unwrap(),
+        completed_reviews: BTreeMap::new(),
         entries: vec![Entry {
             id,
             timestamp_ms: time,
@@ -525,5 +526,194 @@ fn review_versions_share_saved_text_and_survive_pruning_moves_and_reindexing() -
     let changes = store.review_changes(&moved, session)?;
     assert_eq!(changes[0]["change_id"], first.to_string());
     assert_eq!(changes[1]["change_id"], second.to_string());
+    Ok(())
+}
+
+fn receipt(session: Uuid) -> review::Receipt {
+    review::Receipt {
+        session,
+        thread: Uuid::new_v4(),
+        request: Uuid::new_v4(),
+        author: Some("Agent".into()),
+        revision: Some(1),
+        fingerprint: Some([1; 32]),
+    }
+}
+
+fn write_rounds(path: &Path, rounds: &[(Uuid, Option<i64>)]) -> io::Result<()> {
+    use note_comments::{Review, ReviewSession, storage};
+    let sidecar = storage::path_for(path);
+    let review = Review {
+        version: if rounds.is_empty() { 1 } else { 2 },
+        sessions: rounds
+            .iter()
+            .map(|&(id, end)| ReviewSession {
+                id,
+                started_at: chrono::DateTime::UNIX_EPOCH,
+                completed_at: end.and_then(chrono::DateTime::from_timestamp_millis),
+            })
+            .collect(),
+        threads: vec![],
+    };
+    storage::write(&sidecar, &review, storage::read(&sidecar)?.1)?;
+    Ok(())
+}
+
+#[test]
+fn one_hundred_edits_do_not_displace_fifty_ordinary_versions() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::at(dir.path().join("History"));
+    let path = dir.path().join("review.md");
+    let mut manual = Vec::new();
+    for i in 0..51 {
+        manual.push(
+            store
+                .record(&path, &format!("saved-{i}"), Source::Manual, None)?
+                .unwrap(),
+        );
+    }
+    let session = Uuid::new_v4();
+    store.record_review(&path, session, "0", None)?;
+    for i in 0..100 {
+        store.record_review(
+            &path,
+            Uuid::new_v4(),
+            &i.to_string(),
+            Some((receipt(session), &(i + 1).to_string())),
+        )?;
+    }
+    let entries = store.list(&path)?;
+    assert_eq!(entries.len(), 151);
+    assert_eq!(entries.iter().filter(|e| e.protected()).count(), 101);
+    assert!(store.read(manual[0]).is_err());
+    assert!(
+        manual[1..]
+            .iter()
+            .all(|id| entries.iter().any(|entry| entry.id == *id))
+    );
+    Ok(())
+}
+
+#[test]
+fn retain_ten_completed_rounds_and_release_only_their_own_references() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::at(dir.path().join("History"));
+    let path = dir.path().join("review.md");
+    let mut rounds = vec![];
+    let mut changes = vec![];
+    let mut shared = Uuid::nil();
+    for i in 0..12 {
+        let session = Uuid::new_v4();
+        let change = Uuid::new_v4();
+        rounds.push((session, (i < 11).then_some(i)));
+        changes.push(change);
+        store.record_review(&path, session, "start", None)?;
+        if i == 0 {
+            shared = store
+                .record(&path, "before", Source::Manual, Some("other".into()))?
+                .unwrap();
+        }
+        store.record_review(&path, change, "before", Some((receipt(session), "after")))?;
+    }
+    write_rounds(&path, &rounds)?;
+    store.refresh_review_history()?;
+    assert!(store.read(rounds[0].0).is_err());
+    assert!(store.read(changes[0]).is_err());
+    assert_eq!(store.read(shared)?, "before");
+    assert!(store.delete(shared).is_err());
+    store.set_reference(shared, "other".into(), false)?;
+    store.delete(shared)?;
+    for i in 1..12 {
+        assert_eq!(store.read(rounds[i].0)?, "start");
+        assert_eq!(
+            store
+                .review_snapshots(&path, rounds[i].0, Some(changes[i]))?
+                .before
+                .rope,
+            "before"
+        );
+    }
+    let sidecar = note_comments::storage::path_for(&path);
+    assert_eq!(note_comments::storage::read(&sidecar)?.0.sessions.len(), 12);
+    fs::write(&sidecar, b"broken")?;
+    assert!(store.sync_reviews(&path).is_err());
+    assert_eq!(store.read(changes[11])?, "after");
+    fs::remove_file(sidecar)?;
+    store.remove_reviews_under(dir.path())?;
+    assert!(store.list(&path)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn budget_evicts_oldest_completed_round_across_files_before_ordinary_history() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("History");
+    let mut store = Store::at(root.clone());
+    let a = dir.path().join("a.md");
+    let b = dir.path().join("b.md");
+    let saved = store.record(&a, "old", Source::Manual, None)?.unwrap();
+    let newer = Uuid::new_v4();
+    let older = Uuid::new_v4();
+    let active = Uuid::new_v4();
+    store.record_review(&a, newer, "new", None)?;
+    store.record_review(&b, older, "old", None)?;
+    let edit = Uuid::new_v4();
+    store.record_review(&b, edit, "old", Some((receipt(older), "rev")))?;
+    store.record_review(&a, active, "now", None)?;
+    write_rounds(&a, &[(newer, Some(200)), (active, None)])?;
+    write_rounds(&b, &[(older, Some(100))])?;
+    // Simulate a catalog from before round-aware retention. The path
+    // sorted first has the newer completion and must not be evicted first.
+    rusqlite::Connection::open(root.join("catalog.sqlite"))
+        .unwrap()
+        .execute_batch("DROP TABLE rounds; PRAGMA user_version=1;")
+        .unwrap();
+    store.budget = 9;
+    store.refresh_review_history()?;
+    assert!(store.list(&b)?.is_empty());
+    fs::remove_file(root.join("catalog.sqlite"))?;
+    store.budget = 12;
+    store.record(&a, "xxx", Source::Manual, None)?;
+    assert_eq!(store.read(saved)?, "old");
+    assert_eq!(store.read(newer)?, "new");
+    assert_eq!(store.read(active)?, "now");
+    store.budget = 1;
+    store.record(&a, "yyy", Source::Manual, None)?;
+    assert!(store.read(newer).is_err());
+    assert_eq!(store.read(active)?, "now");
+    assert_eq!(store.list(&a)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn saving_an_ai_edit_keeps_one_body_after_deleting_the_round() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::at(dir.path().join("History"));
+    let path = dir.path().join("draft.md");
+    let round = Uuid::new_v4();
+    let change = Uuid::new_v4();
+    store.record_review(&path, round, "draft", None)?;
+    store.record_review(
+        &path,
+        change,
+        "edited",
+        Some((receipt(round), "edited again")),
+    )?;
+    let saved = store
+        .record(&path, "edited again", Source::Save, None)?
+        .unwrap();
+    assert_ne!(saved, change);
+    assert_eq!(
+        store.record(&path, "edited again", Source::Save, None)?,
+        Some(saved)
+    );
+    let slot = store.lookup(&path)?.pop().unwrap().directory;
+    assert_eq!(fs::read_dir(&slot)?.count(), 4); // three distinct bodies and entries.json
+    write_rounds(&path, &[])?;
+    store.sync_reviews(&path)?;
+    assert_eq!(store.list(&path)?.len(), 1);
+    assert_eq!(fs::read_dir(slot)?.count(), 2);
+    assert_eq!(store.read(saved)?, "edited again");
+    assert!(store.read(change).is_err());
     Ok(())
 }

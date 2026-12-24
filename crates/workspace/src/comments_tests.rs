@@ -1032,7 +1032,18 @@ fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppC
         .unwrap();
     let sidecar = storage::path_for(&path);
     storage::write(&sidecar, &review, None).unwrap();
-    let (_, visual) = open_document(cx, &path, 1000., 750.);
+    let history = dir.path().join("History");
+    let store = crate::local_history::Store::at(history.clone());
+    let round = review.sessions[0].id;
+    store.record_review(&path, round, "old lost", None).unwrap();
+    cx.update(theme::init);
+    let (_, visual) = cx.add_window_view(|win, cx| {
+        let mut w = Workspace::new(vec![path.clone()], win, cx);
+        w.timeline = crate::timeline::Timeline::start(crate::local_history::Store::at(history), cx);
+        w
+    });
+    visual.simulate_resize(size(px(1000.), px(750.)));
+    visual.run_until_parked();
     click(visual, "toggle-comments");
     let header = visual.debug_bounds("comments-panel-header").unwrap();
     assert_eq!(header.size.height, px(ui::PANEL_HEADER_HEIGHT));
@@ -1105,6 +1116,20 @@ fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppC
     assert!(diffs.iter().all(|id| visual.debug_bounds(id).is_some()));
     assert!(visual.debug_bounds("comment-reattach-1").is_none());
     click(visual, "comments-more");
+    click(visual, "review-delete-round");
+    visual.simulate_prompt_answer(i18n::t!("common.cancel"));
+    visual.run_until_parked();
+    assert_eq!(store.read(round).unwrap(), "old lost");
+    click(visual, "comments-more");
     click(visual, "review-current");
+    click(visual, "comments-more");
+    click(visual, "review-history-0");
+    click(visual, "comments-more");
+    click(visual, "review-delete-round");
+    visual.simulate_prompt_answer(i18n::t!("comments.delete_round"));
+    visual.run_until_parked();
+    assert!(store.read(round).is_err());
+    assert!(storage::read(&sidecar).unwrap().0.is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "remaining");
     assert!(visual.debug_bounds("comment-card-0").is_none());
 }

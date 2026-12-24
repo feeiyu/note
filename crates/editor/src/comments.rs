@@ -344,8 +344,14 @@ impl Editor {
                             } else if editor.comments.state == SidecarState::Unavailable {
                                 editor.comments.notice = None;
                             }
+                            let had_reviews = !editor.review().sessions.is_empty();
+                            let disk_changed = refresh.disk_changed;
                             if editor.comments.session.apply_refresh(refresh) {
                                 editor.comments.rebuild_highlights();
+                            }
+                            if disk_changed && (had_reviews || !editor.review().sessions.is_empty())
+                            {
+                                cx.emit(EditorEvent::ReviewHistoryChanged);
                             }
                             editor.comments.state = SidecarState::Ready;
                             cx.notify();
@@ -536,6 +542,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.comments.draft.as_ref().is_some_and(|d| match delete {
+            Delete::Round(_) => true,
             Delete::Thread(id) => d.target.thread() == Some(id),
             Delete::Reply(key) => d.target.composer() == Compose::Edit(key),
         }) {
@@ -545,6 +552,11 @@ impl Editor {
         }
         let review = self.comments.session.review().clone();
         let (title, detail, label) = match delete {
+            Delete::Round(_) => (
+                i18n::t!("comments.delete_round_title"),
+                Some(i18n::t!("comments.delete_round_detail")),
+                i18n::t!("comments.delete_round"),
+            ),
             Delete::Thread(_) => (
                 i18n::t!("comments.delete_title"),
                 Some(i18n::t!("comments.delete_detail")),
@@ -651,6 +663,10 @@ impl Editor {
             .as_ref()
             .filter(|_| !agent)
             .map(|d| d.input.read(cx).revision());
+        let history_changed = matches!(
+            change,
+            Change::Complete(_) | Change::Delete(Delete::Round(_))
+        );
         let request = self.comments.session.begin_write(change);
         let snapshot = self.buffer.snapshot();
         let task = cx
@@ -685,6 +701,9 @@ impl Editor {
                                     editor.comments.reveal =
                                         bubbles::CardReveal::ScrollTo(key.thread);
                                 }
+                            }
+                            if history_changed {
+                                cx.emit(EditorEvent::ReviewHistoryChanged);
                             }
                             Ok(posted)
                         }

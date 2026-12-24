@@ -24,6 +24,7 @@ impl MessageKey {
 
 #[derive(Clone, Copy)]
 pub enum Delete {
+    Round(Uuid),
     Thread(Uuid),
     Reply(MessageKey),
 }
@@ -57,7 +58,7 @@ pub struct WriteResult {
 struct Written {
     saved: SavedReview,
     rebound: Option<Uuid>,
-    removed: Option<Uuid>,
+    removed: Vec<Uuid>,
     posted: Option<MessageKey>,
 }
 
@@ -91,7 +92,7 @@ impl Session {
                 self.forget_position(key);
             }
         })?;
-        if let Some(id) = written.removed {
+        for id in written.removed {
             self.forget_position(id);
         }
         if let (Some(id), Some(key)) = (written.rebound, write.provisional) {
@@ -129,7 +130,7 @@ impl WriteRequest {
             file.checkpoint_round(rope, &locations)?;
         }
         let mut rebound = None;
-        let mut removed = None;
+        let mut removed = Vec::new();
         let mut posted = None;
         match self.change {
             Change::Start(id) => file.start_session(id)?,
@@ -174,10 +175,28 @@ impl WriteRequest {
                 }
                 posted = Some(key);
             }
+            Change::Delete(Delete::Round(id)) => {
+                let index = file
+                    .sessions
+                    .iter()
+                    .position(|s| s.id == id && s.completed_at.is_some())
+                    .ok_or_else(|| invalid("only a completed review can be deleted"))?;
+                file.sessions.remove(index);
+                file.threads.retain(|thread| {
+                    if thread.session_id == Some(id) {
+                        removed.push(thread.id);
+                        return false;
+                    }
+                    true
+                });
+                if file.sessions.is_empty() {
+                    file.version = 1;
+                }
+            }
             Change::Delete(Delete::Thread(id)) => {
                 file.thread_mut(id)?;
                 file.threads.retain(|t| t.id != id);
-                removed = Some(id);
+                removed.push(id);
             }
             Change::Delete(Delete::Reply(key)) => {
                 let thread = file.thread_mut(key.thread)?;

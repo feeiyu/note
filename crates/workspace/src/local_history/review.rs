@@ -21,6 +21,16 @@ pub(super) struct Edit {
     receipt: Receipt,
 }
 
+impl Entry {
+    pub(super) fn round(&self) -> Option<Uuid> {
+        match self.source {
+            Source::ReviewStart => Some(self.id),
+            Source::AgentEdit => Some(self.review.as_ref()?.receipt.session),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Snapshots {
     pub path: Option<PathBuf>,
     pub edit_number: Option<usize>,

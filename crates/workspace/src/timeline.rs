@@ -41,6 +41,9 @@ impl Timeline {
             if let Err(err) = store.import_reviews() {
                 eprintln!("Could not migrate review history: {err}");
             }
+            if let Err(err) = store.refresh_review_history() {
+                eprintln!("Could not reconcile review history: {err}");
+            }
             while let Ok(job) = rx.recv().await {
                 job(&store);
             }
@@ -168,7 +171,7 @@ impl Workspace {
         );
     }
 
-    fn write_history(
+    pub(super) fn write_history(
         &mut self,
         job: impl FnOnce(&Store) -> io::Result<()> + Send + 'static,
         cx: &mut Context<Self>,

@@ -281,3 +281,34 @@ fn reopening_a_skipped_comment_joins_the_active_round() {
         ProcessingStatus::AwaitingReview
     );
 }
+
+#[test]
+fn deleting_a_round_requires_completion_and_preserves_the_active_round() {
+    let mut session = Session::default();
+    let first = Uuid::new_v4();
+    let next = Uuid::new_v4();
+    write(&mut session, Change::Start(first)).unwrap();
+    let thread = write(&mut session, Change::Add(0..1, human()))
+        .unwrap()
+        .unwrap()
+        .thread;
+    assert!(write(&mut session, Change::Delete(Delete::Round(first))).is_err());
+    write(&mut session, Change::Status(thread, Status::Resolved)).unwrap();
+    write(&mut session, Change::Complete(first)).unwrap();
+    write(&mut session, Change::Start(next)).unwrap();
+    let current = write(&mut session, Change::Add(1..2, human()))
+        .unwrap()
+        .unwrap()
+        .thread;
+    write(&mut session, Change::Delete(Delete::Round(first))).unwrap();
+    assert_eq!(session.review().active_session().unwrap().id, next);
+    assert_eq!(session.review().threads.len(), 1);
+    assert_eq!(session.review().threads[0].id, current);
+    assert!(!session.locations().contains_key(&thread));
+    assert!(session.locations().contains_key(&current));
+    write(&mut session, Change::Status(current, Status::Resolved)).unwrap();
+    write(&mut session, Change::Complete(next)).unwrap();
+    write(&mut session, Change::Delete(Delete::Round(next))).unwrap();
+    assert_eq!(session.review().version, 1);
+    assert!(session.review().is_empty());
+}

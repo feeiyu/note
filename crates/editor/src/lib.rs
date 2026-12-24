@@ -119,6 +119,7 @@ pub enum EditorEvent {
     CycleTab(isize),
     Navigation(NavigationPoint),
     ExternalChange,
+    ReviewHistoryChanged,
     ReviewDiff {
         session: note_comments::Uuid,
         change: Option<note_comments::Uuid>,

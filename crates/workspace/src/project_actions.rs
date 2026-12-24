@@ -905,6 +905,11 @@ impl Workspace {
                             workspace.folders.select_one(Some(path.clone()));
                         }
                         Operation::Trash(path) | Operation::Delete(path) => {
+                            let removed = path.clone();
+                            workspace.write_history(
+                                move |store| store.remove_reviews_under(&removed),
+                                cx,
+                            );
                             workspace
                                 .folders
                                 .comparison_base

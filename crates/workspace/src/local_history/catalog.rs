@@ -5,6 +5,11 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 
 pub(super) struct Catalog(Connection);
 
+pub(super) enum Evict {
+    Review(Uuid),
+    Version(VersionId),
+}
+
 impl Catalog {
     pub fn open(store: &Store) -> io::Result<Self> {
         let root = store.root.canonicalize()?;
@@ -67,8 +72,20 @@ impl Catalog {
                  COMMIT;",
                 )
                 .map_err(io::Error::other)?,
-            1 => (),
+            1 | 2 => (),
             _ => return Err(invalid()),
+        }
+        if version < 2 {
+            db.execute_batch(
+                "BEGIN;
+                CREATE TABLE rounds(path TEXT NOT NULL, session BLOB NOT NULL, completed INTEGER,
+                                    PRIMARY KEY(path, session));
+                CREATE INDEX completed_rounds ON rounds(completed) WHERE completed IS NOT NULL;
+                UPDATE usage SET dirty=1;
+                PRAGMA user_version=2;
+                COMMIT;",
+            )
+            .map_err(io::Error::other)?;
         }
         let dirty: bool = db
             .query_row("SELECT dirty FROM usage", [], |r| r.get(0))
@@ -78,7 +95,9 @@ impl Catalog {
             catalog.write(|catalog| {
                 catalog
                     .0
-                    .execute_batch("DELETE FROM versions; UPDATE usage SET total=0")
+                    .execute_batch(
+                        "DELETE FROM versions; DELETE FROM rounds; UPDATE usage SET total=0",
+                    )
                     .map_err(io::Error::other)?;
                 store.rebuild(catalog)
             })?;
@@ -102,6 +121,22 @@ impl Catalog {
 
     pub fn add(&self, doc: &Document) -> io::Result<()> {
         let path = doc.path.to_str().ok_or_else(invalid)?;
+        let mut rounds = self
+            .0
+            .prepare_cached(
+                "INSERT OR REPLACE INTO rounds(path,session,completed) VALUES (?1,?2,?3)",
+            )
+            .map_err(io::Error::other)?;
+        for id in doc
+            .entries
+            .iter()
+            .filter_map(Entry::round)
+            .collect::<HashSet<_>>()
+        {
+            rounds
+                .execute(params![path, id.as_bytes(), doc.completed_reviews.get(&id)])
+                .map_err(io::Error::other)?;
+        }
         let mut seen = HashSet::new();
         let mut insert = self
             .0
@@ -129,6 +164,12 @@ impl Catalog {
                 [path.to_str().ok_or_else(invalid)?],
             )
             .map_err(io::Error::other)?;
+        self.0
+            .execute(
+                "DELETE FROM rounds WHERE path=?1",
+                [path.to_str().ok_or_else(invalid)?],
+            )
+            .map_err(io::Error::other)?;
         for doc in docs {
             self.add(doc)?;
         }
@@ -150,17 +191,44 @@ impl Catalog {
             .ok_or_else(missing)
     }
 
+    pub fn review_paths(&self) -> io::Result<Vec<PathBuf>> {
+        self.0
+            .prepare("SELECT DISTINCT path FROM rounds")
+            .map_err(io::Error::other)?
+            .query_map([], |r| r.get::<_, String>(0).map(PathBuf::from))
+            .map_err(io::Error::other)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(io::Error::other)
+    }
+
     pub fn oldest_over_budget(
         &self,
         budget: u64,
         newest: VersionId,
-    ) -> io::Result<Option<(PathBuf, VersionId)>> {
+    ) -> io::Result<Option<(PathBuf, Evict)>> {
         let total: u64 = self
             .0
             .query_row("SELECT total FROM usage", [], |r| r.get(0))
             .map_err(io::Error::other)?;
         if total <= budget {
             return Ok(None);
+        }
+        if let Some(round) = self
+            .0
+            .query_row(
+                "SELECT path,session FROM rounds WHERE completed IS NOT NULL
+             ORDER BY completed LIMIT 1",
+                [],
+                |row| {
+                    let path = PathBuf::from(row.get::<_, String>(0)?);
+                    let id = Uuid::from_bytes(row.get(1)?);
+                    Ok((path, Evict::Review(id)))
+                },
+            )
+            .optional()
+            .map_err(io::Error::other)?
+        {
+            return Ok(Some(round));
         }
         self.0
             .query_row(
@@ -170,7 +238,7 @@ impl Catalog {
                 |r| {
                     Ok((
                         PathBuf::from(r.get::<_, String>(0)?),
-                        Uuid::from_bytes(r.get(1)?),
+                        Evict::Version(Uuid::from_bytes(r.get(1)?)),
                     ))
                 },
             )

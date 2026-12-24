@@ -883,6 +883,11 @@ impl Workspace {
                         .detach();
                     }
                     EditorEvent::NewFile => workspace.add_tab(None, window, cx),
+                    EditorEvent::ReviewHistoryChanged => {
+                        if let Some(path) = editor.read(cx).path().map(ToOwned::to_owned) {
+                            workspace.write_history(move |store| store.sync_reviews(&path), cx);
+                        }
+                    }
                     EditorEvent::ReviewDiff { session, change } => {
                         workspace.show_review_diff(id, *session, *change, window, cx);
                     }

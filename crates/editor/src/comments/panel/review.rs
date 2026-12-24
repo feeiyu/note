@@ -470,6 +470,19 @@ impl Editor {
                     } else {
                         item.on_click(cx.listener(move |e, _, w, cx| e.complete_review(id, w, cx)))
                     });
+                } else if inputs.writable && inputs.draft.is_none() {
+                    menu = menu.child(
+                        row(
+                            "review-delete-round".into(),
+                            i18n::t!("comments.delete_round").into(),
+                            Some(Icon::Trash),
+                            false,
+                        )
+                        .on_click(cx.listener(move |e, _, w, cx| {
+                            e.close_comment_menu(w, cx);
+                            e.confirm_delete_comment(Delete::Round(id), w, cx);
+                        })),
+                    );
                 }
             }
             let mut history = review

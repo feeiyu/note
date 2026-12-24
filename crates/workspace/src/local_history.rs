@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 mod catalog;
 mod layout;
+mod retention;
 pub(crate) mod review;
 mod review_import;
 
@@ -58,6 +59,8 @@ struct Document {
     format: u32,
     path: PathBuf,
     entries: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    completed_reviews: BTreeMap<Uuid, i64>,
     #[serde(skip)]
     directory: PathBuf,
 }
@@ -347,7 +350,9 @@ impl Store {
             && reference.is_none()
             && let Some(last) = doc.entries.last()
         {
-            if last.digest == entry.digest {
+            // A saved copy must outlive a review-only entry even when the
+            // immutable body is shared with that entry.
+            if last.digest == entry.digest && last.ordinary_source() {
                 return Ok(last.id);
             }
             if last.source == source
@@ -371,6 +376,7 @@ impl Store {
                 path: path.to_owned(),
                 directory: self.allocate(path, None)?,
                 entries: Vec::new(),
+                completed_reviews: BTreeMap::new(),
             });
         }
         let latest = docs
@@ -390,19 +396,29 @@ impl Store {
         id: VersionId,
     ) -> io::Result<()> {
         catalog.write(|catalog| {
-            self.prune_file(docs, index, id)?;
+            self.prune_file(docs, Some(index), id)?;
             catalog.replace(path, docs)?;
             self.prune_global(catalog, id)
         })
     }
 
-    fn prune_file(&self, docs: &mut [Document], index: usize, newest: VersionId) -> io::Result<()> {
-        let count: usize = docs.iter().map(|doc| doc.entries.len()).sum();
+    fn prune_file(
+        &self,
+        docs: &mut [Document],
+        index: Option<usize>,
+        newest: VersionId,
+    ) -> io::Result<()> {
+        let count = docs
+            .iter()
+            .flat_map(|doc| &doc.entries)
+            .filter(|entry| entry.counts_toward_file_limit())
+            .count();
         let mut order = Vec::new();
         if count > self.per_file {
             for doc in docs.iter() {
                 for entry in &doc.entries {
-                    if !entry.protected() && entry.id != newest {
+                    if entry.counts_toward_file_limit() && !entry.protected() && entry.id != newest
+                    {
                         order.push((entry.timestamp_ms, entry.id));
                     }
                 }
@@ -415,11 +431,14 @@ impl Store {
             .map(|(_, id)| id)
             .collect();
         // Publish the new version before reclaiming any other slot.
-        for i in std::iter::once(index).chain((0..docs.len()).filter(|&i| i != index)) {
+        for i in index
+            .into_iter()
+            .chain((0..docs.len()).filter(|&i| Some(i) != index))
+        {
             let doc = &mut docs[i];
             let len = doc.entries.len();
             doc.entries.retain(|e| !remove.contains(&e.id));
-            if i == index || doc.entries.len() != len {
+            if index.is_none() || Some(i) == index || doc.entries.len() != len {
                 doc.commit()?;
             }
         }
@@ -427,8 +446,22 @@ impl Store {
     }
 
     fn prune_global(&self, catalog: &Catalog, newest: VersionId) -> io::Result<()> {
-        while let Some((path, id)) = catalog.oldest_over_budget(self.budget, newest)? {
+        while let Some((path, candidate)) = catalog.oldest_over_budget(self.budget, newest)? {
             let mut docs = self.lookup(&path)?;
+            let id = match candidate {
+                catalog::Evict::Review(session) => {
+                    if docs
+                        .iter()
+                        .any(|d| d.completed_reviews.contains_key(&session))
+                    {
+                        Self::retire_reviews(&mut docs, &[session].into());
+                        self.prune_file(&mut docs, None, newest)?;
+                    }
+                    catalog.replace(&path, &docs)?;
+                    continue;
+                }
+                catalog::Evict::Version(id) => id,
+            };
             for doc in &mut docs {
                 if let Some(i) = doc
                     .entries
