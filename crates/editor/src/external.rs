@@ -118,6 +118,7 @@ impl Editor {
 
     fn install_external_buffer(&mut self, buffer: Buffer, cx: &mut Context<Self>) {
         self.external.pending = None;
+        self.table_views.clear();
         self.replace_document(&buffer.rope().to_string(), cx);
         self.external.baseline = Some(buffer.rope().clone());
         self.saved_revision = self.buffer.snapshot().revision;

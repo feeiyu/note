@@ -691,6 +691,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn table_palette_command_hands_input_to_the_size_picker(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        let editor = workspace.read_with(visual, |w, _| {
+            w.active_menu_document().unwrap().text().unwrap().clone()
+        });
+        open(visual);
+        visual.simulate_input("Table");
+        click(visual, "command-palette-item-editor.table");
+        assert!(visual.debug_bounds("command-palette").is_none());
+        assert!(visual.debug_bounds("table-picker").is_some());
+        visual.simulate_input("2");
+        assert!(!editor.read_with(visual, |e, _| e.is_dirty()));
+        click(visual, "table-insert");
+        assert!(visual.debug_bounds("table-picker").is_none());
+        editor.read_with(visual, |e, _| {
+            assert_eq!(
+                e.markdown_snapshot().unwrap().rope.to_string(),
+                "|  |  |  |  |\n| --- | --- | --- | --- |\n|  |  |  |  |\n"
+            );
+        });
+    }
+
+    #[gpui::test]
     fn palette_owns_input_and_restores_the_search_field(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);

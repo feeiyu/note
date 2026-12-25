@@ -173,8 +173,11 @@ pub struct Editor {
     scroll_heights: HeightIndex,
     layout_width: Option<Pixels>,
     panes: panes::PaneLayout,
-    table_horizontal: f32,
+    table_views: std::collections::BTreeMap<usize, table::TableView>,
+    table_scroll: table::Scroll,
     table_widths: table::WidthCache,
+    table_resize: table::Resize,
+    table_picker: Option<table::Picker>,
     pending_scroll: Option<ScrollPosition>,
     pub(crate) visible_rows: usize,
     selection_drag: Option<selection::SelectionDrag>,
@@ -299,7 +302,7 @@ impl Editor {
         self.sync_section_heights();
         self.scrollbar_drag = None;
         self.selection_drag = None;
-        self.table_interaction.cancel_pointer();
+        self.cancel_table_pointer();
         self.context_menu = None;
         self.pending_scroll = None;
     }
@@ -372,8 +375,11 @@ impl Editor {
             scroll_heights: HeightIndex::default(),
             layout_width: None,
             panes: panes::PaneLayout::default(),
-            table_horizontal: 0.,
+            table_views: Default::default(),
+            table_scroll: Default::default(),
             table_widths: Default::default(),
+            table_resize: Default::default(),
+            table_picker: None,
             pending_scroll: None,
             visible_rows: 40,
             selection_drag: None,
@@ -528,13 +534,15 @@ impl Editor {
 
     /// End transient interactions when the containing workspace switches tabs.
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
+        self.table_picker = None;
         self.property_draft = None;
         self.discard_mermaid_inspector();
         self.dismiss_comment_navigation();
         self.context_menu = None;
-        self.table_interaction.cancel_pointer();
+        self.cancel_table_pointer();
         self.selection_drag = None;
         self.scrollbar_drag = None;
+        self.table_scroll = Default::default();
         self.scrollbar_visibility.hovered = false;
         cx.notify();
     }
@@ -892,9 +900,20 @@ impl Editor {
             edits.iter().map(text::EditSpan::from),
             None,
         );
-        self.rebase_section_folds(before, edits.iter().map(text::EditSpan::from));
+        self.rebase_block_views(before, edits.iter().map(text::EditSpan::from));
         self.rebase_outline(before, edits);
         self.finish_document_edit(edits, cx);
+    }
+
+    // Use the individual edits, not the enclosing parser range: tables and
+    // folds between disjoint replacements are still the same blocks.
+    fn rebase_block_views(
+        &mut self,
+        before: &text::Snapshot,
+        spans: impl Clone + Iterator<Item = text::EditSpan>,
+    ) {
+        self.rebase_section_folds(before, spans.clone());
+        self.rebase_table_views(before, spans);
     }
 
     /// Rebase viewport and local display state from a matching snapshot pair.
@@ -995,6 +1014,8 @@ impl Editor {
         self.sync_section_heights();
         self.pending_scroll = None;
         self.scrollbar_drag = None;
+        self.table_scroll.invalidate();
+        self.table_resize.cancel_pointer();
         self.painted.clear();
         self.publish_embedded();
         self.vim_yank = None;
@@ -1200,7 +1221,9 @@ impl Editor {
                                 .scroll_heights
                                 .reset(editor.buffer.rope().len_lines());
                             editor.scrollbar_drag = None;
-                            editor.table_horizontal = 0.;
+                            editor.table_views.clear();
+                            editor.table_scroll = Default::default();
+                            editor.table_resize.cancel_pointer();
                             editor.marked = None;
                             editor.pending_fence = None;
                             editor.fence_history.clear();

@@ -116,7 +116,7 @@ impl Editor {
         self.rebase_anchors(&before, &edit);
         self.rebase_navigation(change.spans());
         self.rebase_comments(before.revision, change.spans(), target);
-        self.rebase_section_folds(&before, change.spans());
+        self.rebase_block_views(&before, change.spans());
         self.rebase_history_outline(&before, change.spans());
         let selection = selection.unwrap_or_else(|| {
             let head = self.buffer.rope().byte_to_char(edit.start_byte);

@@ -137,7 +137,9 @@ impl Editor {
     ) {
         self.restore_host_endpoints();
         if position == 0 {
-            self.table_horizontal = 0.;
+            for view in self.table_views.values_mut() {
+                view.offset = px(0.);
+            }
         }
         self.move_cursor(position, select, cx);
         self.adopt_host_selection();

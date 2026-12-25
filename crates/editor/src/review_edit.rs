@@ -70,7 +70,7 @@ impl Editor {
         let mut selection = Some(self.cursor_history());
         self.clear_multi_cursor();
         self.context_menu = None;
-        self.table_interaction.cancel_pointer();
+        self.cancel_table_pointer();
         self.selection_drag = None;
         self.pending_fence = None;
         self.fence_completion = None;
@@ -103,7 +103,7 @@ impl Editor {
 
         let spans = changes.iter().map(text::EditSpan::from);
         self.rebase_navigation(spans.clone());
-        self.rebase_section_folds(&before, spans.clone());
+        self.rebase_block_views(&before, spans.clone());
         self.rebase_comments(before.revision, spans, None);
         // First let the session record the original ranges for Undo. The
         // replacement location then becomes part of the snapshot saved for Redo.

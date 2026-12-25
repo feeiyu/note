@@ -234,6 +234,8 @@ impl Editor {
         self.sync_section_heights();
         self.painted.clear();
         self.scrollbar_drag = None;
+        self.table_scroll.invalidate();
+        self.table_resize.cancel_pointer();
         self.pending_scroll = None;
         if let Some(hidden) = self.hidden_section(self.top) {
             self.top = hidden.start - 1;

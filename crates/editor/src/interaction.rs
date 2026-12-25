@@ -206,7 +206,7 @@ fn group_items(group: MenuGroup) -> Vec<MenuItem> {
 
 /// Window coordinates. Never clamp vertically through the active visual line:
 /// use the larger free side and scroll the panel if neither side fits it.
-fn toolbar_placement(
+pub(super) fn toolbar_placement(
     pane: Bounds<Pixels>,
     caret: Point<Pixels>,
     line_height: Pixels,
@@ -609,7 +609,7 @@ impl Editor {
             Command::Paragraph(style) => self.format_paragraph(style, cx),
             Command::Code => self.format_inline("`", cx),
             Command::Heading(level) => self.set_heading(level, cx),
-            Command::InsertTable => self.insert_table(cx),
+            Command::InsertTable => self.open_table_picker(cx),
             Command::InsertBlock(block) => self.insert_block(block, cx),
             Command::Table(action) => self.table_action(action, cx),
         }
@@ -624,7 +624,7 @@ impl Editor {
     ) {
         window.focus(&self.focus, cx);
         self.selection_drag = None;
-        self.table_interaction.cancel_pointer();
+        self.cancel_table_pointer();
         let diagram = self
             .painted
             .iter()

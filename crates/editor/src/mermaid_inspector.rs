@@ -53,7 +53,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
-        self.table_interaction.cancel_pointer();
+        self.cancel_table_pointer();
         self.selection_drag = None;
         self.scrollbar_drag = None;
         // An idle sticky note has no mounted editor to take focus on close.

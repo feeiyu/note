@@ -467,6 +467,8 @@ impl Editor {
         if self.comments.open.entries.is_empty()
             || self.embedded.is_some()
             || self.selection_drag.is_some()
+            || self.table_scroll.is_dragging()
+            || self.table_resize.is_dragging()
             || self.table_interaction.is_dragging()
             || self.context_menu.is_some()
             || self.mermaid_inspector.is_some()

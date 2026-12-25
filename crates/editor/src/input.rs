@@ -30,6 +30,7 @@ impl Editor {
     ) {
         if !self.vim.accepts_text()
             || self.context_menu.is_some()
+            || self.table_picker.is_some()
             || self.mermaid_inspector.is_some()
         {
             return;
@@ -111,6 +112,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
+        if self.table_picker.is_some() {
+            self.table_picker_key(key, window, cx);
+            return;
+        }
         if self.pending_lines.is_some()
             && (key.modifiers.control
                 || key.modifiers.platform

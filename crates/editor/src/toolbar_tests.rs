@@ -247,6 +247,12 @@ fn toolbar_shortcuts_execute_commands_without_inserting_keys(cx: &mut TestAppCon
             editor
         });
         visual.simulate_keystrokes(&format!("ctrl-m {}", item.key));
+        if matches!(item.command, super::Command::InsertTable) {
+            // The accelerator opens the size draft, not an immediate edit.
+            let cancel = visual.debug_bounds("table-cancel").unwrap();
+            visual.simulate_click(cancel.center(), Default::default());
+            assert!(visual.debug_bounds("table-picker").is_none());
+        }
         let expected = expected.read_with(visual, |editor, _| editor.buffer.rope().to_string());
         visual.update(|window, cx| {
             let editor = editor.read(cx);

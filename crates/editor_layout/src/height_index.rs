@@ -83,6 +83,17 @@ impl HeightIndex {
         }
     }
 
+    /// Reflow a block without shifting source rows. Only visit measured
+    /// exceptions in the block, preserving estimates and sums elsewhere.
+    pub fn invalidate_range(&mut self, rows: std::ops::Range<usize>) {
+        while let Some((&row, _)) = self.chunks.range(rows.clone()).next() {
+            self.chunks.remove(&row);
+        }
+        while let Some((&row, _)) = self.heights.range(rows.clone()).next() {
+            self.set(row, self.unit_height);
+        }
+    }
+
     fn add(&mut self, row: usize, delta: f64) {
         if delta == 0. {
             return;
@@ -214,6 +225,21 @@ mod tests {
         index.invalidate_from(1, 10);
         assert_eq!(index.max_offset(), 216.);
         assert!(index.sums.is_empty());
+    }
+
+    #[test]
+    fn local_reflow_invalidates_only_measured_rows_in_the_block() {
+        let mut index = HeightIndex::default();
+        index.reset(10_000_000);
+        index.record(1, 0, 48., 1);
+        index.record(2, 0, 72., 2);
+        index.record(100, 0, 0., 1);
+        index.record(9_999_999, 0, 96., 1);
+        index.invalidate_range(2..9_999_999);
+        assert_eq!(index.chunk_prefix(2, 1), 0.);
+        assert_eq!(index.height(2), 24.);
+        assert_eq!(index.height(100), 24.);
+        assert_eq!(index.prefix(10_000_000), 10_000_000. * 24. + 24. + 72.);
     }
 
     #[test]

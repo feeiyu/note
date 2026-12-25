@@ -297,7 +297,7 @@ impl MarkdownContent for Content {
             let embedded = editor.embedded.as_mut().unwrap();
             if embedded.canvas_bounds != Some(bounds) {
                 embedded.canvas_bounds = Some(bounds);
-                editor.table_interaction.cancel_pointer();
+                editor.cancel_table_pointer();
                 cx.notify();
             }
         });

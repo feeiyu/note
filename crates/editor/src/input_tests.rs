@@ -1130,6 +1130,7 @@ fn table_creation_shortcuts_focus_an_editable_cell(cx: &mut TestAppContext) {
             visual.simulate_keystrokes("enter");
         } else {
             visual.simulate_keystrokes("ctrl-t");
+            visual.simulate_keystrokes("enter");
         }
         visual.simulate_input("cell");
         let source = text(&editor, visual);

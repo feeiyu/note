@@ -258,6 +258,12 @@ impl Editor {
     }
 
     pub(crate) fn surface_cursor(&self, pointer: Point<Pixels>) -> CursorStyle {
+        if let Some(cursor) = self.table_scroll.cursor(pointer) {
+            return cursor;
+        }
+        if self.table_resize_cursor(pointer) {
+            return CursorStyle::ResizeLeftRight;
+        }
         if let Some(action) = self.properties_hit(pointer) {
             return if matches!(action, crate::front_matter::Action::Select) {
                 CursorStyle::Arrow
@@ -375,6 +381,8 @@ impl Editor {
             .invalidate_from(row, self.buffer.rope().len_lines());
         self.painted.clear();
         self.scrollbar_drag = None;
+        self.table_scroll.invalidate();
+        self.table_resize.cancel_pointer();
     }
 
     pub(super) fn finish_preview_edit(&mut self) {
@@ -733,7 +741,7 @@ impl Editor {
         self.install_preview_edit(block, cx);
         self.selection_drag = None;
         self.context_menu = None;
-        self.table_interaction.cancel_pointer();
+        self.cancel_table_pointer();
         self.place_preview_caret(self.buffer.rope().byte_to_char(byte), true, cx);
     }
 

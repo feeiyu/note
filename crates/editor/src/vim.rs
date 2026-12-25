@@ -1184,7 +1184,7 @@ mod tests {
             });
             let before = visual.update(|_, cx| {
                 let e = editor.read(cx);
-                (e.top, e.top_offset, e.column, e.table_horizontal)
+                (e.top, e.top_offset, e.column, e.table_offset(0))
             });
             for key in ["v", "i", "p"] {
                 visual.simulate_keystrokes(key);
@@ -1196,7 +1196,7 @@ mod tests {
                 let e = editor.read(cx);
                 assert_eq!(e.vim.mode(), Some(Mode::VisualLine));
                 assert_eq!(e.selection(), 0..table.chars().count());
-                assert_eq!((e.top, e.top_offset, e.column, e.table_horizontal), before);
+                assert_eq!((e.top, e.top_offset, e.column, e.table_offset(0)), before);
                 assert_eq!(e.buffer.rope().to_string(), table);
                 assert!(e.caret_reveal.is_none());
             });

@@ -575,7 +575,7 @@ impl Editor {
                     editor.panes.drag = Some((event.position.x, f32::from(width)));
                     editor.selection_drag = None;
                     editor.context_menu = None;
-                    editor.table_interaction.cancel_pointer();
+                    editor.cancel_table_pointer();
                     cx.notify();
                     cx.stop_propagation();
                 }),

@@ -7,14 +7,16 @@ use language::{Alignment, Projection, ROW_CHARS, RichLine, TableInfo};
 const DIAGRAM_FOOTER_GAP: f32 = 8.;
 
 // Every measured table row includes all its columns, even when clipped.
-fn visible_tables(rows: &[PaintedRow]) -> impl Iterator<Item = Bounds<Pixels>> + '_ {
+pub(super) fn visible_tables(
+    rows: &[PaintedRow],
+) -> impl Iterator<Item = (usize, Bounds<Pixels>)> + '_ {
     rows.chunk_by(|a, b| {
         a.table.as_ref().map(|(t, _)| t.lines.start) == b.table.as_ref().map(|(t, _)| t.lines.start)
     })
     .filter_map(|group| {
         let first = group.first()?;
-        first.table.as_ref()?;
-        Some(first.bounds.union(&group.last()?.bounds))
+        let (table, _) = first.table.as_ref()?;
+        Some((table.lines.start, first.bounds.union(&group.last()?.bounds)))
     })
 }
 
@@ -588,7 +590,25 @@ impl Editor {
             }
             entity
                 .update(cx, |editor, cx| {
+                    if editor.drag_table_scroll(
+                        event.position,
+                        event.pressed_button == Some(MouseButton::Left),
+                        cx,
+                    ) {
+                        cx.stop_propagation();
+                        return;
+                    }
                     if editor.scrollbar_drag.is_none() {
+                        if editor.table_resize.is_dragging() {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                editor.update_table_resize(event.position.x, cx);
+                            } else {
+                                editor.table_resize.cancel_pointer();
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
                         if event.pressed_button == Some(MouseButton::Left) {
                             if editor.table_interaction.is_dragging() {
                                 // The row toolbar can cover the next handle.
@@ -621,11 +641,18 @@ impl Editor {
             }
             entity
                 .update(cx, |editor, cx| {
+                    if editor.drag_table_scroll(event.position, false, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
                     if editor.scrollbar_drag.take().is_some() {
                         editor.scrollbar_visibility.hovered = editor.bounds.is_some_and(|bounds| {
                             editor.scrollbar(bounds).track.contains(&event.position)
                         });
                         editor.show_scrollbar(cx);
+                        cx.stop_propagation();
+                    } else if editor.table_resize.is_dragging() {
+                        editor.finish_table_resize(event.position, cx);
                         cx.stop_propagation();
                     }
                 })
@@ -665,32 +692,6 @@ impl Editor {
             ),
             size(self.content_width(bounds.size.width), bounds.size.height),
         )
-    }
-
-    fn scroll_document(&mut self, delta: Point<Pixels>, shift: bool) {
-        self.caret_reveal = None;
-        if !shift && delta.x == px(0.) {
-            self.scroll_vertical(-f32::from(delta.y));
-            return;
-        }
-        let width = self
-            .bounds
-            .map(|b| self.content_width(b.size.width))
-            .unwrap_or_default();
-        // Layout retains offscreen cells. Use their measured span, not the
-        // number of columns times a guessed minimum width.
-        let max = visible_tables(&self.painted)
-            .map(|table| table.size.width - width)
-            .fold(px(0.), Pixels::max);
-        let horizontal = shift && delta.x == px(0.) && max > px(0.);
-        if !horizontal {
-            self.scroll_vertical(-f32::from(delta.y));
-        }
-        let dx = if horizontal { delta.y } else { delta.x };
-        if dx != px(0.) {
-            self.table_horizontal =
-                (self.table_horizontal - f32::from(dx)).clamp(0., f32::from(max));
-        }
     }
 
     fn viewport_row_budget(&self, height: Pixels) -> usize {
@@ -826,6 +827,7 @@ impl Editor {
         let mut ordered_marker_widths = markdown_layout::MarkerWidths::default();
         let mut table: Option<TableInfo> = None;
         let mut table_widths = Vec::new();
+        let mut horizontal = px(0.);
         let mut mermaid: Option<::mermaid::Diagram> = None;
         let mut checked_formula_until = 0;
         let mut formula_footer = None;
@@ -1008,7 +1010,14 @@ impl Editor {
                         && start <= snapshot.rope.line_to_char(info.lines.start)
                         && caret_row >= info.lines.end
                     {
-                        self.table_horizontal = 0.;
+                        self.set_table_offset(info.lines.start, px(0.));
+                    }
+                    if let Some(info) = &table {
+                        horizontal = self.layout_table_offset(
+                            info.lines.start,
+                            table_widths.iter().copied().sum(),
+                            width,
+                        );
                     }
                 }
                 if let Some(info) = table.as_ref().filter(|_| !formula_source && !yaml_source) {
@@ -1029,9 +1038,6 @@ impl Editor {
                         };
                         let leading_gap = spacing.leading + controls_height;
                         y += leading_gap;
-                        let total_width: Pixels = table_widths.iter().copied().sum();
-                        let horizontal =
-                            px(self.table_horizontal).min((total_width - width).max(px(0.)));
                         let mut x = bounds.left() + left - horizontal;
                         let mut items = Vec::new();
                         let mut height = px(2. * crate::table::CELL_PADDING_Y);
@@ -1348,6 +1354,7 @@ impl Editor {
             self.scroll_heights.reset(self.buffer.rope().len_lines());
             self.sync_section_heights();
             self.scrollbar_drag = None;
+            self.table_resize.cancel_pointer();
         }
         // Refine the same content anchor as estimates become measurements.
         // Reaching the pass limit still leaves a valid position, never a
@@ -1491,18 +1498,17 @@ impl Editor {
             } else {
                 policy.vertical_delta(position.y, bounds, height, seek)
             };
-            let horizontal = self.table_caret_scroll(&painted, index, bounds, position.x, policy);
+            let scrolled = self.table_caret_scroll(item, bounds, position.x, policy);
             policy = CaretReveal::KeepVisible {
                 wrap_end: reveal.wrap_end(),
             };
-            if dy.abs() <= 0.01 && horizontal == self.table_horizontal {
+            if dy.abs() <= 0.01 && !scrolled {
                 if self.code_language.is_none() && self.anchor == self.cursor && !item.is_preview()
                 {
                     follow = Some(policy);
                 }
                 break;
             }
-            self.table_horizontal = horizontal;
             if dy.abs() > 0.01 {
                 self.scroll_vertical(dy);
             }
@@ -1526,12 +1532,14 @@ impl Editor {
         #[cfg(any(test, feature = "benchmarks"))]
         let started = std::time::Instant::now();
         let limit = settings::get(cx).markdown_content_width;
-        if (self.bounds != Some(bounds) || self.markdown_content_width_limit != limit)
-            && self.code_language.is_some()
-        {
-            // The menu is built before this canvas lays out. Reanchor it to
-            // these new bounds on the next frame.
-            cx.notify();
+        if self.bounds != Some(bounds) || self.markdown_content_width_limit != limit {
+            self.table_resize.cancel_pointer();
+            self.table_scroll.invalidate();
+            if self.code_language.is_some() {
+                // The menu is built before this canvas lays out. Reanchor it to
+                // these new bounds on the next frame.
+                cx.notify();
+            }
         }
         self.bounds = Some(bounds);
         self.markdown_content_width_limit = limit;
@@ -1715,7 +1723,12 @@ impl Editor {
             viewport: crate::cursor::Viewport {
                 bounds: viewport,
                 clip: caret_clip,
-                scroll: point(px(self.table_horizontal), px(self.scroll_offset() as f32)),
+                scroll: point(
+                    caret_item
+                        .and_then(|index| painted[index].table.as_ref())
+                        .map_or(px(0.), |(table, _)| self.table_offset(table.lines.start)),
+                    px(self.scroll_offset() as f32),
+                ),
                 caret_size,
                 source_mode: self.source_mode,
             },
@@ -2090,24 +2103,7 @@ impl Editor {
                 }
             }
             self.paint_focus(&painted, bounds, theme.background, window);
-            for table in visible_tables(&painted) {
-                let width = table_viewport.size.width;
-                if table.size.width <= width + px(0.5) {
-                    continue;
-                }
-                let scale = width / table.size.width;
-                let x = table_viewport.left() + (table_viewport.left() - table.left()) * scale;
-                let y = table.bottom().min(bounds.bottom()) - px(3.);
-                if y >= table.top().max(bounds.top()) {
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(point(x, y), size(width * scale, px(3.))),
-                            rgb(theme.muted),
-                        )
-                        .corner_radii(px(1.5)),
-                    );
-                }
-            }
+            self.paint_table_resize(&painted, table_viewport, window, theme);
             if let (Some(index), Some(origin)) = (caret_item, position) {
                 self.paint_empty_document_hint(
                     Bounds::new(origin, caret_size),
@@ -2121,6 +2117,8 @@ impl Editor {
                 self.paint_code_copy(item, &painted, window, cx);
             }
         });
+        self.table_scroll
+            .paint(&painted, table_viewport, theme, window, cx);
         self.painted = painted;
         self.refresh_format_toolbar(window, cx);
         self.paint_section_controls(bounds, window, cx);
@@ -2159,6 +2157,7 @@ impl Editor {
                             window,
                             cx,
                         ));
+                        editor.prepaint_table_picker(&surface.rows, window, cx);
                         controls
                     });
                     (surface, controls)
@@ -2198,13 +2197,8 @@ impl Editor {
         }
         self.selection_drag = None;
         self.scrollbar_drag = None;
-        if self.begin_table_drag(event.position, cx) {
-            window.focus(&self.focus, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if let Some(index) = self.section_control_at(event.position) {
-            self.toggle_section(index, cx);
+        self.table_resize.cancel_pointer();
+        if self.begin_table_scroll(event.position, cx) {
             window.focus(&self.focus, cx);
             cx.stop_propagation();
             return;
@@ -2241,6 +2235,17 @@ impl Editor {
             && let Some(bounds) = self.bounds
         {
             self.painted = self.layout_surface(bounds, window, cx);
+        }
+        if self.begin_table_resize(event, cx) || self.begin_table_drag(event.position, cx) {
+            window.focus(&self.focus, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(index) = self.section_control_at(event.position) {
+            self.toggle_section(index, cx);
+            window.focus(&self.focus, cx);
+            cx.stop_propagation();
+            return;
         }
         if let Some(lines) = self.code_copy_at(event.position) {
             self.copy_code(lines, cx);
@@ -2405,7 +2410,7 @@ impl Render for Editor {
         }
         ui::configure(window, cx);
         if self.panes.set_layout(ui::scale(cx), ui::panel_padding(cx)) {
-            self.table_interaction.cancel_pointer();
+            self.cancel_table_pointer();
             self.context_menu = None;
         }
         self.sync_typography(cx);
@@ -2414,6 +2419,7 @@ impl Render for Editor {
         let theme = self.document_theme(cx);
         self.refresh_inspector_preview(&theme, cx);
         self.refresh_search(cx);
+        self.focus_table_picker(window, cx);
         let cursor_overlay = cx.entity();
         let scrollbar_entity = cx.entity();
         let outline_width = self.panes.width(window.viewport_size().width);
@@ -2518,6 +2524,13 @@ impl Render for Editor {
                                             .cursor(self.table_interaction.cursor_style().unwrap_or(CursorStyle::IBeam))
                                             .on_hover(cx.listener(
                                                 |editor, hovered: &bool, window, cx| {
+                                                    editor.table_scroll.hover(
+                                                        hovered.then(|| window.mouse_position()),
+                                                        cx,
+                                                    );
+                                                    if !hovered {
+                                                        editor.hover_table_resize(None, cx);
+                                                    }
                                                     if !hovered
                                                         && !editor.over_table_toolbar(
                                                             window.mouse_position(),
@@ -2561,12 +2574,21 @@ impl Render for Editor {
                                             )
                                             .on_mouse_move(cx.listener(
                                                 |editor, event: &MouseMoveEvent, _, cx| {
+                                                    editor.table_scroll.hover(Some(event.position), cx);
                                                     if editor.selection_drag.is_some()
+                                                        || editor.table_resize.is_dragging()
                                                         || editor.table_interaction.is_dragging()
                                                     {
                                                         return;
                                                     }
                                                     // Canvas overlays follow the pointer without changing text layout.
+                                                    if editor.table_scroll.cursor(event.position).is_some() {
+                                                        editor.hover_table_resize(None, cx);
+                                                        if editor.table_interaction.clear_hover() {
+                                                            cx.notify();
+                                                        }
+                                                        return;
+                                                    }
                                                     editor.update_comment_hover(
                                                         Some(event.position),
                                                         cx,
@@ -2585,7 +2607,9 @@ impl Render for Editor {
                                                     {
                                                         cx.notify();
                                                     }
-                                                    editor.hover_table(event.position, cx);
+                                                    if !editor.hover_table_resize(Some(event.position), cx) {
+                                                        editor.hover_table(event.position, cx);
+                                                    }
                                                 },
                                             ))
                                             .on_mouse_up(
@@ -2613,8 +2637,9 @@ impl Render for Editor {
                                                         .pixel_delta(px(editor.line_height()));
                                                     editor.show_scrollbar(cx);
                                                     editor.context_menu = None;
-                                                    editor.table_interaction.cancel_pointer();
-                                                    editor.scroll_document(delta, event.modifiers.shift);
+                                                    editor.cancel_table_pointer();
+                                                    editor.table_scroll.hover(Some(event.position), cx);
+                                                    editor.scroll_document(event.position, delta, event.modifiers.shift);
                                                     editor.request_analysis(false);
                                                     cx.notify();
                                                 },
@@ -3084,14 +3109,14 @@ mod tests {
         };
         draw(visual);
         editor.update(visual, |e, cx| {
-            e.table_horizontal = 100.;
+            e.set_table_offset(2, px(100.));
             e.paste_text(&table, cx);
             e.analysis = None;
         });
         draw(visual);
         editor.update(visual, |e, _| {
             let viewport = e.table_viewport(e.bounds.unwrap());
-            let span = visible_tables(&e.painted).next().unwrap();
+            let (_, span) = visible_tables(&e.painted).next().unwrap();
             assert_eq!(span.left(), viewport.left());
             assert!(span.size.width > px(8. * 80.));
             assert_eq!(e.buffer.rope().to_string(), format!("{prefix}{table}"));
@@ -3100,13 +3125,13 @@ mod tests {
             assert_eq!((cell.row, cell.table.as_ref().unwrap().1), (4, 0));
             assert!(viewport.contains(&cell.position(byte)));
             let before = e.recovery_scroll();
-            e.scroll_document(point(px(0.), px(-2000.)), true);
+            e.scroll_document(cell.bounds.center(), point(px(0.), px(-2000.)), true);
             assert_eq!(e.recovery_scroll(), before);
         });
         draw(visual);
         editor.update(visual, |e, cx| {
             let viewport = e.table_viewport(e.bounds.unwrap());
-            let span = visible_tables(&e.painted).next().unwrap();
+            let (_, span) = visible_tables(&e.painted).next().unwrap();
             assert_eq!(span.right(), viewport.right());
             // Scrolling alone must not move the insertion point. Explicitly
             // enter the last cell before testing an in-cell paste.
@@ -3119,12 +3144,12 @@ mod tests {
         draw(visual);
         editor.read_with(visual, |e, _| {
             assert!(
-                e.table_horizontal > 0.,
+                e.table_offset(2) > px(0.),
                 "cell paste must not reset the table"
             );
         });
         visual.simulate_keystrokes("ctrl-home");
-        editor.read_with(visual, |e, _| assert_eq!(e.table_horizontal, 0.));
+        editor.read_with(visual, |e, _| assert_eq!(e.table_offset(2), px(0.)));
     }
 
     #[gpui::test]

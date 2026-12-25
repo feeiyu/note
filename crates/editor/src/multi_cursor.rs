@@ -1048,7 +1048,7 @@ impl Editor {
                     edit
                 })
                 .collect::<Vec<_>>();
-            self.rebase_section_folds(&initial, edits.iter().map(text::EditSpan::from));
+            self.rebase_block_views(&initial, edits.iter().map(text::EditSpan::from));
             self.rebase_outline(&initial, &edits);
             edits
         };

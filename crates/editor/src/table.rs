@@ -4,6 +4,19 @@ use language::{
     Projection, TableAction, TableCell, TableInfo, escape_cell_input, table_cells, table_line,
 };
 
+mod picker;
+mod resize;
+mod scroll;
+
+pub(super) use picker::Picker;
+pub(super) use resize::Resize;
+pub(super) use scroll::Scroll;
+
+// The header counts toward the requested rows. The Markdown delimiter only
+// counts toward the language layer's physical line limit.
+const INSERT_ROWS: std::ops::RangeInclusive<usize> = 2..=language::MAX_TABLE_EDIT_ROWS - 1;
+const INSERT_COLUMNS: std::ops::RangeInclusive<usize> = 1..=language::MAX_TABLE_COLUMNS;
+
 const MIN_COLUMN_WIDTH: f32 = 80.;
 // Leave room for a short phrase in descriptive columns, without stretching IDs.
 const BODY_MIN_WIDTH_CAP: f32 = 160.;
@@ -13,6 +26,40 @@ pub(crate) const CELL_PADDING_Y: f32 = 4.;
 // horizontal scrolling for the entire length of an unusually long header.
 const MAX_HEADER_MIN_WIDTH: f32 = 600. + 2. * CELL_PADDING_X;
 const MAX_WIDTH_SAMPLE_CELLS: usize = 512;
+
+/// Per-tab layout preferences, keyed by the table's header row, not by revision.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub(super) struct TableView {
+    widths: Vec<Option<Pixels>>,
+    pub(super) offset: Pixels,
+}
+
+impl TableView {
+    fn width(&self, column: usize) -> Option<Pixels> {
+        self.widths.get(column).copied().flatten()
+    }
+
+    fn remap_columns(&mut self, columns: usize, column: usize, action: TableAction) {
+        if self.widths.is_empty() {
+            return;
+        }
+        // Source edits may have changed the number of columns since the drag.
+        self.widths.resize(columns, None);
+        match action {
+            TableAction::InsertColumnBefore => self.widths.insert(column, None),
+            TableAction::InsertColumn => self.widths.insert(column + 1, None),
+            TableAction::DuplicateColumn => self.widths.insert(column + 1, self.widths[column]),
+            TableAction::DeleteColumn => {
+                self.widths.remove(column);
+            }
+            TableAction::MoveColumn(target) => {
+                let moved = self.widths.remove(column);
+                self.widths.insert(target, moved);
+            }
+            _ => {}
+        }
+    }
+}
 
 #[derive(Hash, PartialEq, Eq)]
 struct CellKey {
@@ -129,19 +176,69 @@ pub fn fit_columns(natural: &[f32], minimums: &[f32], available: f32) -> Vec<f32
 }
 
 impl Editor {
+    /// A table follows its header through edits and history navigation. Only
+    /// inspect the two identifying lines, never scan the body of a large table.
+    pub(super) fn rebase_table_views(
+        &mut self,
+        before: &text::Snapshot,
+        spans: impl Clone + Iterator<Item = text::EditSpan>,
+    ) {
+        if self.table_views.is_empty() {
+            return;
+        }
+        let after = self.buffer.snapshot();
+        self.table_views = std::mem::take(&mut self.table_views)
+            .into_iter()
+            .filter_map(|(row, view)| {
+                let mut start = before.rope.try_line_to_byte(row).ok()?;
+                let mut end = before.rope.try_line_to_byte(row + 2).ok()?;
+                let mut changed = false;
+                for edit in spans.clone() {
+                    if edit.start_byte >= end {
+                        continue;
+                    }
+                    if edit.old_end_byte <= start {
+                        start = edit.new_end_byte + (start - edit.old_end_byte);
+                    } else if edit.start_byte < start
+                        || edit.old_end_byte > end
+                        || (edit.start_byte == start && edit.old_end_byte == end)
+                    {
+                        // The block was removed or replaced. Explicit table
+                        // actions remap their own columns across a rewrite.
+                        return None;
+                    } else {
+                        changed = true;
+                    }
+                    end = edit.new_end_byte + (end - edit.old_end_byte);
+                }
+                let row = after.rope.byte_to_line(start);
+                if row + 2 > after.rope.len_lines() {
+                    return None;
+                }
+                // GFM headers need not start with a pipe. Typing at byte zero
+                // can move the original first character inside the same cell.
+                if changed || after.rope.line_to_byte(row) != start {
+                    let header = TableInfo::from_lines(&after, row..row + 2)?;
+                    if !view.widths.is_empty() && header.alignments.len() != view.widths.len() {
+                        return None;
+                    }
+                }
+                Some((row, view))
+            })
+            .collect();
+    }
+
     /// Reveal a whole cell for keyboard navigation when it fits, otherwise
     /// track the actual insertion point, even within a single oversized column.
     pub(super) fn table_caret_scroll(
-        &self,
-        rows: &[surface::PaintedRow],
-        index: usize,
+        &mut self,
+        item: &surface::PaintedRow,
         bounds: Bounds<Pixels>,
         x: Pixels,
         policy: CaretReveal,
-    ) -> f32 {
-        let item = &rows[index];
-        let Some((_, column)) = item.table else {
-            return self.table_horizontal;
+    ) -> bool {
+        let Some((table, _)) = &item.table else {
+            return false;
         };
         let viewport = self.table_viewport(bounds);
         let (left, right) = if matches!(policy, CaretReveal::Navigate)
@@ -153,12 +250,11 @@ impl Editor {
         };
         let dx = (left - viewport.left()).min(px(0.)) + (right - viewport.right()).max(px(0.));
         if dx.abs() <= px(0.01) {
-            return self.table_horizontal;
+            return false;
         }
-        // Every row includes all columns. The global offset may exceed this
-        // table's scroll range, so use its actual measured displacement.
-        let offset = viewport.left() - rows[index - column].bounds.left();
-        f32::from(offset + dx).max(0.)
+        let row = table.lines.start;
+        self.set_table_offset(row, (self.table_offset(row) + dx).max(px(0.)));
+        true
     }
 
     /// A Markdown paste without a trailing newline can end on a hidden pipe
@@ -190,7 +286,7 @@ impl Editor {
         if !header_only && rope.char_to_byte(self.cursor) < last.bytes.end {
             return;
         }
-        self.table_horizontal = 0.;
+        self.set_table_offset(table.lines.start, px(0.));
         let widths = self.table_column_widths(&table, width, window, &self.document_theme(cx));
         let end: Pixels = widths[..=last.column].iter().copied().sum();
         let byte = if end > width {
@@ -218,6 +314,27 @@ impl Editor {
         window: &mut Window,
         theme: &theme::Theme,
     ) -> Vec<Pixels> {
+        // Fit all columns first. A manual width never changes the share of
+        // available space used to lay out its automatic neighbors.
+        let automatic = self.auto_table_column_widths(table, available, window, theme);
+        let view = self.table_views.get(&table.lines.start);
+        automatic
+            .into_iter()
+            .enumerate()
+            .map(|(column, width)| {
+                view.and_then(|view| view.width(column))
+                    .unwrap_or(px(width))
+            })
+            .collect()
+    }
+
+    fn auto_table_column_widths(
+        &mut self,
+        table: &TableInfo,
+        available: Pixels,
+        window: &mut Window,
+        theme: &theme::Theme,
+    ) -> Vec<f32> {
         let snapshot = self.buffer.snapshot();
         self.prepare_table_cache(theme);
         if self.table_widths.revision != snapshot.revision {
@@ -230,10 +347,7 @@ impl Editor {
             .iter()
             .find(|(lines, _, _)| *lines == table.lines)
         {
-            return fit_columns(widths, minimums, f32::from(available))
-                .into_iter()
-                .map(px)
-                .collect();
+            return fit_columns(widths, minimums, f32::from(available));
         }
         let (widths, minimums) = measure_columns(table, &snapshot, |cell, header| {
             let (_, layout) = self.cached_cell_shape(
@@ -260,9 +374,6 @@ impl Editor {
             minimums.clone(),
         ));
         fit_columns(&widths, &minimums, f32::from(available))
-            .into_iter()
-            .map(px)
-            .collect()
     }
 
     /// Arrow keys never create rows or materialize GFM's missing cells.
@@ -782,7 +893,21 @@ impl Editor {
                         self.cursor
                     };
                 }
+                // Column edits, row moves and sorts serialize the whole table.
+                // Keep its view out of the generic deletion/rebase path.
+                let header = table.lines.start;
+                let view = if edit.bytes.start == snapshot.rope.line_to_byte(header) {
+                    self.table_views.remove(&header)
+                } else {
+                    None
+                };
                 self.replace_at(start..end, &edit.text, caret, cx);
+                if let Some(mut view) = view {
+                    if self.buffer.snapshot().revision != snapshot.revision {
+                        view.remap_columns(table.alignments.len(), cell.column, action);
+                    }
+                    self.table_views.insert(header, view);
+                }
                 if matches!(action, TableAction::Align(_)) {
                     self.select_cell(&table, cell.row, cell.column, false, cx);
                 } else if matches!(action, TableAction::DeleteRow) {
@@ -805,16 +930,30 @@ impl Editor {
         }
     }
 
-    pub(crate) fn insert_table(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn insert_table(&mut self, rows: usize, columns: usize, cx: &mut Context<Self>) {
+        if !INSERT_ROWS.contains(&rows) || !INSERT_COLUMNS.contains(&columns) {
+            return;
+        }
+        self.finish_vim_change();
         let row = self.buffer.rope().char_to_line(self.cursor);
         let start = self.line_end(row);
-        let prefix = if start > self.buffer.rope().line_to_char(row) {
-            "\n\n"
-        } else {
-            ""
-        };
-        let text = format!("{prefix}|  |  |\n| --- | --- |\n|  |  |\n");
-        self.replace_at(start..start, &text, start + prefix.len() + 2, cx);
+        let eol = self.vim_eol();
+        let mut text = String::new();
+        if start > self.buffer.rope().line_to_char(row) {
+            text.push_str(eol);
+            text.push_str(eol);
+        }
+        let caret = start + text.len() + 2;
+        let empty = format!("{}|{eol}", "|  ".repeat(columns));
+        text.push_str(&empty);
+        text.push_str(&"| --- ".repeat(columns));
+        text.push('|');
+        text.push_str(eol);
+        for _ in 1..rows {
+            text.push_str(&empty);
+        }
+        self.replace_at(start..start, &text, caret, cx);
+        self.finish_vim_change();
         self.reveal_cursor();
         if !self.source_mode
             && let Some(table) = self.table_at(self.buffer.rope().char_to_line(self.cursor))
@@ -870,6 +1009,91 @@ mod tests {
     use gpui::{AppContext, IntoElement, TestAppContext, point, px, size};
 
     const TABLE: &str = "| **中**文 | b |\n| --- | ---: |\n| x<br>y<br>z |  |\n| last | end |";
+
+    #[gpui::test]
+    fn resizing_into_and_out_of_overflow_preserves_selection_and_undo(cx: &mut TestAppContext) {
+        use gpui::MouseButton::Left;
+        cx.update(theme::init);
+        let source = "| A | B |\n| --- | --- |\n| x | y |\n";
+        let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+            e.anchor = 2;
+            e.cursor = 3;
+        });
+        visual.simulate_resize(size(px(800.), px(500.)));
+        let (edge, viewport) = editor.read_with(visual, |e, _| {
+            let header = e.painted.first().unwrap().bounds;
+            (
+                point(header.right(), header.center().y),
+                e.table_viewport(e.bounds.unwrap()),
+            )
+        });
+        let drag = |visual: &mut gpui::VisualTestContext, start, end| {
+            visual.simulate_mouse_move(start, None, Default::default());
+            visual.simulate_mouse_down(start, Left, Default::default());
+            visual.simulate_mouse_move(end, Left, Default::default());
+            visual.simulate_mouse_up(end, Left, Default::default());
+        };
+        // Leave only half the second column visible.
+        drag(visual, edge, point(viewport.right() - px(40.), edge.y));
+        let bottom = editor.read_with(visual, |e, _| {
+            let last = e.painted[3].bounds;
+            assert_eq!(last.right(), viewport.right() + px(40.));
+            last.bottom()
+        });
+        let thumb = point(viewport.center().x, bottom - px(4.));
+        drag(visual, thumb, point(viewport.right(), bottom + px(50.)));
+        let shifted = editor.read_with(visual, |e, _| {
+            assert_eq!(e.painted[3].bounds.right(), viewport.right());
+            point(e.painted[0].bounds.right(), edge.y)
+        });
+        drag(visual, shifted, point(viewport.left(), edge.y));
+        editor.update(visual, |e, cx| {
+            assert_eq!(e.painted[0].bounds.left(), viewport.left());
+            assert_eq!(e.painted[0].bounds.size.width, px(80.));
+            assert_eq!(e.selection(), 2..3);
+            assert_eq!(e.buffer.rope().to_string(), source);
+            assert!(!e.history_step(false, false, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn table_views_follow_header_edits_and_never_transfer_to_a_replacement(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(theme::init);
+        let source = format!("{TABLE}\n\n{TABLE}\n");
+        let editor = cx.new(|cx| Editor::with_contents(None, &source, cx));
+        editor.update(cx, |e, cx| {
+            let view = super::TableView {
+                widths: vec![Some(px(240.)), None],
+                offset: px(37.),
+            };
+            e.table_views.insert(5, view.clone());
+            e.replace(0..0, "标题\n\n", cx);
+            assert_eq!(e.table_views.get(&7), Some(&view));
+            let header = e.buffer.rope().line_to_char(7) + 2;
+            e.replace(header..header, "新", cx);
+            assert_eq!(e.table_views.get(&7), Some(&view));
+            e.history_step(false, false, cx);
+            e.history_step(false, false, cx);
+            assert_eq!(e.table_views.get(&5), Some(&view));
+            e.history_step(true, false, cx);
+            assert_eq!(e.table_views.get(&7), Some(&view));
+
+            // Deleting a different table moves the second table to its row.
+            let second = e.buffer.rope().line_to_char(7);
+            e.table_views.insert(2, Default::default());
+            e.replace(0..second, "", cx);
+            assert_eq!(e.table_views.len(), 1);
+            assert_eq!(e.table_views.get(&0), Some(&view));
+            e.replace(
+                0..e.buffer.rope().len_chars(),
+                "| A |\n| --- |\n| B |\n",
+                cx,
+            );
+            assert!(e.table_views.is_empty());
+        });
+    }
 
     #[gpui::test]
     fn referenced_images_share_the_standalone_and_table_preview(cx: &mut TestAppContext) {

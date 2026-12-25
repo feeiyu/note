@@ -461,6 +461,8 @@ impl Editor {
             .set_unit_height(self.line_height() as f64);
         self.sync_section_heights();
         self.scrollbar_drag = None;
+        self.table_scroll.invalidate();
+        self.table_resize.cancel_pointer();
         self.top_offset = 0.;
         self.pending_scroll = None;
         if !self.source_mode && self.selection().is_empty() {
@@ -1599,7 +1601,7 @@ mod tests {
             visual.update(|_, cx| {
                 editor.update(cx, |e, cx| {
                     e.source_mode = source_mode;
-                    e.insert_table(cx);
+                    e.insert_table(2, 2, cx);
                     assert_eq!(
                         e.buffer.rope().to_string(),
                         "|  |  |\n| --- | --- |\n|  |  |\n"
