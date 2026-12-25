@@ -3,6 +3,60 @@
 use gpui::prelude::*;
 use gpui::*;
 
+// Keep native macOS controls over our own draggable title bar, as in Zed.
+const MAC_INSET: Pixels = px(9.);
+
+pub fn mac_title_height(window: &Window) -> Pixels {
+    (window.rem_size() * 1.75).max(px(34.))
+}
+
+pub fn mac_title_padding(window: &Window) -> Pixels {
+    if window.is_fullscreen() || window.is_simple_fullscreen() {
+        px(8.)
+    } else {
+        px(78.)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = window, no_json)]
+pub enum WindowCommand {
+    Minimize,
+    Zoom,
+    Close,
+}
+
+pub fn double_click(window: &Window) {
+    if cfg!(target_os = "macos") {
+        window.titlebar_double_click();
+    } else if !cfg!(target_os = "windows") {
+        window.zoom_window();
+    }
+}
+
+pub fn window_options(title: impl Into<SharedString>) -> WindowOptions {
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: cfg!(target_os = "macos")
+                .then_some(point(MAC_INSET, MAC_INSET)),
+        }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        window_decorations: Some(if cfg!(target_os = "macos") {
+            WindowDecorations::Server
+        } else {
+            WindowDecorations::Client
+        }),
+        window_background: if cfg!(target_os = "linux") {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
+        ..crate::app_window_options()
+    }
+}
+
 const INSET: f32 = 8.;
 const CORNER_RADIUS: Pixels = px(6.);
 const BORDER_WIDTH: Pixels = px(1.);

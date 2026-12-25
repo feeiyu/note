@@ -31,7 +31,16 @@ pub fn init_shortcuts(cx: &mut App) {
         cx,
         [
             Shortcut::new("app_menu.find", Find, editor, &["ctrl-f", "cmd-f"]),
-            Shortcut::new("app_menu.replace", Replace, editor, &["ctrl-h", "cmd-h"]),
+            Shortcut::new(
+                "app_menu.replace",
+                Replace,
+                editor,
+                if cfg!(target_os = "macos") {
+                    &["cmd-shift-h", "ctrl-h"]
+                } else {
+                    &["ctrl-h", "cmd-h"]
+                },
+            ),
             Shortcut::new(
                 "app_menu.next_match",
                 NextMatch,

@@ -263,14 +263,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = theme::theme(cx);
         let viewport = window.viewport_size();
-        let max_width = (viewport.width
-            - if cfg!(target_os = "macos") {
-                px(84.)
-            } else {
-                px(0.)
-            }
-            - ui::scaled(12., cx))
-        .max(px(1.));
+        let max_width = (viewport.width - ui::scaled(12., cx)).max(px(1.));
         deferred(
             anchored().snap_to_window().child(
                 div()

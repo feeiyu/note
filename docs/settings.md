@@ -1,6 +1,7 @@
 # Settings
 
-Open **设置** in the title bar or press **Ctrl+,** (also **Cmd+,** on macOS).
+On macOS, choose **Note → Settings…** in the system menu bar or press **Cmd+,**.
+On Linux and Windows, choose **File → Settings** from the title bar menu or press **Ctrl+,**.
 Settings opens in a separate 900×750 window; opening it again activates the
 existing window. The document window remains visible and editable.
 New windows are centered over the document window and kept within its display's

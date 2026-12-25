@@ -72,7 +72,7 @@ pub enum InstallReviewSkill {
 }
 impl EventEmitter<InstallReviewSkill> for Workspace {}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Category {
     File,
     Edit,
@@ -410,6 +410,22 @@ impl Item {
     fn group(mut self) -> Self {
         self.separator = true;
         self
+    }
+
+    pub fn mac_key(&self, cx: &App) -> Option<String> {
+        match self.shortcut {
+            ShortcutHint::None => None,
+            ShortcutHint::Configurable => {
+                settings::shortcuts::primary(&self.id, cx).map(str::to_owned)
+            }
+            ShortcutHint::Fixed(keys) => Some(
+                keys.to_ascii_lowercase()
+                    .replace("mod", "cmd")
+                    .replace('+', "-")
+                    .replace('↑', "up")
+                    .replace('↓', "down"),
+            ),
+        }
     }
 
     pub fn shortcut(&self, cx: &App) -> Option<String> {

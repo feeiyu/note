@@ -174,10 +174,14 @@ pub fn commands(cx: &App) -> impl Iterator<Item = &Shortcut> {
 
 /// A single primary shortcut for menus. Prefer Command on macOS when the
 /// default has both Command and Control variants.
-pub fn hint(id: &str, cx: &App) -> Option<String> {
+pub fn primary<'a>(id: &str, cx: &'a App) -> Option<&'a str> {
     let command = cx.try_global::<Registry>()?.commands.get(id)?;
     let keys = command.visible_keys(&super::get(cx).key_bindings);
-    keys.first().map(|keys| display(keys))
+    keys.first().copied()
+}
+
+pub fn hint(id: &str, cx: &App) -> Option<String> {
+    primary(id, cx).map(display)
 }
 
 /// A saved sequence as shown to people: `ctrl-shift-k down` becomes

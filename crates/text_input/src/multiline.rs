@@ -190,6 +190,7 @@ impl TextInput {
             .cursor_text()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|this, action: &Edit, _, cx| this.edit(action, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {

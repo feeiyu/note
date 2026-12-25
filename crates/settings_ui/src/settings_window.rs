@@ -100,7 +100,16 @@ pub fn init(cx: &mut App) {
     settings::shortcuts::register(
         cx,
         [
-            Shortcut::new("settings.title", OpenSettings, None, &["ctrl-,", "cmd-,"]),
+            Shortcut::new(
+                "settings.title",
+                OpenSettings,
+                None,
+                if cfg!(target_os = "macos") {
+                    &["cmd-,", "ctrl-,"]
+                } else {
+                    &["ctrl-,", "cmd-,"]
+                },
+            ),
             Shortcut::new(
                 "shortcuts.close_settings",
                 CloseSettings,
@@ -189,11 +198,6 @@ fn open_settings_window(original: AnyWindowHandle, placement: Placement, cx: &mu
     cx.set_global(PendingSettingsOpen(original));
     let open = cx.open_window(
         WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some(t!("settings.window_title").into()),
-                appears_transparent: true,
-                ..Default::default()
-            }),
             window_bounds: Some(WindowBounds::Windowed(placement.bounds)),
             display_id: placement.display_id,
             // Wayland ignores absolute top-level origins. A non-modal floating
@@ -201,13 +205,7 @@ fn open_settings_window(original: AnyWindowHandle, placement: Placement, cx: &mu
             // without blocking document editing like WindowKind::Dialog.
             kind: auxiliary_window_kind(cx),
             window_min_size: Some(size(px(SIDEBAR_WIDTH + CONTENT_MIN_WIDTH), px(320.))),
-            window_decorations: Some(WindowDecorations::Client),
-            window_background: if cfg!(target_os = "linux") {
-                WindowBackgroundAppearance::Transparent
-            } else {
-                WindowBackgroundAppearance::Opaque
-            },
-            ..ui::app_window_options()
+            ..window_frame::window_options(t!("settings.window_title"))
         },
         move |window, cx| {
             let original = cx.remove_global::<PendingSettingsOpen>().0;
@@ -1473,7 +1471,11 @@ impl SettingsWindow {
         div()
             .id("settings-title-bar")
             .debug_selector(|| "settings-title-bar".into())
-            .h(ui::u(34.))
+            .h(if cfg!(target_os = "macos") {
+                window_frame::mac_title_height(window)
+            } else {
+                ui::scaled(34., cx)
+            })
             .flex_none()
             .flex()
             .items_center()
@@ -1499,17 +1501,28 @@ impl SettingsWindow {
                 }
             }))
             .on_click(|event, window, _| {
-                if event.click_count() == 2 && !cfg!(target_os = "windows") {
-                    window.zoom_window();
+                if event.click_count() == 2 {
+                    window_frame::double_click(window);
                 }
             })
             .child(
                 div()
                     .flex_1()
-                    .pl(if cfg!(target_os = "macos") {
-                        px(84.)
-                    } else {
-                        ui::scaled(14., cx)
+                    .map(|title| {
+                        if cfg!(target_os = "macos") {
+                            title
+                                .px(window_frame::mac_title_padding(window))
+                                .text_center()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(if window.is_window_active() {
+                                    theme.text
+                                } else {
+                                    theme.muted
+                                }))
+                        } else {
+                            title.pl(ui::scaled(14., cx))
+                        }
                     })
                     .child(t!("settings.title")),
             )
@@ -2356,6 +2369,17 @@ impl Render for SettingsWindow {
             .key_context("Settings")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close))
+            .on_action(
+                cx.listener(
+                    |this, action: &window_frame::WindowCommand, window, cx| match action {
+                        window_frame::WindowCommand::Minimize => window.minimize_window(),
+                        window_frame::WindowCommand::Zoom => window.zoom_window(),
+                        window_frame::WindowCommand::Close => {
+                            this.close(&CloseSettings, window, cx)
+                        }
+                    },
+                ),
+            )
             .on_action(cx.listener(Self::reset_interface))
             .on_action(|_: &OpenSettings, window, _| window.activate_window())
             .on_action(cx.listener(|this, _: &FocusSettingsSearch, window, cx| {
