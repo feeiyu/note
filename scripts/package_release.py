@@ -1,6 +1,7 @@
 """Validate tag versions and package the already-built Note executable."""
 
 import argparse
+import json
 import plistlib
 import re
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import tomllib
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 from install_linux import channel_desktop, channel_identity
 
@@ -15,19 +17,58 @@ ROOT = Path(__file__).resolve().parents[1]
 COMMIT_LINK = re.compile(
     r"\[([0-9a-f]{7})\]\(https://github\.com/feeiyu/note/commit/([0-9a-f]{40})\)"
 )
+NUMBER = r"(?:0|[1-9][0-9]*)"
+VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
+TAG = re.compile(rf"v({VERSION})(-pre)?")
+
+
+class Target(NamedTuple):
+    platform: str
+    runner: str
+    extensions: tuple[str, ...]
+
+
 TARGETS = {
-    "x86_64-unknown-linux-gnu": "linux",
-    "x86_64-pc-windows-msvc": "windows",
-    "aarch64-apple-darwin": "macos",
-    "x86_64-apple-darwin": "macos",
+    "x86_64-unknown-linux-gnu": Target("linux", "ubuntu-22.04", ("deb", "rpm")),
+    "x86_64-pc-windows-msvc": Target("windows", "windows-2022", ("zip",)),
+    "aarch64-apple-darwin": Target("macos", "macos-15", ("dmg",)),
+    "x86_64-apple-darwin": Target("macos", "macos-15-intel", ("dmg",)),
 }
 
 
-def validate_tag(tag, root=ROOT):
+def note_version(root):
     version = tomllib.loads((root / "crates/note/Cargo.toml").read_text())["package"]["version"]
-    number = r"(?:0|[1-9][0-9]*)"
-    if not re.fullmatch(rf"{number}\.{number}\.{number}", version):
+    if not re.fullmatch(VERSION, version):
         raise ValueError("Note crate version must be MAJOR.MINOR.PATCH without a suffix")
+    return version
+
+
+def check_version(tag, remote, root=ROOT):
+    """Pre-tag check only: CI must also be able to rerun an existing tag."""
+    requested = TAG.fullmatch(tag)
+    if not requested:
+        raise ValueError("Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-pre")
+
+    def numbers(version):
+        return tuple(map(int, version.split(".")))
+
+    version = numbers(requested[1])
+    if version < numbers(note_version(root)):
+        raise ValueError(f"{tag} would downgrade the Note crate")
+    refs = subprocess.check_output(
+        ["git", "ls-remote", "--tags", "--refs", "--", remote], cwd=root, text=True
+    )
+    for line in refs.splitlines():
+        name = line.split("\t")[1].removeprefix("refs/tags/")
+        existing = TAG.fullmatch(name)
+        # For the same numeric version, only Preview -> Stable is allowed.
+        if existing and (version, not requested[2]) <= (numbers(existing[1]), not existing[2]):
+            raise ValueError(f"{tag} must be newer than remote tag {name}")
+    return requested[1]
+
+
+def validate_tag(tag, root=ROOT):
+    version = note_version(root)
     if tag not in (f"v{version}", f"v{version}-pre"):
         raise ValueError(f"Tag {tag!r} must be v{version} or v{version}-pre")
     return version
@@ -36,6 +77,38 @@ def validate_tag(tag, root=ROOT):
 def release_channel(tag, root=ROOT):
     validate_tag(tag, root)
     return "preview" if tag.endswith("-pre") else "stable"
+
+
+def build_macos(tag, root):
+    # A lightweight tag's contents are the commit message, not release options.
+    contents = subprocess.check_output(
+        ["git", "tag", "--list", tag, "--format=%(objecttype)%0a%(contents)"],
+        cwd=root, text=True,
+    )
+    kind, _, message = contents.partition("\n")
+    if kind == "commit":
+        return False
+    if kind != "tag":
+        raise ValueError(f"Missing or invalid release tag: {tag}")
+    options = [line.strip() for line in message.splitlines()
+               if re.match(r"\s*Build-macOS\b", line, re.IGNORECASE)]
+    if not options:
+        return False
+    if len(options) != 1 or options[0] not in ("Build-macOS: true", "Build-macOS: false"):
+        raise ValueError("Expected exactly one Build-macOS: true or Build-macOS: false")
+    return options[0] == "Build-macOS: true"
+
+
+def release_plan(tag, root=ROOT):
+    channel = release_channel(tag, root)
+    macos = build_macos(tag, root)
+    builds, assets = [], []
+    for target, spec in TARGETS.items():
+        if spec.platform == "macos" and not macos:
+            continue
+        builds.append({"os": spec.runner, "target": target})
+        assets.extend(f"note-{tag}-{target}.{ext}" for ext in spec.extensions)
+    return channel, {"include": builds}, assets
 
 
 def note_entries(path, body, headings, empty):
@@ -148,7 +221,7 @@ def package(tag, target, root=ROOT):
     version = validate_tag(tag, root)
     channel = release_channel(tag, root)
     app_name, app_id, executable_name = channel_identity(channel)
-    platform = TARGETS[target]
+    platform = TARGETS[target].platform
     name = f"note-{tag}-{target}"
     binary = root / "target" / target / "release" / ("note.exe" if platform == "windows" else "note")
     if not binary.is_file():
@@ -220,14 +293,24 @@ def package(tag, target, root=ROOT):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("validate", "channel", "notes", "package"))
+    parser.add_argument("command", choices=("check-version", "validate", "channel", "plan", "notes", "package"))
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--remote")
     parser.add_argument("--target", choices=TARGETS)
     args = parser.parse_args()
-    if args.command == "validate":
+    if args.command == "check-version":
+        if not args.remote:
+            parser.error("check-version requires --remote")
+        print(check_version(args.tag, args.remote))
+    elif args.command == "validate":
         print(validate_tag(args.tag))
     elif args.command == "channel":
         print(release_channel(args.tag))
+    elif args.command == "plan":
+        channel, matrix, assets = release_plan(args.tag)
+        print(f"channel={channel}")
+        print(f"matrix={json.dumps(matrix)}")
+        print(f"assets={' '.join(assets)}")
     elif args.command == "notes":
         print(release_notes(args.tag))
     else:

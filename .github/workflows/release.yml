@@ -25,21 +25,24 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       channel: ${{ steps.release.outputs.channel }}
+      matrix: ${{ steps.release.outputs.matrix }}
+      assets: ${{ steps.release.outputs.assets }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # Validate that every linked commit is part of the tagged history.
+          # Keep annotated tag objects for the plan and full history for release notes.
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Validate release tag
+      - name: Validate release tag and select platforms
         id: release
         run: |
           test "$GITHUB_REF_TYPE" = tag
-          python scripts/package_release.py validate --tag "$GITHUB_REF_NAME"
-          echo "channel=$(python scripts/package_release.py channel --tag "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+          python scripts/package_release.py plan --tag "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
       - name: Validate release notes
         run: python scripts/package_release.py notes --tag "$GITHUB_REF_NAME" > release-notes.md
       - uses: actions/upload-artifact@v4
@@ -59,17 +62,7 @@ jobs:
     needs: validate
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
-          # Temporarily disable macOS. Restore both entries and the matching assets below together.
-          # - os: macos-15
-          #   target: aarch64-apple-darwin
-          # - os: macos-15-intel
-          #   target: x86_64-apple-darwin
+      matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -124,6 +117,8 @@ jobs:
   publish:
     needs: [validate, build]
     runs-on: ubuntu-24.04
+    env:
+      ASSETS: ${{ needs.validate.outputs.assets }}
     permissions:
       contents: write
     steps:
@@ -136,17 +131,10 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Verify assets and generate checksums
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           cd dist
-          assets=(
-            "note-$TAG-x86_64-unknown-linux-gnu.deb"
-            "note-$TAG-x86_64-unknown-linux-gnu.rpm"
-            "note-$TAG-x86_64-pc-windows-msvc.zip"
-            # "note-$TAG-aarch64-apple-darwin.dmg"
-            # "note-$TAG-x86_64-apple-darwin.dmg"
-          )
+          read -r -a assets <<< "$ASSETS"
+          test "${#assets[@]}" -gt 0
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done
@@ -171,7 +159,8 @@ jobs:
             gh release create "$TAG" --verify-tag --draft --title "Note $TAG" \
               --notes-file release-notes.md --prerelease="$prerelease"
           fi
-          gh release upload "$TAG" dist/* --clobber
+          read -r -a assets <<< "$ASSETS"
+          gh release upload "$TAG" "${assets[@]/#/dist/}" dist/SHA256SUMS --clobber
           args=()
           if [[ "$CHANNEL" == preview ]]; then args+=(--latest=false); fi
           gh release edit "$TAG" --draft=false --prerelease="$prerelease" "${args[@]}"

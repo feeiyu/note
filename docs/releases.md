@@ -9,30 +9,53 @@ the Zed revision pinned in `Cargo.toml`.
 
 ## Publish
 
-1. Update `[package].version` in `crates/note/Cargo.toml` and refresh `Cargo.lock`
-   with Cargo. Use a plain `MAJOR.MINOR.PATCH` version, without a prerelease suffix.
-   Internal crates have independent versions and do not need a release version bump.
-   Commit both with the [release notes](#release-notes) for the exact tag.
-2. Push the commit containing the workflow, then push its matching tag:
+Use the [release skill](../.agents/skills/release/SKILL.md) with an explicit
+tag: `/release <tag> [--mac]`. This **pushes the version commit and tag** and
+starts automatic publication. It never chooses a version for you.
+
+| Example | Channel | Platforms |
+| --- | --- | --- |
+| `/release v0.3.6-pre` | Preview (prerelease, never Latest) | Linux, Windows |
+| `/release v0.3.6-pre --mac` | Preview | Linux, Windows, both macOS architectures |
+| `/release v0.3.6` | Stable | Linux, Windows |
+| `/release v0.3.6 --mac` | Stable | Linux, Windows, both macOS architectures |
+
+The tag must be `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-pre`, without
+leading zeros. Compare versions numerically across both channels, with Preview
+before Stable for the same number. The skill rejects existing tags and
+downgrades, including publishing a Preview after the same Stable. It allows
+major/minor jumps and a Stable release of the latest Preview's number.
+
+### Manual equivalent
+
+1. Start on a clean, up-to-date target branch. Verify the remote, fetch tags
+   and check that the requested tag is absent locally. Run
+   `python3 scripts/package_release.py check-version --tag "$TAG" --remote origin`
+   before editing, substituting the verified remote. This checks remote tags,
+   including failed builds, and prints the plain Cargo version.
+2. Set `[package].version` in `crates/note/Cargo.toml` and the `note` entry in
+   `Cargo.lock` to that number, without `v` or `-pre`. Leave other crates alone.
+   Prepare [release notes](#release-notes) for the exact tag, run the skill's
+   checks, and commit the notes and any version changes.
+3. Recheck the remote branch and version. Create an annotated tag with a
+   `Build-macOS` trailer and inspect the plan **before** pushing. For example,
+   with `TAG` set to the requested tag, on `main` with `origin` verified:
 
    ```sh
-   git tag v0.0.1
-   git push origin v0.0.1
+   git tag -a "$TAG" -m "Note $TAG" -m "Build-macOS: false"
+   python3 scripts/package_release.py plan --tag "$TAG"
+   git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG:refs/tags/$TAG"
    ```
 
-   Substitute the actual version. The tag alone selects the release channel:
+`--mac` writes `Build-macOS: true` instead. Missing trailers and lightweight
+tags default to Linux and Windows only; commit messages are ignored. Duplicate
+or invalid `Build-macOS` options fail validation. The same plan selects runners
+and expected packages. No macOS runner starts unless requested.
 
-   | Note crate version | Tag | Channel | GitHub release |
-   | --- | --- | --- | --- |
-   | `0.2.0` | `v0.2.0-pre` | Preview | Prerelease, never Latest |
-   | `0.2.0` | `v0.2.0` | Stable | Normal release |
-
-   Other suffixes (including `-rc.1` and `-pre.1`) and mismatched versions are
-   rejected. Each tag is immutable: increment the crate version for another
-   preview release rather than replacing an already published tag.
-3. All enabled platform builds must succeed before publishing. The workflow creates a draft,
-   uploads the packages and `SHA256SUMS`, then publishes the release. Upload
-   failure leaves a draft, not a publicly visible partial release.
+All selected builds must succeed before publishing. The workflow creates a
+draft, uploads the packages and `SHA256SUMS`, then publishes the release.
+Upload failure leaves a draft, not a publicly visible partial release.
+Tags are immutable: to change platforms after publication, release a new version.
 
 Only the publish job has `contents: write`. The built-in `GITHUB_TOKEN` is
 sufficient; no personal token or signing secrets are needed. Repository/organization
@@ -52,7 +75,7 @@ can be resumed; published releases are deliberately not overwritten.
 ## Release notes
 
 Before tagging, write `docs/releases/<tag>.md` (including `-pre` for Preview).
-See [v0.3.3-pre](releases/v0.3.3-pre.md) for an example. `/release-pre` prepares
+See [v0.3.3-pre](releases/v0.3.3-pre.md) for an example. `/release` prepares
 this file as part of the version commit. For a manual release, review the commits
 and diff since the last **published release in the same channel**. A Stable
 release should cover changes since the previous Stable, not just the last Preview.
@@ -182,9 +205,10 @@ Linux system packages use `pkexec` with `apt-get` or `dnf`, so the desktop
 may ask for administrator authorization. Per-user Linux installations made by
 `install_linux.py` use `dpkg-deb` to extract the executable without elevation.
 Windows updates replace the executable in the extracted ZIP directory; macOS
-updates replace the installed `.app` when a DMG exists for the running target
-(macOS release builds are currently disabled). Cargo build directories on Linux
-and unbundled macOS binaries are not installation destinations.
+updates replace the installed `.app` when a DMG exists for the running target.
+macOS clients skip releases without a matching DMG and can upgrade directly to
+the next matching version. Cargo build directories on Linux and unbundled macOS
+binaries are not installation destinations.
 
 Restart waits for the workspace recovery checkpoint. If unposted comments or
 another unfinished action prevent a safe restart, the current window stays open.
@@ -198,8 +222,8 @@ Every filename includes the tag and Rust target triple.
 | --- | --- | --- |
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | `.deb` or `.rpm`; install with `sudo apt install ./<filename>.deb` or `sudo dnf install ./<filename>.rpm` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `.zip`; run `note.exe` or `note-preview.exe` |
-| macOS Apple Silicon | `aarch64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
-| macOS Intel | `x86_64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
+| macOS Apple Silicon (`--mac`) | `aarch64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
+| macOS Intel (`--mac`) | `x86_64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
 
 Linux builds use Ubuntu 22.04 (glibc 2.35); they are not static binaries or
 AppImages. Install system fonts, fontconfig/FreeType, XKB/X11/Wayland libraries,

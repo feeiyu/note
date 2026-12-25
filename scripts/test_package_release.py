@@ -8,7 +8,9 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from package_release import TARGETS, package, release_channel, release_notes, validate_tag
+from package_release import (
+    TARGETS, check_version, package, release_channel, release_notes, release_plan, validate_tag,
+)
 
 
 class ReleaseTests(unittest.TestCase):
@@ -36,6 +38,75 @@ class ReleaseTests(unittest.TestCase):
         path = self.root / "target" / target / "release" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"test executable")
+
+    def git(self, *args):
+        subprocess.run([
+            "git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+            "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", *args,
+        ], cwd=self.root, check=True, stdout=subprocess.DEVNULL)
+
+    def init_repo(self):
+        self.git("init", "-q")
+        self.git("commit", "--allow-empty", "-m", "Commit", "-m", "Build-macOS: true")
+
+    def test_version_order_and_preview_promotion(self):
+        self.init_repo()
+        self.git("tag", "v0.1.9-pre")
+        self.git("tag", "v1.0.0-rc.1")
+        self.git("tag", "-a", "v0.1.8", "-m", "Previous stable")
+        for tag in ("v0.1.9-pre", "v0.1.8", "v0.1.8-pre", "v0.1.7", "v0.1.09", "v0.2.0-rc"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                check_version(tag, ".", self.root)
+        for tag in ("v0.1.9", "v0.1.10-pre", "v0.2.0", "v1.0.0"):
+            self.assertEqual(check_version(tag, ".", self.root), tag[1:].removesuffix("-pre"))
+        self.git("tag", "v0.1.10")
+        with self.assertRaises(ValueError):
+            check_version("v0.1.10-pre", ".", self.root)
+        self.manifest.write_text('[package]\nversion = "0.3.0"\n')
+        with self.assertRaisesRegex(ValueError, "downgrade"):
+            check_version("v0.2.0", ".", self.root)
+
+    def test_platform_plan_for_both_channels(self):
+        self.init_repo()
+        linux = "x86_64-unknown-linux-gnu"
+        windows = "x86_64-pc-windows-msvc"
+        arm = "aarch64-apple-darwin"
+        intel = "x86_64-apple-darwin"
+        for tag, channel in (("v0.1.0", "stable"), ("v0.1.0-pre", "preview")):
+            for mac in ("false", "true"):
+                with self.subTest(tag=tag, mac=mac):
+                    self.git("tag", "-a", tag, "-m", f"Note {tag}", "-m", f"Build-macOS: {mac}")
+                    builds = [{"os": "ubuntu-22.04", "target": linux},
+                              {"os": "windows-2022", "target": windows}]
+                    assets = [f"note-{tag}-{linux}.deb", f"note-{tag}-{linux}.rpm",
+                              f"note-{tag}-{windows}.zip"]
+                    if mac == "true":
+                        builds.extend([{"os": "macos-15", "target": arm},
+                                       {"os": "macos-15-intel", "target": intel}])
+                        assets.extend([f"note-{tag}-{arm}.dmg", f"note-{tag}-{intel}.dmg"])
+                    self.assertEqual(release_plan(tag, self.root), (channel, {"include": builds}, assets))
+                    self.git("tag", "-d", tag)
+
+    def test_legacy_tags_ignore_commit_message_and_default_to_no_mac(self):
+        self.init_repo()
+        self.git("tag", "v0.1.0")
+        self.git("tag", "-a", "v0.1.0-pre", "-m", "Note v0.1.0-pre")
+        for tag in ("v0.1.0", "v0.1.0-pre"):
+            _, matrix, assets = release_plan(tag, self.root)
+            self.assertEqual(len(matrix["include"]), 2)
+            self.assertFalse(any(asset.endswith(".dmg") for asset in assets))
+
+    def test_invalid_platform_options_fail_before_building(self):
+        self.init_repo()
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            release_plan("v0.1.0", self.root)
+        for option in ("Build-macOS: yes", "Build-macOS:", "Build-macOS=true",
+                       "Build-macOS: true\nBuild-macOS: true",
+                       "Build-macOS: false\nBuild-macOS: true"):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Build-macOS"):
+                self.git("tag", "-a", "v0.1.0", "-m", "Note", "-m", option)
+                release_plan("v0.1.0", self.root)
+            self.git("tag", "-d", "v0.1.0")
 
     def test_tag_validation(self):
         self.assertEqual(validate_tag("v0.1.0", self.root), "0.1.0")
