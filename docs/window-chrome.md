@@ -29,9 +29,10 @@ Note 独立实现，不引入 Zed 的 workspace/UI 依赖。
 - 活动文档的名称和路径同步到系统窗口。任一标签有未保存修改时，系统关闭按钮显示编辑状态。更新按钮仍在标题栏右侧，标题会在空间不足时截断。
 - [系统菜单](../crates/workspace/src/macos.rs)复用工作区命令，应用菜单提供关于、检查更新、设置、服务、隐藏和退出。标题栏不显示 Note 菜单图标。
 - `Cmd+H` 隐藏应用，`Cmd+Option+H` 隐藏其他应用，`Cmd+M` 最小化当前窗口，`Cmd+Q` 通过工作区正常关闭流程退出。设置窗口中的“关闭窗口”只关闭设置。
+- 主窗口和设置窗口的“最大化／还原”和“最小化”（`Cmd+M`）与 [Zed](https://github.com/zed-industries/zed/blob/v1.33.0/crates/zed/src/zed.rs#L1021-L1037) 一样，直接调用系统的 Zoom 和 Minimize。要退出系统全屏，请使用“视图 → 切换全屏”或绿色窗口按钮。
 
 可在 Linux 上运行 `cargo test --locked -p workspace macos::`，用 GPUI 测试窗口验证布局、菜单分发和退出确认。
-在 Mac 上还需检查原生按钮位置、全屏切换、双击偏好、菜单快捷键和窗口失焦效果。
+在 Mac 上还需检查原生按钮位置、全屏切换、缩放、最小化、双击偏好、菜单快捷键和窗口失焦效果。
 
 ## Linux 和 Windows 窗口行为
 

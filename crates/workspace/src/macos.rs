@@ -329,7 +329,7 @@ const MENU_KEY: KeyBindingMetaIndex = KeyBindingMetaIndex(u32::MAX - 1);
 
 #[cfg(test)]
 mod tests {
-    use super::{Category, Quit, Run, Workspace, init_macos};
+    use super::{Category, Run, WindowCommand, Workspace, init_macos};
     use gpui::{App, OwnedMenuItem, TestAppContext, VisualTestContext, px, size};
 
     fn init(cx: &mut App) {
@@ -380,7 +380,7 @@ mod tests {
             assert_eq!(w.tabs.len(), 2);
             assert!(w.macos.as_ref().unwrap().edited);
         });
-        visual.dispatch_action(Quit);
+        visual.simulate_keystrokes("cmd-q");
         visual.run_until_parked();
         assert!(visual.debug_bounds("prompt-content").is_some());
         visual.simulate_keystrokes("escape");
@@ -388,8 +388,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn fullscreen_keeps_native_zoom_and_minimize_menu_actions(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (_, visual) = cx.add_window_view(Workspace::with_empty_document);
+        visual.dispatch_action(Run::new(Category::View, "app_menu.fullscreen"));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            assert!(window.is_fullscreen());
+            let menus = cx.get_menus().unwrap();
+            let menu = menus
+                .iter()
+                .find(|m| m.name.as_ref() == i18n::t!("app_menu.window"))
+                .unwrap();
+            for (label, expected) in [
+                (i18n::t!("app_menu.zoom_window"), WindowCommand::Zoom),
+                (i18n::t!("app_menu.minimize"), WindowCommand::Minimize),
+            ] {
+                assert!(menu.items.iter().any(|item| matches!(
+                    item,
+                    OwnedMenuItem::Action { name, action, disabled: false, .. }
+                        if name == label && action.as_any().downcast_ref::<WindowCommand>() == Some(&expected)
+                )));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn cmd_q_closes_a_clean_workspace(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (_, visual) = cx.add_window_view(Workspace::with_empty_document);
+        visual.simulate_keystrokes("cmd-q");
+        visual.run_until_parked();
+        assert!(cx.read(|cx| cx.windows().is_empty()));
+    }
+
+    #[gpui::test]
     fn native_edits_and_window_commands_follow_focus(cx: &mut TestAppContext) {
-        use super::{Edit, WindowCommand};
+        use super::Edit;
         cx.update(init);
         let main = cx.add_window(Workspace::with_empty_document);
         let workspace = main.root(cx).unwrap();
