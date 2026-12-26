@@ -3,11 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -sm) == "Linux x86_64" ]]
-target=${1:?Usage: NOTE_RELEASE_CHANNEL=stable bash scripts/build_cross.sh <target>}
-case ${NOTE_RELEASE_CHANNEL:-} in
-    stable|preview) ;;
-    *) echo 'Set NOTE_RELEASE_CHANNEL to stable or preview' >&2; exit 1 ;;
-esac
+target=${1:?Usage: bash scripts/build_cross.sh <target>|--cache-xwin}
+if [[ $target == --cache-xwin ]]; then
+    target=x86_64-pc-windows-msvc
+else
+    case ${NOTE_RELEASE_CHANNEL:-} in
+        stable|preview) ;;
+        *) echo 'Set NOTE_RELEASE_CHANNEL to stable or preview' >&2; exit 1 ;;
+    esac
+fi
 unset DOCS_RS
 
 cache="$PWD/target/release-tools"
@@ -158,25 +162,22 @@ esac
 mkdir -p "$cache"
 work=$(mktemp -d "$cache/.prepare-XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-prepare_llvm
-prepare_rust_target
 
 cargo_cmd=(cargo)
+if [[ $target == x86_64-pc-windows-msvc ]]; then
+    source scripts/xwin.sh
+    if [[ $1 == --cache-xwin ]]; then
+        cargo-xwin cache xwin
+        exit 0
+    fi
+    # Use the real LLD driver, not rustup's gcc-ld wrapper (which already
+    # passes -flavor link). cargo-xwin supplies the target linker flags.
+    cargo_cmd=(cargo xwin)
+fi
+
+prepare_llvm
+prepare_rust_target
 case "$target" in
-    x86_64-pc-windows-msvc)
-        if ! command -v cargo-xwin >/dev/null; then
-            archive=cargo-xwin-v0.25.0.x86_64-unknown-linux-musl.tar.gz
-            download "https://github.com/rust-cross/cargo-xwin/releases/download/v0.25.0/$archive" \
-                0f09f9df77889309550cf868f38172b3adc103f6509078c1130c145fc3016a85 "$cache/$archive"
-            tar -C "$work" -xzf "$cache/$archive" cargo-xwin
-            export PATH="$work:$PATH"
-        fi
-        # Use the real LLD driver, not rustup's gcc-ld wrapper (which already
-        # passes -flavor link). cargo-xwin supplies the target linker flags.
-        export XWIN_ARCH=x86_64 XWIN_SDK_VERSION=10.0.26100 XWIN_CRT_VERSION=14.44.17.14
-        export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$cache/xwin}"
-        cargo_cmd=(cargo xwin)
-        ;;
     *-apple-darwin)
         if [[ -z ${SDKROOT:-} ]]; then
             archive=MacOSX15.5-open-sdk-c5f472a.tar.xz

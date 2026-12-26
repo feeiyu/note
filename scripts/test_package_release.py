@@ -290,6 +290,7 @@ class ReleaseTests(unittest.TestCase):
         script = scripts / "build_cross.sh"
         shutil.copyfile(Path(__file__).with_name(script.name), script)
         for target, extra, expected in (
+            ("--cache-xwin", {}, "NOTE_XWIN_AUTHORIZED"),
             ("x86_64-pc-windows-msvc", {}, "NOTE_XWIN_AUTHORIZED"),
             ("aarch64-apple-darwin", {"SDKROOT": "/custom.sdk"}, "NOTE_MACOS_SDK_AUTHORIZED"),
             ("x86_64-apple-darwin", {"SDKROOT": "/custom.sdk"}, "NOTE_MACOS_SDK_AUTHORIZED"),
@@ -302,6 +303,26 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(expected, result.stderr)
                 self.assertFalse((self.root / "target").exists())
+
+    @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "Linux x64 cross builds")
+    def test_xwin_warmup_uses_pinned_sdk_without_building(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        for name in ("build_cross.sh", "xwin.sh"):
+            shutil.copyfile(Path(__file__).with_name(name), scripts / name)
+        # No compiler, channel, network or Microsoft files needed.
+        tool = scripts / "cargo-xwin"
+        tool.write_text(
+            '#!/bin/bash\nset -eu\n'
+            'test -n "$XWIN_SDK_VERSION"\ntest -n "$XWIN_CRT_VERSION"\n'
+            'echo "$* $XWIN_ARCH $XWIN_CACHE_DIR"\n'
+        )
+        tool.chmod(0o755)
+        result = subprocess.check_output(
+            ["bash", scripts / "build_cross.sh", "--cache-xwin"], text=True,
+            env={"PATH": f"{scripts}:{os.environ['PATH']}", "NOTE_XWIN_AUTHORIZED": "true"},
+        )
+        self.assertEqual(result.strip(), f"cache xwin x86_64 {self.root}/target/release-tools/xwin")
 
     @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "Linux x64 cross builds")
     def test_open_sdk_download_is_pinned_and_fails_closed(self):

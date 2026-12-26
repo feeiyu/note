@@ -120,8 +120,8 @@ need neither a preinstalled Apple SDK nor `NOTE_MACOS_SDK_AUTHORIZED`.
 
 [build_cross.sh](../scripts/build_cross.sh) prepares missing Rust targets and
 SDKs. CI caches Cargo dependencies separately for each target, excluding
-`target/release-tools/` (including the Microsoft SDK and CRT). The script
-checks the executable architecture and embedded D3D11 or Metal shader bytes.
+`target/release-tools/`. The script checks the executable architecture and
+embedded D3D11 or Metal shader bytes.
 [gpui_shaders.sh](../scripts/gpui_shaders.sh) pins and checks the official
 [GPUI shader](https://github.com/zed-industries/gpui/releases) input digests
 and archive hashes.
@@ -131,6 +131,24 @@ To test compilation without publishing, run [Cross build](../.github/workflows/b
 on a trusted ref and select a target and channel. This produces only the
 binary; native verification, signing, packaging and publication require the
 release workflow.
+
+### Optional Windows SDK cache
+
+By default each Windows cross build prepares its own Microsoft SDK and CRT.
+Enable shared caching **only after** confirming the terms allow storage in
+GitHub Actions caches. Workflows for pull requests from forks can read caches
+from the base branch. To opt in, set the Actions repository variable
+`NOTE_XWIN_CACHE_AUTHORIZED=true` in addition to `NOTE_XWIN_AUTHORIZED=true`.
+Turning off the variable stops future use but does not delete existing caches.
+
+Run **Cross build** on the default branch for `x86_64-pc-windows-msvc` to
+seed the cache immediately. New release tags can reuse the default branch's
+cache, not another tag's. A scheduled job also refreshes it at least every five
+days, running `bash scripts/build_cross.sh --cache-xwin` only on a miss and
+never compiling Note. Only `target/release-tools/xwin` is shared separately.
+The key tracks [the cargo-xwin, architecture, SDK and CRT pins](../scripts/xwin.sh),
+not `Cargo.lock`. Check **Cache Windows SDK and MSVC CRT** in the run log
+or **Actions → Caches** for entries starting with `xwin-`.
 
 ## Local builds and packages
 

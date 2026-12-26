@@ -1,6 +1,9 @@
 name: Cross build
 
 on:
+  # Refresh the default-branch cache before GitHub's seven-day idle expiry.
+  schedule:
+    - cron: '17 3 */5 * *'
   workflow_call:
     inputs:
       target:
@@ -40,7 +43,30 @@ env:
   NOTE_RELEASE_CHANNEL: ${{ inputs.channel }}
 
 jobs:
+  warm-xwin:
+    if: >-
+      github.event_name == 'schedule' &&
+      vars.NOTE_XWIN_AUTHORIZED == 'true' && vars.NOTE_XWIN_CACHE_AUTHORIZED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Cache Windows SDK and MSVC CRT
+        id: xwin
+        uses: actions/cache@v4
+        with: &xwin-cache
+          path: target/release-tools/xwin
+          key: xwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/xwin.sh') }}
+      - name: Prepare Windows SDK and MSVC CRT
+        if: steps.xwin.outputs.cache-hit != 'true'
+        env:
+          NOTE_XWIN_AUTHORIZED: ${{ vars.NOTE_XWIN_AUTHORIZED }}
+        run: bash scripts/build_cross.sh --cache-xwin
+
   cross:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -55,7 +81,7 @@ jobs:
           rustup show active-toolchain
           sudo apt-get update
           sudo apt-get install -y clang llvm lld
-      # Never cache the whole target directory: release-tools contains SDKs and the CRT.
+      # Keep SDKs out of the Cargo cache, even when xwin caching is authorized.
       - name: Cache Cargo dependencies by target
         uses: actions/cache@v4
         with:
@@ -67,8 +93,14 @@ jobs:
             target/${{ inputs.target }}/release/.fingerprint
             target/${{ inputs.target }}/release/build
             target/${{ inputs.target }}/release/deps
-          key: cargo-cross-${{ inputs.target }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml', 'scripts/build_cross.sh', 'scripts/gpui_shaders.sh') }}
+          key: cargo-cross-${{ inputs.target }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml', 'scripts/build_cross.sh', 'scripts/xwin.sh', 'scripts/gpui_shaders.sh') }}
           restore-keys: cargo-cross-${{ inputs.target }}-
+      - name: Cache Windows SDK and MSVC CRT
+        if: >-
+          inputs.target == 'x86_64-pc-windows-msvc' &&
+          vars.NOTE_XWIN_AUTHORIZED == 'true' && vars.NOTE_XWIN_CACHE_AUTHORIZED == 'true'
+        uses: actions/cache@v4
+        with: *xwin-cache
       - name: Cross-compile on Linux
         env:
           NOTE_XWIN_AUTHORIZED: ${{ vars.NOTE_XWIN_AUTHORIZED }}
