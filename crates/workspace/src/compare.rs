@@ -933,7 +933,10 @@ mod tests {
 
     #[gpui::test]
     fn review_tabs_and_their_source_close_independently(cx: &mut TestAppContext) {
-        cx.update(theme::init);
+        cx.update(|cx| {
+            theme::init(cx);
+            i18n::set_language(i18n::Language::English);
+        });
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("draft.md");
         std::fs::write(&path, "original").unwrap();
@@ -1040,6 +1043,7 @@ mod tests {
             };
             assert_eq!(diff.read(cx).inputs[1].snapshot.rope, "after");
         });
+        i18n::set_language(i18n::Language::System);
     }
 
     #[gpui::test]
