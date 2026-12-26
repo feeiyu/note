@@ -4,6 +4,25 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Build channel (non-publishing runs only)
+        type: choice
+        options: [preview, stable]
+        default: preview
+        required: true
+      macos:
+        description: Include both macOS architectures (non-publishing runs only)
+        type: boolean
+        default: false
+      native:
+        description: Compile on each target OS (non-publishing runs only)
+        type: boolean
+        default: false
+      publish:
+        description: Publish to GitHub Releases (requires a version tag and uses its build options)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +38,10 @@ defaults:
 jobs:
   validate:
     runs-on: ubuntu-24.04
+    env:
+      PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
     outputs:
+      tag: ${{ steps.release.outputs.tag }}
       channel: ${{ steps.release.outputs.channel }}
       native: ${{ steps.release.outputs.native }}
       cross: ${{ steps.release.outputs.cross }}
@@ -35,15 +57,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Validate release tag and select platforms
+      - name: Select package version and platforms
         id: release
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          MACOS: ${{ inputs.macos }}
+          NATIVE: ${{ inputs.native }}
         run: |
-          test "$GITHUB_REF_TYPE" = tag
-          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
-          python scripts/package_release.py plan --tag "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+          if [[ "$PUBLISH" == true ]]; then
+            if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+              echo "::error::Publishing requires a version tag. Uncheck publish to build a branch."
+              exit 1
+            fi
+            test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+            args=(--tag "$GITHUB_REF_NAME")
+          else
+            args=(--channel "$CHANNEL")
+            if [[ "$MACOS" == true ]]; then args+=(--macos); fi
+            if [[ "$NATIVE" == true ]]; then args+=(--native); fi
+          fi
+          python scripts/package_release.py plan "${args[@]}" | tee -a "$GITHUB_OUTPUT"
       - name: Validate release notes
+        if: env.PUBLISH == 'true'
         run: python scripts/package_release.py notes --tag "$GITHUB_REF_NAME" > release-notes.md
       - uses: actions/upload-artifact@v4
+        if: env.PUBLISH == 'true'
         with:
           name: notes
           path: release-notes.md
@@ -82,7 +120,7 @@ jobs:
 
   package:
     needs: [validate, build_native, build_cross]
-    # Only --native may skip the cross build.
+    # Native builds skip the cross build.
     if: >-
       !cancelled() && needs.validate.result == 'success' && needs.build_native.result == 'success' &&
       (needs.build_cross.result == 'success' ||
@@ -95,7 +133,7 @@ jobs:
     timeout-minutes: 60
     env:
       TARGET: ${{ matrix.target }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.validate.outputs.tag }}
       NOTE_RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
     steps:
       - uses: actions/checkout@v4
@@ -158,7 +196,9 @@ jobs:
 
   publish:
     needs: [validate, package]
-    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.package.result == 'success' }}
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && needs.package.result == 'success' &&
+      github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-24.04
     env:
       ASSETS: ${{ needs.validate.outputs.assets }}

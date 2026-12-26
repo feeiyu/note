@@ -7,6 +7,20 @@ release upload. Linux builds natively on Ubuntu 22.04. By default Windows and
 any requested Macs [cross-compile on Linux](#cross-builds) and run native
 verification before publication. Use `--native` to build on each target OS.
 
+## Build packages without publishing
+
+In **Actions → Release → Run workflow**, select a trusted branch and leave
+`publish` unchecked. The defaults build Preview for Linux and Windows.
+Choose `stable` for the Stable channel, check `macos` to include both Macs,
+or check `native` to compile on each target OS instead of
+[cross-compiling](#cross-builds).
+
+These runs use the version in `crates/note/Cargo.toml` (with `-pre` for Preview)
+and the selected options, even if the selected ref is a tag. They run the same
+build, packaging and platform checks without requiring release notes, creating
+a tag or publishing a GitHub Release. Download the `release-<target>` artifacts
+from the run summary within seven days.
+
 ## Publish
 
 Use the [release skill](../.agents/skills/release/SKILL.md) with an explicit
@@ -78,9 +92,11 @@ Only the publish job has `contents: write`. The built-in `GITHUB_TOKEN` is
 sufficient; no personal token or signing secrets are needed. Repository/organization
 policy must allow Actions and release creation.
 
-Use **Re-run failed jobs** after a failure, or run the workflow manually against
-the existing tag. Manual runs against branches are rejected. Existing drafts
-can be resumed; published releases are deliberately not overwritten.
+Use **Re-run failed jobs** after a failure, or manually run the workflow on
+the existing tag with `publish` checked. Like a tag push, this takes the channel
+and build options from the tag, ignoring the other manual inputs. Publishing
+from a branch is rejected before compilation. Existing drafts can be resumed;
+published releases are deliberately not overwritten.
 
 ## Cross builds
 
@@ -206,15 +222,16 @@ Check the exact text before tagging, substituting the intended tag:
 python3 scripts/package_release.py notes --tag v0.3.3-pre
 ```
 
-Before building, the workflow checks that the entries in each section link to
+For publishing runs, the workflow checks before building that the entries in each section link to
 the same commits in both languages, that short labels match, and that each
 commit belongs to the tagged history. It uses the validated
 Markdown as the GitHub Release body, including when resuming a draft.
 
 ## Side-by-side channels
 
-The workflow validates the tag, derives `stable` or `preview`, and passes it as
-`NOTE_RELEASE_CHANNEL` when compiling. The application identity is fixed at build
+The workflow passes `stable` or `preview` as `NOTE_RELEASE_CHANNEL` when compiling,
+using the validated tag for publishing runs or `channel` for test builds.
+The application identity is fixed at build
 time; setting an environment variable when launching cannot change the channel.
 There is no separately maintained channel file in the source tree.
 

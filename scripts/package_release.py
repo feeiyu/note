@@ -110,6 +110,10 @@ def build_options(tag, root):
 def release_plan(tag, root=ROOT):
     channel = release_channel(tag, root)
     macos, mode = build_options(tag, root)
+    return channel, *build_plan(tag, macos, mode)
+
+
+def build_plan(tag, macos, mode):
     native, cross, packages, assets = [], [], [], []
     for target, spec in TARGETS.items():
         if spec.platform == "macos" and not macos:
@@ -122,7 +126,7 @@ def release_plan(tag, root=ROOT):
         else:
             cross.append(target)
         assets.extend(f"note-{tag}-{target}.{ext}" for ext in spec.extensions)
-    return channel, {"native": native, "cross": cross, "package": packages}, assets
+    return {"native": native, "cross": cross, "package": packages}, assets
 
 
 def note_entries(path, body, headings, empty):
@@ -468,11 +472,19 @@ def main():
     parser.add_argument("command", choices=(
         "check-version", "validate", "channel", "plan", "notes", "package",
     ))
-    parser.add_argument("--tag", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--tag")
+    source.add_argument("--channel", choices=("preview", "stable"), help="Plan without a Git tag")
+    parser.add_argument("--macos", action="store_true", help="Include both Macs with plan --channel")
+    parser.add_argument("--native", action="store_true", help="Use native builds with plan --channel")
     parser.add_argument("--remote")
     parser.add_argument("--target", choices=[*TARGETS, "all"], help="Rust target or all (Linux host)")
     parser.add_argument("--build", action="store_true", help="Compile before packaging using the CI scripts")
     args = parser.parse_args()
+    if args.channel and args.command != "plan":
+        parser.error("--channel is only valid with plan")
+    if (args.macos or args.native) and not args.channel:
+        parser.error("--macos and --native require plan --channel; tagged builds use the tag options")
     if args.build and args.command != "package":
         parser.error("--build is only valid with package")
     if args.command == "check-version":
@@ -484,7 +496,14 @@ def main():
     elif args.command == "channel":
         print(release_channel(args.tag))
     elif args.command == "plan":
-        channel, matrices, assets = release_plan(args.tag)
+        if args.channel:
+            channel = args.channel
+            tag = f"v{note_version(ROOT)}" + ("-pre" if channel == "preview" else "")
+            matrices, assets = build_plan(tag, args.macos, "native" if args.native else "cross")
+        else:
+            tag = args.tag
+            channel, matrices, assets = release_plan(tag)
+        print(f"tag={tag}")
         print(f"channel={channel}")
         for name, jobs in matrices.items():
             print(f"{name}={json.dumps(jobs)}")

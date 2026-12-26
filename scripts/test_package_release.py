@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import plistlib
 import shutil
@@ -53,6 +54,17 @@ class ReleaseTests(unittest.TestCase):
         self.git("init", "-q")
         self.git("commit", "--allow-empty", "-m", "Commit", "-m", "Build-macOS: true\nBuild-Mode: native")
 
+    def plan_cli(self, *args):
+        scripts = self.root / "scripts"
+        scripts.mkdir(exist_ok=True)
+        for name in ("package_release.py", "install_linux.py"):
+            shutil.copyfile(Path(__file__).with_name(name), scripts / name)
+        output = subprocess.check_output(
+            [sys.executable, "scripts/package_release.py", "plan", *args],
+            cwd=self.root, text=True, stderr=subprocess.STDOUT,
+        )
+        return dict(line.split("=", 1) for line in output.splitlines())
+
     def test_version_order_and_preview_promotion(self):
         self.init_repo()
         self.git("tag", "v0.1.9-pre")
@@ -98,6 +110,19 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual(release_plan(tag, self.root), (channel, matrices, assets))
                     self.git("tag", "-d", tag)
 
+                    # A manual build must produce the same packages without a Git tag.
+                    args = ["--channel", channel]
+                    if mac == "true":
+                        args.append("--macos")
+                    if mode == "native":
+                        args.append("--native")
+                    values = self.plan_cli(*args)
+                    self.assertEqual(values["tag"], tag)
+                    self.assertEqual(values["channel"], channel)
+                    self.assertEqual(values["assets"].split(), assets)
+                    for name, jobs in matrices.items():
+                        self.assertEqual(json.loads(values[name]), jobs)
+
     def test_legacy_tags_ignore_commit_message_and_default_to_no_mac(self):
         self.init_repo()
         self.git("tag", "v0.1.0")
@@ -111,17 +136,18 @@ class ReleaseTests(unittest.TestCase):
     def test_native_plan_outputs_empty_cross_list_for_ci(self):
         self.init_repo()
         self.git("tag", "-a", "v0.1.0", "-m", "Build-Mode: native")
-        script = Path(__file__).with_name("package_release.py")
-        (self.root / "scripts").mkdir()
-        for name in (script.name, "install_linux.py"):
-            shutil.copyfile(script.with_name(name), self.root / "scripts" / name)
-        output = subprocess.check_output(
-            [sys.executable, f"scripts/{script.name}", "plan", "--tag", "v0.1.0"],
-            cwd=self.root, text=True,
-        )
-        values = dict(line.split("=", 1) for line in output.splitlines())
+        values = self.plan_cli("--tag", "v0.1.0")
+        self.assertEqual(values["tag"], "v0.1.0")
         self.assertEqual(values["cross"], "[]")
         self.assertEqual(values["native"], values["package"])
+
+    def test_manual_options_cannot_override_a_tag(self):
+        self.init_repo()
+        self.git("tag", "v0.1.0")
+        for options in (["--channel", "preview"], ["--macos"], ["--native"]):
+            with self.subTest(options=options), self.assertRaises(subprocess.CalledProcessError) as error:
+                self.plan_cli("--tag", "v0.1.0", *options)
+            self.assertEqual(error.exception.returncode, 2)
 
     def test_invalid_platform_options_fail_before_building(self):
         self.init_repo()
