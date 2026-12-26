@@ -186,15 +186,11 @@ fn setup_choices_and_both_pages_hide_workspace_chrome(cx: &mut TestAppContext) {
         .unwrap();
     let finish = visual.debug_bounds("onboarding-finish").unwrap();
     assert!(finish.top() > last_row.bottom());
-    assert_eq!(finish.center().x, page.center().x);
-    assert_eq!(
-        visual
-            .debug_bounds("onboarding-heading")
-            .unwrap()
-            .center()
-            .x,
-        page.center().x
-    );
+    // GPUI measures text at fractional widths, then snaps edges to pixels.
+    let heading = visual.debug_bounds("onboarding-heading").unwrap();
+    for item in [finish, heading] {
+        assert!((item.center().x - page.center().x).abs() <= px(0.5));
+    }
     let content_center = (header.top() + finish.bottom()) / 2.;
     assert!((f32::from(content_center - page.center().y)).abs() < 1.);
     assert_eq!(
@@ -743,7 +739,7 @@ fn returning_to_onboarding_does_not_reset_completion_or_history(cx: &mut TestApp
     let button = visual.debug_bounds("welcome-onboarding").unwrap();
     let label = visual.debug_bounds("welcome-onboarding-label").unwrap();
     let divider = visual.debug_bounds("welcome-onboarding-divider").unwrap();
-    assert_eq!(label.center().x, button.center().x);
+    assert!((label.center().x - button.center().x).abs() <= px(0.5));
     assert_eq!(divider.size.width, button.size.width);
     assert!(divider.bottom() < button.top());
     click(visual, "welcome-onboarding");

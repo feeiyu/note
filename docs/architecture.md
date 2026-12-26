@@ -61,6 +61,6 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 由它在正文与输入框之间切换同一个动画光标。搜索和 Vim 命令仍由 `editor` 处理。
 `text_input` 不依赖 `editor`；`settings_ui` 仅在快捷键测试中依赖 `editor`。
 
-GPUI 输入接入及语法分层参考 [GPUI 输入示例](https://github.com/zed-industries/gpui/blob/66c3bc717f3930b216031296cecaadd5b5f78767/crates/gpui/examples/input.rs)
+GPUI 输入接入及语法分层参考 [GPUI 输入示例](https://github.com/zed-industries/gpui/blob/1d0324f0ad2f57579df13f097c7cf337ffb16bc5/crates/gpui/examples/input.rs)
 与 [Zed language](https://github.com/zed-industries/zed/tree/main/crates/language)。
 代码定位之外，可按[文档索引](index.md)查阅各功能的行为和实现边界。

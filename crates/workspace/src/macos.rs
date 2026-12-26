@@ -330,7 +330,7 @@ const MENU_KEY: KeyBindingMetaIndex = KeyBindingMetaIndex(u32::MAX - 1);
 #[cfg(test)]
 mod tests {
     use super::{Category, Run, WindowCommand, Workspace, init_macos};
-    use gpui::{App, OwnedMenuItem, TestAppContext, VisualTestContext, px, size};
+    use gpui::{App, MenuItem, TestAppContext, VisualTestContext, px, size};
 
     fn init(cx: &mut App) {
         theme::init(cx);
@@ -406,7 +406,7 @@ mod tests {
             ] {
                 assert!(menu.items.iter().any(|item| matches!(
                     item,
-                    OwnedMenuItem::Action { name, action, disabled: false, .. }
+                    MenuItem::Action { name, action, disabled: false, .. }
                         if name == label && action.as_any().downcast_ref::<WindowCommand>() == Some(&expected)
                 )));
             }
@@ -461,9 +461,9 @@ mod tests {
         });
     }
 
-    fn disabled(items: &[OwnedMenuItem], label: &str) -> Option<bool> {
+    fn disabled(items: &[MenuItem], label: &str) -> Option<bool> {
         items.iter().find_map(|item| match item {
-            OwnedMenuItem::Action { name, disabled, .. } if name == label => Some(*disabled),
+            MenuItem::Action { name, disabled, .. } if name == label => Some(*disabled),
             _ => None,
         })
     }
@@ -487,16 +487,17 @@ mod tests {
                 menus[0]
                     .items
                     .iter()
-                    .any(|i| matches!(i, OwnedMenuItem::SystemMenu(_)))
+                    .any(|i| matches!(i, MenuItem::SystemMenu(_)))
             );
             let file = &menus[1].items;
             let recent = i18n::t!("app_menu.open_recent");
-            assert!(file.iter().any(
-                |i| matches!(i, OwnedMenuItem::Submenu(menu) if menu.name.as_ref() == recent)
-            ));
+            assert!(
+                file.iter()
+                    .any(|i| matches!(i, MenuItem::Submenu(menu) if menu.name.as_ref() == recent))
+            );
             assert_eq!(disabled(file, i18n::t!("app_menu.save")), Some(true));
             assert_eq!(disabled(file, i18n::t!("app_menu.quit")), None);
-            let OwnedMenuItem::Action { action, .. } = &file[0] else {
+            let MenuItem::Action { action, .. } = &file[0] else {
                 panic!()
             };
             action.as_any().downcast_ref::<Run>().unwrap().clone()

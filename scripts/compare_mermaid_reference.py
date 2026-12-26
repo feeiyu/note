@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tomllib
 from urllib.request import urlopen
 
 REVISION = "b30d01564ebc2dc6bdd6811d83fbe847e53d4289"
@@ -51,6 +52,7 @@ def main():
         (work / f"prepared-{REVISION}").touch()
     shutil.copyfile(ROOT / "scripts/mermaid_reference_main.rs", work / "main.rs")
     shutil.copyfile(ROOT / "Cargo.lock", work / "Cargo.lock")
+    gpui = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["dependencies"]["gpui"]
     (work / "Cargo.toml").write_text(f'''
 [package]
 name = "zed-mermaid-reference"
@@ -66,7 +68,7 @@ path = "upstream/mermaid_render.rs"
 name = "mermaid-reference"
 path = "main.rs"
 [dependencies]
-gpui = {{ git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }}
+gpui = {{ git = "{gpui['git']}", rev = "{gpui['rev']}" }}
 anyhow = "1"
 serde_json = "1"
 merman = {{ version = "=0.12.2", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre"] }}

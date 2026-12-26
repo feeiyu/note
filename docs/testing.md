@@ -44,7 +44,7 @@ Markdown/Typora 对比样例和回归范围见 [Markdown 渲染回归](markdown-
 
 ## GPUI 测试参考
 
-参考独立 [GPUI 仓库](https://github.com/zed-industries/gpui/tree/66c3bc717f3930b216031296cecaadd5b5f78767) 中的：
+参考独立 [GPUI 仓库](https://github.com/zed-industries/gpui/tree/1d0324f0ad2f57579df13f097c7cf337ffb16bc5) 中的：
 
 - `crates/gpui/src/test.rs`：测试调度器、种子和 `#[gpui::test]`。
 - `crates/gpui/examples/testing.rs`：`TestAppContext`、`VisualTestContext`、

@@ -449,7 +449,8 @@ impl TextLayout {
                     });
                 }
                 if rich.text.as_bytes()[range[0]] == b'`' {
-                    run.font.features = FontFeatures(vec![("ccmp".into(), 0)].into());
+                    const CCMP: FontFeatureTag = FontFeatureTag::expect_valid(*b"ccmp");
+                    run.font.features = FontFeatures::new([(CCMP, 0)]);
                 }
                 run
             })
@@ -1643,7 +1644,10 @@ mod tests {
                         byte += run.len;
                         if fragment.contains('`') {
                             assert!(fragment.chars().all(|ch| ch == '`'), "{fragment}");
-                            assert_eq!(run.font.features.tag_value_list(), &[("ccmp".into(), 0)]);
+                            assert_eq!(
+                                run.font.features.tag_value_list(),
+                                &[("ccmp".parse().unwrap(), 0)]
+                            );
                         } else {
                             assert_eq!(run.font.features, FontFeatures::default());
                         }

@@ -97,7 +97,7 @@ python3 scripts/comment_frame_report.py target/performance/comments-open.json ta
 
 Zed 的 [`editor_render`](https://github.com/zed-industries/zed/blob/954db7a35d0bb4a94def7d26c0e6d2282707d6fd/crates/benchmarks/benches/editor_render.rs)
 在测量外建好文本和窗口、聚焦编辑器，再用 `bench_renderer` 反复移动光标。
-[`BenchAppContext`](https://github.com/zed-industries/gpui/blob/66c3bc717f3930b216031296cecaadd5b5f78767/crates/gpui/src/app/bench_context.rs)
+[`BenchAppContext`](https://github.com/zed-industries/gpui/blob/1d0324f0ad2f57579df13f097c7cf337ffb16bc5/crates/gpui/src/app/bench_context.rs)
 使用无桌面窗口的测试平台、真实线程调度和平台字体，向 Criterion 汇总绘制与提交事件；有离屏渲染器时也可以提交场景。
 这里同样用平台字体和真实视图，但用 `HeadlessAppContext` 逐步推进测试时钟，保留**每一次**绘制。
 GPUI 的 `FrameTimingCollector` 现在跟随测试时钟，单次绘制期间时钟不前进。
