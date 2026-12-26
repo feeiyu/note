@@ -173,7 +173,7 @@ fn replace_bundle(package: &Path, app: &Path) -> Result<()> {
         .args(["detach", "-force"])
         .arg(mount.path()))
     {
-        mount.keep();
+        let _ = mount.keep();
         return Err(error);
     }
     result?;
