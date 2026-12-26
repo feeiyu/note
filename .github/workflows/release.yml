@@ -16,16 +16,14 @@ defaults:
   run:
     shell: bash
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-
 jobs:
   validate:
     runs-on: ubuntu-24.04
     outputs:
       channel: ${{ steps.release.outputs.channel }}
-      matrix: ${{ steps.release.outputs.matrix }}
+      native: ${{ steps.release.outputs.native }}
+      cross: ${{ steps.release.outputs.cross }}
+      package: ${{ steps.release.outputs.package }}
       assets: ${{ steps.release.outputs.assets }}
     steps:
       - uses: actions/checkout@v4
@@ -58,17 +56,47 @@ jobs:
           python -m unittest discover -s scripts -p 'test_package_release.py'
           python -m unittest discover -s scripts -p 'test_install_linux.py'
 
-  build:
+  build_native:
     needs: validate
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
+      matrix:
+        include: ${{ fromJSON(needs.validate.outputs.native) }}
+    uses: ./.github/workflows/build_native.yaml
+    with:
+      target: ${{ matrix.target }}
+      os: ${{ matrix.os }}
+      channel: ${{ needs.validate.outputs.channel }}
+
+  build_cross:
+    needs: validate
+    if: needs.validate.outputs.cross != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.validate.outputs.cross) }}
+    uses: ./.github/workflows/build_cross.yaml
+    with:
+      target: ${{ matrix.target }}
+      channel: ${{ needs.validate.outputs.channel }}
+
+  package:
+    needs: [validate, build_native, build_cross]
+    # Only --native may skip the cross build.
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && needs.build_native.result == 'success' &&
+      (needs.build_cross.result == 'success' ||
+       (needs.validate.outputs.cross == '[]' && needs.build_cross.result == 'skipped'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.validate.outputs.package) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       TARGET: ${{ matrix.target }}
+      TAG: ${{ github.ref_name }}
       NOTE_RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,37 +104,51 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Linux dependencies
+      - name: Install Linux packaging tools and runtime libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake pkg-config \
-            libfontconfig1-dev libfreetype6-dev libglib2.0-dev libssl-dev \
-            libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
-            libvulkan-dev dpkg-dev rpm
-      - name: Check Apple shader compiler
-        if: runner.os == 'macOS'
-        run: |
-          xcodebuild -version
-          xcrun --sdk macosx --find metal
-      - name: Install pinned Rust toolchain
-        run: |
-          rustup show active-toolchain
-          rustup target add "$TARGET"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
+          sudo apt-get install -y dpkg-dev rpm libfontconfig1 libfreetype6 libglib2.0-0 \
+            libwayland-client0 libwayland-cursor0 libx11-xcb1 libxkbcommon-x11-0 libvulkan1
       - name: Test build channel identity and updater
         run: cargo test --locked -p release_channel -p auto_update
-      - name: Build release binary
-        run: cargo build --locked --release -p note --target "$TARGET"
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release
+      - name: Restore executable permissions lost in artifact transfer
+        if: runner.os != 'Windows'
+        run: chmod +x "target/$TARGET/release/note"
       - name: Check Linux shared libraries
         if: runner.os == 'Linux'
         run: |
           ldd "target/$TARGET/release/note" | tee dependencies.txt
           if grep -q 'not found' dependencies.txt; then exit 1; fi
-      - name: Package
-        run: python scripts/package_release.py package --tag "$GITHUB_REF_NAME" --target "$TARGET"
+      - name: Check Mac architecture and deployment target
+        if: runner.os == 'macOS'
+        run: |
+          binary="target/$TARGET/release/note"
+          test "$(lipo -archs "$binary")" = "$(uname -m)"
+          xcrun vtool -show-build "$binary" | grep -E 'minos 11\.0(\.0)?$'
+      - name: Package for the target OS (including macOS signing and DMG creation)
+        run: python scripts/package_release.py package --tag "$TAG" --target "$TARGET"
+      - name: Verify Windows ZIP channel and startup
+        if: runner.os == 'Windows'
+        run: |
+          name="note-$TAG-$TARGET"
+          unzip "dist/$name.zip"
+          test "$(tr -d '\r' < "$name/RELEASE_CHANNEL")" = "$NOTE_RELEASE_CHANNEL"
+          exe=note.exe
+          if [[ $NOTE_RELEASE_CHANNEL == preview ]]; then exe=note-preview.exe; fi
+          "./$name/$exe" --version
+      - name: Verify DMG and signed app startup
+        if: runner.os == 'macOS'
+        run: |
+          name="note-$TAG-$TARGET"
+          hdiutil verify "dist/$name.dmg"
+          app=Note
+          if [[ $NOTE_RELEASE_CHANNEL == preview ]]; then app="Note Preview"; fi
+          "target/release-packages/$name/$app.app/Contents/MacOS/note" --version
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -115,7 +157,8 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [validate, build]
+    needs: [validate, package]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.package.result == 'success' }}
     runs-on: ubuntu-24.04
     env:
       ASSETS: ${{ needs.validate.outputs.assets }}

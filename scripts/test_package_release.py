@@ -1,3 +1,5 @@
+import hashlib
+import os
 import plistlib
 import shutil
 import subprocess
@@ -5,11 +7,13 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
 from package_release import (
-    TARGETS, check_version, package, release_channel, release_notes, release_plan, validate_tag,
+    TARGETS, check_version, dmg_tools, fetch_tool, package, package_targets, release_channel,
+    release_notes, release_plan, validate_tag,
 )
 
 
@@ -47,7 +51,7 @@ class ReleaseTests(unittest.TestCase):
 
     def init_repo(self):
         self.git("init", "-q")
-        self.git("commit", "--allow-empty", "-m", "Commit", "-m", "Build-macOS: true")
+        self.git("commit", "--allow-empty", "-m", "Commit", "-m", "Build-macOS: true\nBuild-Mode: native")
 
     def test_version_order_and_preview_promotion(self):
         self.init_repo()
@@ -73,18 +77,25 @@ class ReleaseTests(unittest.TestCase):
         arm = "aarch64-apple-darwin"
         intel = "x86_64-apple-darwin"
         for tag, channel in (("v0.1.0", "stable"), ("v0.1.0-pre", "preview")):
-            for mac in ("false", "true"):
-                with self.subTest(tag=tag, mac=mac):
-                    self.git("tag", "-a", tag, "-m", f"Note {tag}", "-m", f"Build-macOS: {mac}")
-                    builds = [{"os": "ubuntu-22.04", "target": linux},
-                              {"os": "windows-2022", "target": windows}]
+            for mac, mode in product(("false", "true"), ("cross", "native")):
+                with self.subTest(tag=tag, mac=mac, mode=mode):
+                    self.git("tag", "-a", tag, "-m", f"Note {tag}", "-m", f"Build-macOS: {mac}",
+                             "-m", f"Build-Mode: {mode}")
+                    packages = [{"os": "ubuntu-22.04", "target": linux},
+                                {"os": "windows-2022", "target": windows}]
                     assets = [f"note-{tag}-{linux}.deb", f"note-{tag}-{linux}.rpm",
                               f"note-{tag}-{windows}.zip"]
                     if mac == "true":
-                        builds.extend([{"os": "macos-15", "target": arm},
-                                       {"os": "macos-15-intel", "target": intel}])
+                        packages.extend([{"os": "macos-15", "target": arm},
+                                         {"os": "macos-15-intel", "target": intel}])
                         assets.extend([f"note-{tag}-{arm}.dmg", f"note-{tag}-{intel}.dmg"])
-                    self.assertEqual(release_plan(tag, self.root), (channel, {"include": builds}, assets))
+                    cross = [windows, arm, intel] if mac == "true" else [windows]
+                    matrices = {
+                        "native": packages if mode == "native" else packages[:1],
+                        "cross": [] if mode == "native" else cross,
+                        "package": packages,
+                    }
+                    self.assertEqual(release_plan(tag, self.root), (channel, matrices, assets))
                     self.git("tag", "-d", tag)
 
     def test_legacy_tags_ignore_commit_message_and_default_to_no_mac(self):
@@ -92,9 +103,25 @@ class ReleaseTests(unittest.TestCase):
         self.git("tag", "v0.1.0")
         self.git("tag", "-a", "v0.1.0-pre", "-m", "Note v0.1.0-pre")
         for tag in ("v0.1.0", "v0.1.0-pre"):
-            _, matrix, assets = release_plan(tag, self.root)
-            self.assertEqual(len(matrix["include"]), 2)
+            _, matrices, assets = release_plan(tag, self.root)
+            self.assertEqual(len(matrices["package"]), 2)
+            self.assertEqual(matrices["cross"], ["x86_64-pc-windows-msvc"])
             self.assertFalse(any(asset.endswith(".dmg") for asset in assets))
+
+    def test_native_plan_outputs_empty_cross_list_for_ci(self):
+        self.init_repo()
+        self.git("tag", "-a", "v0.1.0", "-m", "Build-Mode: native")
+        script = Path(__file__).with_name("package_release.py")
+        (self.root / "scripts").mkdir()
+        for name in (script.name, "install_linux.py"):
+            shutil.copyfile(script.with_name(name), self.root / "scripts" / name)
+        output = subprocess.check_output(
+            [sys.executable, f"scripts/{script.name}", "plan", "--tag", "v0.1.0"],
+            cwd=self.root, text=True,
+        )
+        values = dict(line.split("=", 1) for line in output.splitlines())
+        self.assertEqual(values["cross"], "[]")
+        self.assertEqual(values["native"], values["package"])
 
     def test_invalid_platform_options_fail_before_building(self):
         self.init_repo()
@@ -104,6 +131,15 @@ class ReleaseTests(unittest.TestCase):
                        "Build-macOS: true\nBuild-macOS: true",
                        "Build-macOS: false\nBuild-macOS: true"):
             with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Build-macOS"):
+                self.git("tag", "-a", "v0.1.0", "-m", "Note", "-m", option)
+                release_plan("v0.1.0", self.root)
+            self.git("tag", "-d", "v0.1.0")
+
+    def test_invalid_build_modes_fail_before_building(self):
+        self.init_repo()
+        for option in ("Build-Mode: auto", "Build-Mode:", "Build-Mode=native", "build-mode: native",
+                       "Build-Mode: cross\nBuild-Mode: cross", "Build-Mode: native\nBuild-Mode: cross"):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Build-Mode"):
                 self.git("tag", "-a", "v0.1.0", "-m", "Note", "-m", option)
                 release_plan("v0.1.0", self.root)
             self.git("tag", "-d", "v0.1.0")
@@ -174,6 +210,150 @@ class ReleaseTests(unittest.TestCase):
     def test_missing_binary(self):
         with self.assertRaises(FileNotFoundError):
             package("v0.1.0", next(iter(TARGETS)), self.root)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires a Linux host")
+    def test_build_all_uses_ci_scripts_and_checksums_only_requested_packages(self):
+        dist = self.root / "dist"
+        dist.mkdir()
+        (dist / "old.zip").write_bytes(b"old")
+
+        def fake_package(tag, target, root):
+            outputs = []
+            for ext in TARGETS[target].extensions:
+                path = root / "dist" / f"note-{tag}-{target}.{ext}"
+                path.write_bytes(target.encode())
+                outputs.append(path)
+            return outputs
+
+        with (
+            patch("package_release.subprocess.check_output", return_value="x86_64-unknown-linux-gnu\n"),
+            patch("package_release.subprocess.run") as run,
+            patch("package_release.package", side_effect=fake_package),
+        ):
+            outputs = package_targets("v0.1.0-pre", "all", build=True, root=self.root)
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ["bash", "scripts/build_native.sh", "x86_64-unknown-linux-gnu"],
+            ["bash", "scripts/build_cross.sh", "x86_64-pc-windows-msvc"],
+            ["bash", "scripts/build_cross.sh", "aarch64-apple-darwin"],
+            ["bash", "scripts/build_cross.sh", "x86_64-apple-darwin"],
+        ])
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["env"]["NOTE_RELEASE_CHANNEL"], "preview")
+            self.assertTrue(call.kwargs["check"])
+        self.assertEqual(len(outputs), 6)
+        self.assertEqual(outputs[-1], dist / "SHA256SUMS")
+        self.assertEqual(outputs[-1].read_text().splitlines(), [
+            f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}" for path in outputs[:-1]
+        ])
+
+    def test_failed_build_never_packages_an_old_binary(self):
+        target = "x86_64-pc-windows-msvc"
+        self.binary(target)
+        with (
+            patch("package_release.subprocess.check_output", return_value=target),
+            patch("package_release.subprocess.run", side_effect=subprocess.CalledProcessError(1, "build")),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            package_targets("v0.1.0", target, build=True, root=self.root)
+        self.assertFalse((self.root / "dist").exists())
+
+    @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "Linux x64 cross builds")
+    def test_cross_build_rejects_unapproved_sdks_before_setup(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        script = scripts / "build_cross.sh"
+        shutil.copyfile(Path(__file__).with_name(script.name), script)
+        for target, extra, expected in (
+            ("x86_64-pc-windows-msvc", {}, "NOTE_XWIN_AUTHORIZED"),
+            ("aarch64-apple-darwin", {"SDKROOT": "/custom.sdk"}, "NOTE_MACOS_SDK_AUTHORIZED"),
+            ("x86_64-apple-darwin", {"SDKROOT": "/custom.sdk"}, "NOTE_MACOS_SDK_AUTHORIZED"),
+        ):
+            with self.subTest(target=target):
+                result = subprocess.run(
+                    ["bash", script, target], text=True, capture_output=True,
+                    env={"PATH": os.environ["PATH"], "NOTE_RELEASE_CHANNEL": "preview", **extra},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse((self.root / "target").exists())
+
+    @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "Linux x64 cross builds")
+    def test_open_sdk_download_is_pinned_and_fails_closed(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        script = scripts / "build_cross.sh"
+        shutil.copyfile(Path(__file__).with_name(script.name), script)
+        # Stop at the download boundary: no real compiler, SDK or network needed.
+        for command, body in {
+            "clang": "echo 18.1.3",
+            "clang++": "exit 1",
+            "llvm-ar": "exit 1",
+            "llvm-readobj": "exit 1",
+            "rustc": "echo /nonexistent",
+            "curl": 'echo "$@" >&2; echo corrupt > "${!#}"',
+        }.items():
+            path = scripts / command
+            path.write_text(f"#!/bin/bash\n{body}\n")
+            path.chmod(0o755)
+        result = subprocess.run(
+            ["bash", script, "aarch64-apple-darwin"], text=True, capture_output=True,
+            env={"PATH": f"{scripts}:{os.environ['PATH']}", "NOTE_RELEASE_CHANNEL": "stable",
+                 "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS": "--sysroot=/test"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("github.com/tpoechtrager/osxcross-open-sdk/releases/", result.stderr)
+        self.assertNotIn("macosx-sdks", result.stderr)
+        self.assertEqual(list((self.root / "target/release-tools").iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux DMG tools only")
+    def test_dmg_tools_prefer_existing_commands(self):
+        with (
+            patch("package_release.shutil.which", side_effect=lambda name: f"/custom/{name}"),
+            patch("package_release.subprocess.check_output", return_value="go version go1.24.1 linux/amd64"),
+            patch("package_release.subprocess.run") as run,
+        ):
+            tools = dmg_tools(self.root)
+        self.assertEqual(tools["rcodesign"], "/custom/rcodesign")
+        self.assertEqual(tools["go"], "/custom/go")
+        self.assertEqual(tools["fsck"], "/custom/fsck.hfsplus")
+        run.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "Linux x64 DMG tools")
+    def test_dmg_tools_provision_missing_commands_and_old_go(self):
+        with (
+            patch("package_release.shutil.which", side_effect=lambda name: "/usr/bin/go" if name == "go" else None),
+            patch("package_release.subprocess.check_output", return_value="go version go1.22.0 linux/amd64"),
+            patch("package_release.fetch_tool", side_effect=lambda *args: args[-1]) as fetch,
+            patch("package_release.deb_tool", side_effect=lambda *args: args[-1]) as deb,
+        ):
+            tools = dmg_tools(self.root)
+        self.assertEqual(tools, {"go": "bin/go", "rcodesign": "rcodesign", "fsck": "fsck.hfsplus",
+                                 "dmg2img": "dmg2img"})
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual({c.args[1] for c in deb.call_args_list}, {"hfsprogs", "dmg2img"})
+
+    def test_tool_digest_mismatch_never_extracts_or_caches(self):
+        def corrupt_download(args, **kwargs):
+            self.assertEqual(args[0], "curl")
+            Path(args[-1]).write_bytes(b"corrupt")
+
+        cache = self.root / "tools"
+        cache.mkdir()
+        with patch("package_release.subprocess.run", side_effect=corrupt_download):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                fetch_tool(cache, "https://example.invalid/tool", "0" * 64, "tool")
+        self.assertEqual(list(cache.iterdir()), [])
+
+    @patch("package_release.sys.platform", "linux")
+    def test_local_mac_packaging_does_not_invoke_apple_tools(self):
+        target = "aarch64-apple-darwin"
+        self.binary(target)
+        with patch("package_release.linux_dmg") as dmg:
+            output, = package("v0.1.0-pre", target, self.root)
+        app, path = dmg.call_args.args
+        self.assertEqual(app.name, "Note Preview.app")
+        self.assertEqual(path, output)
+        self.assertEqual((app / "Contents/MacOS/note").read_bytes(), b"test executable")
 
     def test_windows_archive(self):
         target = "x86_64-pc-windows-msvc"
@@ -248,6 +428,7 @@ class ReleaseTests(unittest.TestCase):
                 package("v0.1.0", target, self.root)
         self.assertFalse((self.root / "target/release-packages").exists())
 
+    @patch("package_release.sys.platform", "darwin")
     def test_macos_bundle(self):
         for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
             self.binary(target)
@@ -265,6 +446,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][-1], str(output))
             self.assertTrue(run.call_args.kwargs["check"])
 
+    @patch("package_release.sys.platform", "darwin")
     def test_preview_macos_bundle(self):
         for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
             self.binary(target)

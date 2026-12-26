@@ -22,6 +22,7 @@ XKB、Wayland/X11 开发库等）和 Vulkan 驱动。文件选择器使用系统
 [`Cargo.toml`](../Cargo.toml) 中的 `gpui` 和 `gpui_platform` 固定到独立仓库
 [`zed-industries/gpui`](https://github.com/zed-industries/gpui) 的同一提交。
 更新时保持两者一致并保留 `Cargo.lock`；首次构建需要联网获取 Git 依赖。
+交叉编译还要核对 GPUI 预编译 Shader 的输入摘要和压缩包校验值，详见[发布说明](releases.md#cross-builds)。
 Linux 使用上游 wgpu 的设备丢失恢复流程，但不能保证所有 GPU 挂起都可恢复。
 选择设备及恢复日志输出到 stderr，可用以下方式增加诊断信息：
 

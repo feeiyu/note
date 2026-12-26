@@ -1,11 +1,15 @@
-"""Validate tag versions and package the already-built Note executable."""
+"""Plan a Note release or build and package one or all release targets."""
 
 import argparse
+import hashlib
 import json
+import os
 import plistlib
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -79,7 +83,7 @@ def release_channel(tag, root=ROOT):
     return "preview" if tag.endswith("-pre") else "stable"
 
 
-def build_macos(tag, root):
+def build_options(tag, root):
     # A lightweight tag's contents are the commit message, not release options.
     contents = subprocess.check_output(
         ["git", "tag", "--list", tag, "--format=%(objecttype)%0a%(contents)"],
@@ -87,28 +91,38 @@ def build_macos(tag, root):
     )
     kind, _, message = contents.partition("\n")
     if kind == "commit":
-        return False
-    if kind != "tag":
+        message = ""
+    elif kind != "tag":
         raise ValueError(f"Missing or invalid release tag: {tag}")
-    options = [line.strip() for line in message.splitlines()
-               if re.match(r"\s*Build-macOS\b", line, re.IGNORECASE)]
-    if not options:
-        return False
-    if len(options) != 1 or options[0] not in ("Build-macOS: true", "Build-macOS: false"):
-        raise ValueError("Expected exactly one Build-macOS: true or Build-macOS: false")
-    return options[0] == "Build-macOS: true"
+
+    def option(name, default, alternative):
+        lines = [line.strip() for line in message.splitlines()
+                 if re.match(rf"\s*{name}\b", line, re.IGNORECASE)]
+        if not lines:
+            return default
+        if len(lines) != 1 or lines[0] not in (f"{name}: {default}", f"{name}: {alternative}"):
+            raise ValueError(f"Expected exactly one {name}: {default} or {name}: {alternative}")
+        return lines[0].split(": ")[1]
+
+    return option("Build-macOS", "false", "true") == "true", option("Build-Mode", "cross", "native")
 
 
 def release_plan(tag, root=ROOT):
     channel = release_channel(tag, root)
-    macos = build_macos(tag, root)
-    builds, assets = [], []
+    macos, mode = build_options(tag, root)
+    native, cross, packages, assets = [], [], [], []
     for target, spec in TARGETS.items():
         if spec.platform == "macos" and not macos:
             continue
-        builds.append({"os": spec.runner, "target": target})
+        # Every binary is verified and packaged on its target OS, regardless of build host.
+        job = {"target": target, "os": spec.runner}
+        packages.append(job)
+        if spec.platform == "linux" or mode == "native":
+            native.append(job)
+        else:
+            cross.append(target)
         assets.extend(f"note-{tag}-{target}.{ext}" for ext in spec.extensions)
-    return channel, {"include": builds}, assets
+    return channel, {"native": native, "cross": cross, "package": packages}, assets
 
 
 def note_entries(path, body, headings, empty):
@@ -217,6 +231,132 @@ def linux_packages(stage, dist, binary, icons, notices, channel, version):
     return deb, rpm
 
 
+def fetch_tool(cache, url, sha256, executable):
+    """Extract a pinned Linux distribution into the project, never into /usr."""
+    destination = cache / sha256
+    if not (destination / executable).is_file():
+        with tempfile.TemporaryDirectory(dir=cache) as directory:
+            work = Path(directory)
+            archive = work / "tool.tar.gz"
+            subprocess.run([
+                "curl", "-fsSL", "--proto", "=https", "--retry", "3", "--retry-all-errors",
+                url, "-o", archive,
+            ], check=True)
+            with archive.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != sha256:
+                    raise ValueError(f"Incorrect SHA-256 for {url}")
+            unpack = work / "unpack"
+            unpack.mkdir()
+            subprocess.run(["tar", "-xzf", archive, "-C", unpack, "--strip-components=1"], check=True)
+            if not os.access(unpack / executable, os.X_OK):
+                raise ValueError(f"Missing executable {executable} in {url}")
+            unpack.rename(destination)
+    return destination / executable
+
+
+def deb_tool(cache, package_name, executable):
+    """Use authenticated distro packages without installing them system-wide."""
+    destination = cache / package_name
+    paths = [Path(folder) / executable for folder in ("usr/bin", "usr/sbin", "sbin")]
+    if not destination.exists():
+        if not shutil.which("apt-get") or not shutil.which("dpkg-deb"):
+            raise ValueError(f"Install {package_name} to provide {executable} on this host")
+        with tempfile.TemporaryDirectory(dir=cache) as directory:
+            work = Path(directory)
+            subprocess.run(["apt-get", "download", package_name], cwd=work, check=True)
+            archive, = work.glob("*.deb")
+            subprocess.run(["dpkg-deb", "-x", archive, work / "unpack"], check=True)
+            (work / "unpack").rename(destination)
+    for path in paths:
+        if os.access(destination / path, os.X_OK):
+            return destination / path
+    raise ValueError(f"Cannot find {executable} in {package_name}")
+
+
+def dmg_tools(root):
+    cache = root / "target/release-tools"
+    cache.mkdir(parents=True, exist_ok=True)
+    go = shutil.which("go")
+    if go:
+        version = subprocess.check_output([go, "version"], text=True)
+        match = re.search(r"\bgo(\d+)\.(\d+)", version)
+        if match and tuple(map(int, match.groups())) < (1, 24):
+            go = None
+    if os.uname().machine != "x86_64" and (not go or not shutil.which("rcodesign")):
+        raise ValueError("Install Go 1.24+ and rcodesign on non-x86_64 Linux hosts")
+    return {
+        "go": go or fetch_tool(
+            cache, "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
+            "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91", "bin/go",
+        ),
+        "rcodesign": shutil.which("rcodesign") or fetch_tool(
+            cache, "https://github.com/indygreg/apple-platform-rs/releases/download/"
+            "apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz",
+            "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002", "rcodesign",
+        ),
+        "dmg2img": shutil.which("dmg2img") or deb_tool(cache, "dmg2img", "dmg2img"),
+        "fsck": shutil.which("fsck.hfsplus") or deb_tool(cache, "hfsprogs", "fsck.hfsplus"),
+    }
+
+
+def build_mkdmg(work, go):
+    """Build the pinned Linux DMG writer in a private copy, not the Go cache."""
+    module = "github.com/leaanthony/dmg@v0.0.0-20260731075144-3d3581c3dfa3"
+    info = json.loads(subprocess.check_output([go, "mod", "download", "-json", module], cwd=work))
+    if info["Sum"] != "h1:3Fl7lHp9ImQU4Y/0QtO7B/vjlMPKaD6fxgzJ/QZz6Xg=":
+        raise ValueError("Unexpected mkdmg module checksum")
+    with zipfile.ZipFile(info["Zip"]) as archive:
+        archive.extractall(work)
+    source = work / module
+    # Upstream sets the file-only thread flag on HFS+ folder records.
+    # fsck.hfsplus rejects those volumes. Remove this fix when updating the pin.
+    structures = source / "hfsplus/structures.go"
+    code = structures.read_text()
+    folder = "be.PutUint16(data[0:2], recFolder)\n\tbe.PutUint16(data[2:4], flagThreadExists)"
+    if code.count(folder) != 1:
+        raise ValueError("Unexpected mkdmg folder record format")
+    structures.write_text(code.replace(folder, folder.replace("flagThreadExists", "0")))
+    tool = work / "mkdmg"
+    subprocess.run([go, "build", "-mod=readonly", "-o", tool, "./cmd/mkdmg"], cwd=source, check=True)
+    return tool
+
+
+def linux_dmg(app, output):
+    """Local Linux packaging only. CI signs and packages on native macOS."""
+    tools = dmg_tools(output.parent.parent)
+    subprocess.run([tools["rcodesign"], "sign", "-C", "/dev/null", app], check=True)
+    # rcodesign 0.29's verify expects CMS data even for ad-hoc signatures.
+    contents = app / "Contents"
+    signature = subprocess.check_output([
+        tools["rcodesign"], "print-signature-info", "-C", "/dev/null", contents / "MacOS/note",
+    ], text=True)
+    if "CodeSignatureFlags(ADHOC)" not in signature:
+        raise ValueError(f"Missing ad-hoc signature on {app}")
+    for slot, path in (("Info (1)", "Info.plist"), ("Resources (3)", "_CodeSignature/CodeResources")):
+        digest = hashlib.sha256((contents / path).read_bytes()).hexdigest()
+        if f"{slot}: {digest}" not in signature:
+            raise ValueError(f"Incorrect signature digest for {path}")
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        work = Path(directory)
+        tool = build_mkdmg(work, tools["go"])
+        dmg = work / output.name
+        config = work / "volume.json"
+        config.write_text(json.dumps({
+            "volume_name": app.stem,
+            "output": str(dmg),
+            "files": {item.name: str(item) for item in app.parent.iterdir()},
+            "applications_symlink": True,
+            "volume_icon": str(app / "Contents/Resources/note.icns"),
+            "window": {"x": 140, "y": 120, "width": 800, "height": 480},
+            "icon": {"size": 80, "text_size": 12, "grid_space": 120},
+        }))
+        subprocess.run([tool, "-config", config], check=True)
+        image = work / "volume.hfs"
+        subprocess.run([tools["dmg2img"], "-s", dmg, image], check=True)
+        subprocess.run([tools["fsck"], "-fn", image], check=True)
+        dmg.replace(output)
+
+
 def package(tag, target, root=ROOT):
     version = validate_tag(tag, root)
     channel = release_channel(tag, root)
@@ -269,15 +409,19 @@ def package(tag, target, root=ROOT):
                 "LSMinimumSystemVersion": "11.0",
                 "NSHighResolutionCapable": True,
             }, stream)
+        output = dist / (name + ".dmg")
+        if sys.platform == "linux":
+            linux_dmg(app, output)
+            return (output,)
         # Ad-hoc signing enables local execution, but is not Developer ID signing.
         subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
         subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
         (stage / "Applications").symlink_to("/Applications")
         subprocess.run([
             "hdiutil", "create", "-volname", app_name, "-srcfolder", str(stage),
-            "-ov", "-format", "UDZO", str(dist / (name + ".dmg")),
+            "-ov", "-format", "UDZO", str(output),
         ], check=True)
-        return (dist / (name + ".dmg"),)
+        return (output,)
     shutil.copy2(binary, stage / (executable_name + ".exe"))
     shutil.copy2(icons / "note.ico", stage / "note.ico")
     output = dist / (name + ".zip")
@@ -291,13 +435,46 @@ def package(tag, target, root=ROOT):
     return (output,)
 
 
+def package_targets(tag, target, *, build=False, root=ROOT):
+    channel = release_channel(tag, root)
+    targets = list(TARGETS) if target == "all" else [target]
+    if target == "all" and (sys.platform != "linux" or os.uname().machine != "x86_64"):
+        raise ValueError("Packaging all targets requires a Linux x86_64 host")
+    if build:
+        host = subprocess.check_output(
+            ["rustc", "--print", "host-tuple"], cwd=root, text=True,
+        ).strip()
+        for triple in targets:
+            script = "build_native.sh" if triple == host else "build_cross.sh"
+            subprocess.run(
+                ["bash", f"scripts/{script}", triple], cwd=root, check=True,
+                env={**os.environ, "NOTE_RELEASE_CHANNEL": channel},
+            )
+    outputs = [path for triple in targets for path in package(tag, triple, root)]
+    if target == "all":
+        checksums = root / "dist/SHA256SUMS"
+        lines = []
+        for path in outputs:
+            with path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            lines.append(f"{digest}  {path.name}\n")
+        checksums.write_text("".join(lines))
+        outputs.append(checksums)
+    return outputs
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check-version", "validate", "channel", "plan", "notes", "package"))
+    parser.add_argument("command", choices=(
+        "check-version", "validate", "channel", "plan", "notes", "package",
+    ))
     parser.add_argument("--tag", required=True)
     parser.add_argument("--remote")
-    parser.add_argument("--target", choices=TARGETS)
+    parser.add_argument("--target", choices=[*TARGETS, "all"], help="Rust target or all (Linux host)")
+    parser.add_argument("--build", action="store_true", help="Compile before packaging using the CI scripts")
     args = parser.parse_args()
+    if args.build and args.command != "package":
+        parser.error("--build is only valid with package")
     if args.command == "check-version":
         if not args.remote:
             parser.error("check-version requires --remote")
@@ -307,16 +484,21 @@ def main():
     elif args.command == "channel":
         print(release_channel(args.tag))
     elif args.command == "plan":
-        channel, matrix, assets = release_plan(args.tag)
+        channel, matrices, assets = release_plan(args.tag)
         print(f"channel={channel}")
-        print(f"matrix={json.dumps(matrix)}")
+        for name, jobs in matrices.items():
+            print(f"{name}={json.dumps(jobs)}")
         print(f"assets={' '.join(assets)}")
     elif args.command == "notes":
         print(release_notes(args.tag))
     else:
         if not args.target:
             parser.error("package requires --target")
-        print(*package(args.tag, args.target), sep="\n")
+        try:
+            outputs = package_targets(args.tag, args.target, build=args.build)
+        except (ValueError, FileNotFoundError, subprocess.CalledProcessError) as error:
+            parser.error(str(error))
+        print(*outputs, sep="\n")
 
 
 if __name__ == "__main__":

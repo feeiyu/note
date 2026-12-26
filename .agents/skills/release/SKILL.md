@@ -1,16 +1,17 @@
 ---
 name: release
-description: Publish Note with /release <tag> [--mac]. Use only on explicit invocation. vA.B.C publishes Stable and vA.B.C-pre publishes Preview; --mac adds both macOS architectures.
+description: Publish Note with /release <tag> [--mac] [--native]. Use only on explicit invocation. vA.B.C publishes Stable and vA.B.C-pre publishes Preview; --mac adds both macOS architectures. Cross-compile by default; --native builds on each target OS.
 disable-model-invocation: true
 ---
 
-# Publish Note: `/release <tag> [--mac]`
+# Publish Note: `/release <tag> [--mac] [--native]`
 
 ## Scope and authorization
 
-- Only an explicit `/release <tag> [--mac]` authorizes the version commit, annotated tag and push described here. Creating or editing this skill does not authorize a release.
+- Only an explicit `/release <tag> [--mac] [--native]` authorizes the version commit, annotated tag and push described here. Creating or editing this skill does not authorize a release.
 - Require exactly one literal tag `vA.B.C` (Stable) or `vA.B.C-pre` (Preview), with decimal components and no leading zeroes except `0`. Reject missing tags, unknown arguments and duplicate flags before making changes. Never guess, increment or normalize the requested tag.
 - Always build Linux and Windows. Set `<mac>` to `true` only with `--mac` (both Apple Silicon and Intel), otherwise `false` for either channel.
+- Set `<mode>` to `cross` by default or `native` with `--native`. Accept either flag order. Linux always builds natively. `--native` changes how Windows and any requested Macs build, never which packages ship.
 - Work only in the thread's attached Note worktree. Do not edit the original checkout or publish unrelated changes.
 - State the tag, channel, selected platforms and automatic GitHub publication by `.github/workflows/release.yml` before pushing.
 - Do not force-push, replace/delete a published tag, rewrite history, or bypass branch protection.
@@ -22,13 +23,14 @@ disable-model-invocation: true
 3. Inspect remotes and verify the GitHub destination (currently `origin`, `feeiyu/note`). Never publish through a `local` backlink. Query the verified remote's default branch unless the user specified a target.
 4. Fetch the target and tags without force, and query `git ls-remote --tags <remote>` for the current remote tags. Stop on fetch errors or tag conflicts.
 5. Require the current branch to be the target and HEAD to equal the fetched remote target. Use fully qualified refs such as `refs/remotes/origin/main` to avoid ambiguity with local branch names. If the branch differs, the checkout is behind/diverged, or there are unpushed commits, stop and ask how to handle them; do not silently publish them.
-6. Record the original HEAD, remote target SHA, remote URL, target branch, and current Note version.
+6. For `cross` only, verify the GitHub repository variable `NOTE_XWIN_AUTHORIZED=true` before editing. If missing or unverifiable, stop and ask about Microsoft SDK authorization or an explicit `--native` invocation. Never grant consent, change CI settings or switch modes automatically. Both Macs use the open SDK on GitHub-hosted Ubuntu; no self-hosted runner or Apple SDK provisioning is required (see `docs/releases.md#cross-builds`).
+7. Record the original HEAD, remote target SHA, remote URL, target branch, and current Note version.
 
 ## Verify the requested version
 
 1. Check for a local `refs/tags/<tag>` collision. Run `python3 scripts/package_release.py check-version --tag <tag> --remote <remote>` before editing. Stop on any collision, downgrade or error. Do not substitute a different tag.
 2. Use the printed `A.B.C` for Cargo. The tag must sort above all matching remote tags numerically, with Preview before Stable for the same number. For example, `v0.3.6` may follow `v0.3.6-pre`, never the reverse. Major and minor jumps are allowed.
-3. State the previous tag, requested tag, package version, channel, platforms, remote and target before editing.
+3. State the previous tag, requested tag, package version, channel, platforms, build mode, remote and target before editing.
 
 ## Prepare the release notes
 
@@ -65,11 +67,11 @@ disable-model-invocation: true
 3. Create an annotated tag on that exact commit:
 
    ```sh
-   GIT_EDITOR=true git tag -a <tag> <commit-sha> -m "Note <tag>" -m "Build-macOS: <mac>"
+   GIT_EDITOR=true git tag -a <tag> <commit-sha> -m "Note <tag>" -m "Build-macOS: <mac>" -m "Build-Mode: <mode>"
    python3 scripts/package_release.py plan --tag <tag>
    ```
 
-   Verify that the plan matches the requested channel and platforms: two runners and three packages by default, four runners and five packages with `--mac`. Stop before pushing on any mismatch.
+   Verify the channel, platforms and mode: two targets and three packages by default, four targets and five packages with `--mac`. Linux must be in `native`. Windows and the requested Macs must be in `cross` unless `--native` puts them all in `native` and leaves `cross` empty. Check that `package` lists each selected target exactly once on its own OS. Stop before pushing on any mismatch.
 
 4. Push the version commit and this one tag atomically:
 
@@ -84,4 +86,4 @@ disable-model-invocation: true
 
 ## Report
 
-Summarize in a Markdown table: comparison base, package version, tag, channel, platforms, commit SHA, remote/target, validation results, branch/tag verification, workflow status and Release URL. On failure, report the stopping point and any retained local commit/tag without claiming publication succeeded.
+Summarize in a Markdown table: comparison base, package version, tag, channel, platforms, build mode, commit SHA, remote/target, validation results, branch/tag verification, workflow status and Release URL. On failure, report the stopping point and any retained local commit/tag without claiming publication succeeded.

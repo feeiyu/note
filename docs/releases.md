@@ -3,22 +3,27 @@
 The [release workflow](../.github/workflows/release.yml) follows Zed's
 [release pipeline](https://github.com/zed-industries/zed/blob/main/.github/workflows/release.yml):
 tag-triggered platform builds, separate packaging, artifact collection, then
-release upload. It uses GitHub-hosted runners rather than Zed's private runners
-and signing infrastructure. Native dependency requirements were checked against
-the Zed revision pinned in `Cargo.toml`.
+release upload. Linux builds natively on Ubuntu 22.04. By default Windows and
+any requested Macs [cross-compile on Linux](#cross-builds) and run native
+verification before publication. Use `--native` to build on each target OS.
 
 ## Publish
 
 Use the [release skill](../.agents/skills/release/SKILL.md) with an explicit
-tag: `/release <tag> [--mac]`. This **pushes the version commit and tag** and
+tag: `/release <tag> [--mac] [--native]`. This **pushes the version commit and tag** and
 starts automatic publication. It never chooses a version for you.
 
-| Example | Channel | Platforms |
-| --- | --- | --- |
-| `/release v0.3.6-pre` | Preview (prerelease, never Latest) | Linux, Windows |
-| `/release v0.3.6-pre --mac` | Preview | Linux, Windows, both macOS architectures |
-| `/release v0.3.6` | Stable | Linux, Windows |
-| `/release v0.3.6 --mac` | Stable | Linux, Windows, both macOS architectures |
+| Example | Channel | Platforms | Compilation |
+| --- | --- | --- | --- |
+| `/release v0.4.1-pre` | Preview (prerelease, never Latest) | Linux, Windows | Linux hosts |
+| `/release v0.4.1-pre --mac` | Preview | Linux, Windows, both Macs | Linux hosts |
+| `/release v0.4.1 --native` | Stable | Linux, Windows | Native |
+| `/release v0.4.1 --mac --native` | Stable | Linux, Windows, both Macs | Native |
+
+Both flags work independently on either channel. Without `--mac`, neither
+macOS architecture is built. All runners are GitHub-hosted. `--native` does
+not need the Microsoft cross-build authorization. The package names, channels
+and publication steps are identical.
 
 The tag must be `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-pre`, without
 leading zeros. Compare versions numerically across both channels, with Preview
@@ -28,7 +33,8 @@ major/minor jumps and a Stable release of the latest Preview's number.
 
 ### Manual equivalent
 
-1. Start on a clean, up-to-date target branch. Verify the remote, fetch tags
+1. Check the [cross prerequisites](#cross-builds) unless using `--native`.
+   Start on a clean, up-to-date target branch. Verify the remote, fetch tags
    and check that the requested tag is absent locally. Run
    `python3 scripts/package_release.py check-version --tag "$TAG" --remote origin`
    before editing, substituting the verified remote. This checks remote tags,
@@ -38,19 +44,30 @@ major/minor jumps and a Stable release of the latest Preview's number.
    Prepare [release notes](#release-notes) for the exact tag, run the skill's
    checks, and commit the notes and any version changes.
 3. Recheck the remote branch and version. Create an annotated tag with a
-   `Build-macOS` trailer and inspect the plan **before** pushing. For example,
+   `Build-macOS` and `Build-Mode` options and inspect the plan **before** pushing. For example,
    with `TAG` set to the requested tag, on `main` with `origin` verified:
 
    ```sh
-   git tag -a "$TAG" -m "Note $TAG" -m "Build-macOS: false"
+   git tag -a "$TAG" -m "Note $TAG" -m "Build-macOS: false" -m "Build-Mode: cross"
    python3 scripts/package_release.py plan --tag "$TAG"
    git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG:refs/tags/$TAG"
    ```
 
-`--mac` writes `Build-macOS: true` instead. Missing trailers and lightweight
-tags default to Linux and Windows only; commit messages are ignored. Duplicate
-or invalid `Build-macOS` options fail validation. The same plan selects runners
-and expected packages. No macOS runner starts unless requested.
+`--mac` writes `Build-macOS: true`; `--native` writes `Build-Mode: native`.
+Missing options default to `false` and `cross`, respectively. Lightweight tags
+use both defaults; commit messages are ignored. Duplicate or invalid options
+fail validation. The plan divides targets between
+[build_native.yaml](../.github/workflows/build_native.yaml) and
+[build_cross.yaml](../.github/workflows/build_cross.yaml). Linux always uses
+`build_native.yaml`. Windows and the requested Macs use `build_cross.yaml`
+unless `--native` is set.
+
+Both build workflows only compile and upload `binary-<target>` artifacts.
+The `package` matrix in [release.yml](../.github/workflows/release.yml) runs
+on each target OS regardless of where the binary was built. It runs channel
+and updater tests, checks Linux libraries and creates DEB/RPM packages,
+creates and tests the Windows ZIP, or signs the macOS app and creates and
+verifies the DMG. Only `release-<target>` packages go to the publish job.
 
 All selected builds must succeed before publishing. The workflow creates a
 draft, uploads the packages and `SHA256SUMS`, then publishes the release.
@@ -61,16 +78,94 @@ Only the publish job has `contents: write`. The built-in `GITHUB_TOKEN` is
 sufficient; no personal token or signing secrets are needed. Repository/organization
 policy must allow Actions and release creation.
 
-The Apple Silicon build uses `macos-15`; Intel uses `macos-15-intel`.
-The `v0.0.3-pre` release was blocked by GitHub's scheduled `macos-14` runner
-brownout before the Apple Silicon job started, not by a compilation failure.
-That image retires on November 2, 2026; see the
-[runner retirement notice](https://github.com/actions/runner-images/issues/13518).
-Runner-image migration does not change the configured macOS deployment target.
-
 Use **Re-run failed jobs** after a failure, or run the workflow manually against
 the existing tag. Manual runs against branches are rejected. Existing drafts
 can be resumed; published releases are deliberately not overwritten.
+
+## Cross builds
+
+By default all application compilation runs on GitHub-hosted Ubuntu. Linux
+stays on `ubuntu-22.04` for glibc 2.35 compatibility. Windows and both Macs
+use `ubuntu-24.04` and the same Cargo toolchain as local
+builds. A failed build or verification blocks publication; CI never silently
+switches modes.
+
+| Target | Linux build host and tools | Native verification |
+| --- | --- | --- |
+| Windows x64 MSVC | `ubuntu-24.04`, Cargo + cargo-xwin | `windows-2022`: extract ZIP, check channel, run `--version` and channel/updater tests |
+| Apple Silicon | `ubuntu-24.04`, Cargo + OSXCross Open SDK + rust-lld | `macos-15`: verify architecture and deployment target, sign, create and verify DMG, run `--version` |
+| Intel Mac | `ubuntu-24.04`, same as Apple Silicon | `macos-15-intel`: same checks as Apple Silicon |
+
+Before tagging, verify the GitHub Actions repository variable
+`NOTE_XWIN_AUTHORIZED=true`. Set it only after an authorized operator has
+reviewed and accepted [Microsoft's SDK/CRT terms](https://go.microsoft.com/fwlink/?LinkId=2086102)
+for CI. Both Mac targets use the pinned open SDK with `SDKROOT` unset. They
+need neither a preinstalled Apple SDK nor `NOTE_MACOS_SDK_AUTHORIZED`.
+
+[build_cross.sh](../scripts/build_cross.sh) prepares missing Rust targets and
+SDKs. CI caches Cargo dependencies separately for each target, excluding
+`target/release-tools/` (including the Microsoft SDK and CRT). The script
+checks the executable architecture and embedded D3D11 or Metal shader bytes.
+[gpui_shaders.sh](../scripts/gpui_shaders.sh) pins and checks the official
+[GPUI shader](https://github.com/zed-industries/gpui/releases) input digests
+and archive hashes.
+Recheck both pins on GPUI upgrades.
+
+To test compilation without publishing, run [Cross build](../.github/workflows/build_cross.yaml)
+on a trusted ref and select a target and channel. This produces only the
+binary; native verification, signing, packaging and publication require the
+release workflow.
+
+## Local builds and packages
+
+On **Linux x86_64**, use the checked-out Note version with or without `-pre`.
+No Git tag, GitHub credentials or publication is involved. Install Python
+3.11+, `curl`, `tar`, `xz-utils`, `dpkg-dev` and `rpm`. Compiling also needs
+the project's Rust toolchain and [Linux build dependencies](getting-started.md).
+On Ubuntu/Debian, make sure the APT package indexes are current.
+
+For Windows builds (including `all --build`), set `NOTE_XWIN_AUTHORIZED=true`
+in the local environment **only after** accepting the
+[Microsoft SDK/CRT terms](https://go.microsoft.com/fwlink/?LinkId=2086102).
+Packaging existing binaries does not need this permission.
+
+```sh
+# Compile all four targets, then create DEB, RPM, ZIP, two DMGs and SHA256SUMS.
+python3 scripts/package_release.py package --tag v0.4.0-pre --target all --build
+(cd dist && sha256sum -c SHA256SUMS)
+
+# Package existing binaries only, for example after downloading CI artifacts.
+python3 scripts/package_release.py package --tag v0.4.0-pre --target all
+
+# Build and package just the host's Linux binary.
+python3 scripts/package_release.py package --tag v0.4.0-pre --target x86_64-unknown-linux-gnu --build
+```
+
+`--build` sets `NOTE_RELEASE_CHANNEL` from the tag and calls the same
+[native](../scripts/build_native.sh) and [cross](../scripts/build_cross.sh)
+scripts as CI. Without it, supply the matching version **and channel** in
+`target/<target>/release/note` (`note.exe` on Windows). Packaging cannot
+convert an existing binary to a different channel. The `all` target always
+includes both Macs and ignores release tag build options.
+
+The local scripts reuse installed tools, then prepare missing dependencies
+under `target/release-tools/`. They do not run `sudo`, install system packages
+or change rustup's installed targets. GitHub archives and Go are pinned by
+SHA-256. Keep this cache local; it may include the Microsoft SDK and CRT.
+
+| Task | Automatic setup on Linux x86_64 |
+| --- | --- |
+| Cargo cross builds | Missing Rust standard libraries from rustup's pinned manifest; Clang and LLVM tools from APT when absent |
+| Windows | `cargo-xwin` 0.25.0, `clang-cl`, LLVM resource tools and `lld-link`; xwin provisions the authorized SDK/CRT |
+| macOS (both architectures) | With `SDKROOT` unset, download the full [OSXCross Open SDK 15.5](https://github.com/tpoechtrager/osxcross-open-sdk/releases/tag/c5f472a) and use Rust's `rust-lld`. No Apple SDK download or authorization flag is needed for this open SDK. |
+| Local DMGs | [rcodesign 0.29.0](https://github.com/indygreg/apple-platform-rs/releases/tag/apple-codesign/0.29.0), Go if missing or older than 1.24, `dmg2img` and `fsck.hfsplus` (`hfsprogs`) |
+
+If supplying your own `SDKROOT`, confirm authorization and set
+`NOTE_MACOS_SDK_AUTHORIZED=true`. The script only adjusts the two known open
+SDK link stubs by checksum in a private copy, never the supplied SDK.
+On hosts without APT, provide Clang, LLVM, LLD, `dmg2img` and `fsck.hfsplus`
+on `PATH`. The DMG writer needs Go module access on first use. Local signing
+and filesystem checks do not replace the native macOS verification in CI.
 
 ## Release notes
 
@@ -251,8 +346,9 @@ Production signing/notarization and installers are follow-up work.
 
 ## Verification boundaries
 
-CI builds with `cargo build --locked --release -p note --target <target>` and
-checks Linux's linked libraries. It does not launch the GUI or certify platform
+CI uses `bash scripts/build_native.sh <target>` for native builds and
+`bash scripts/build_cross.sh <target>` for cross builds. It checks
+Linux's linked libraries. It does not launch the GUI or certify platform
 compatibility. Smoke-test each downloaded package in a graphical desktop before
 announcing it as production-ready.
 
@@ -271,5 +367,5 @@ NOTE_RELEASE_CHANNEL=preview cargo test --locked -p release_channel
 The tests inspect both channels' ZIP contents, tag validation and macOS bundle
 metadata. On Linux they also build DEB and RPM packages with a test executable,
 query their metadata and extract them to check the channel-specific payloads.
-Apple signing/DMG commands are mocked in these unit tests;
-actual signing and image creation execute only on macOS runners.
+Apple signing/DMG commands are mocked in these unit tests. Release CI always
+uses macOS runners for `codesign`, `hdiutil` and native startup checks.

@@ -1,0 +1,57 @@
+name: Native build
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      os:
+        type: string
+        required: true
+      channel:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  TARGET: ${{ inputs.target }}
+  NOTE_RELEASE_CHANNEL: ${{ inputs.channel }}
+
+jobs:
+  native:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake pkg-config \
+            libfontconfig1-dev libfreetype6-dev libglib2.0-dev libssl-dev \
+            libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
+            libvulkan-dev
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ inputs.target }}
+      - name: Build release binary
+        run: bash scripts/build_native.sh "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ inputs.target }}
+          path: target/${{ inputs.target }}/release/${{ runner.os == 'Windows' && 'note.exe' || 'note' }}
+          if-no-files-found: error
+          retention-days: 7
