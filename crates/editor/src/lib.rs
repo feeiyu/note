@@ -198,6 +198,7 @@ pub struct Editor {
     /// An empty bold insertion (`**|**`) is a draft, not a focused thematic break.
     empty_bold: Option<(u64, usize)>,
     pub(crate) painted: Vec<surface::PaintedRow>,
+    input_layout: Option<surface::InputLayout>,
     pub(crate) bounds: Option<Bounds<Pixels>>,
     pub(crate) analysis: Option<Analysis>,
     edit_contexts: std::cell::RefCell<Option<editing::EditContextWindow>>,
@@ -399,6 +400,7 @@ impl Editor {
             autoclose: (0, Vec::new()),
             empty_bold: None,
             painted: Vec::new(),
+            input_layout: None,
             bounds: None,
             analysis: None,
             edit_contexts: Default::default(),
@@ -1012,11 +1014,11 @@ impl Editor {
                 .invalidate_from(row, self.buffer.rope().len_lines());
         }
         self.sync_section_heights();
+        self.invalidate_edited_rows(edits);
         self.pending_scroll = None;
         self.scrollbar_drag = None;
         self.table_scroll.invalidate();
         self.table_resize.cancel_pointer();
-        self.painted.clear();
         self.publish_embedded();
         self.vim_yank = None;
         self.reconcile_preview_edit();

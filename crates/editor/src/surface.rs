@@ -162,6 +162,17 @@ struct PreparedSurface {
     preparation_time: Duration,
 }
 
+/// Keep the flow origin, not the old glyphs, across a single-row edit.
+/// A partial layout must stay out of `painted`: mouse and navigation need
+/// the entire viewport.
+pub(super) struct InputLayout {
+    first: usize,
+    target: usize,
+    flow_top: Pixels,
+    scroll: ScrollPosition,
+    rows: Vec<PaintedRow>,
+}
+
 impl PaintedRow {
     pub(super) fn flow_top(&self) -> Pixels {
         self.bounds.top() - self.leading_gap
@@ -723,6 +734,20 @@ impl Editor {
         window: &mut Window,
         cx: &App,
     ) -> Vec<PaintedRow> {
+        self.input_layout = None;
+        self.mermaid.begin_frame();
+        self.formulae.begin_frame();
+        self.begin_image_frame();
+        self.measure_rows(bounds, None, window, cx)
+    }
+
+    fn measure_rows(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        input: Option<&InputLayout>,
+        window: &mut Window,
+        cx: &App,
+    ) -> Vec<PaintedRow> {
         #[cfg(any(test, feature = "benchmarks"))]
         if let Some(frame) = &mut self.performance
             && frame.finished.is_none()
@@ -821,9 +846,10 @@ impl Editor {
         let left = self.content_inset(bounds.size.width);
         let width = self.content_width(bounds.size.width);
         let mut result = Vec::new();
-        let mut row = self.top;
-        let mut column = self.column;
-        let mut y = bounds.top() - px(self.top_offset);
+        let mut row = input.map_or(self.top, |i| i.first);
+        let mut column = if input.is_some() { 0 } else { self.column };
+        let mut y = input.map_or(bounds.top() - px(self.top_offset), |i| i.flow_top);
+        let mut budget = input.map_or(self.visible_rows + 4, |i| i.target - i.first + 1);
         let mut ordered_marker_widths = markdown_layout::MarkerWidths::default();
         let mut table: Option<TableInfo> = None;
         let mut table_widths = Vec::new();
@@ -831,10 +857,6 @@ impl Editor {
         let mut mermaid: Option<::mermaid::Diagram> = None;
         let mut checked_formula_until = 0;
         let mut formula_footer = None;
-        self.mermaid.begin_frame();
-        self.formulae.begin_frame();
-        self.begin_image_frame();
-        let mut budget = self.visible_rows + 4;
         let caret_row = snapshot.rope.char_to_line(self.cursor);
         let active_setext = self.active_setext_underline(&snapshot);
         // A tall block can end below the overscan boundary. Include the
@@ -1337,6 +1359,96 @@ impl Editor {
             }
         }
         result
+    }
+
+    pub(super) fn invalidate_edited_rows(&mut self, edits: &[text::InputEdit]) {
+        self.input_layout = self.input_anchor(edits);
+        self.painted.clear();
+    }
+
+    fn input_anchor(&mut self, edits: &[text::InputEdit]) -> Option<InputLayout> {
+        let [edit] = edits else { return None };
+        let target = edit.start_position.row;
+        if edit.old_end_position.row != target
+            || edit.new_end_position.row != target
+            || self.code_language.is_some()
+            || self.pending_scroll.is_some()
+        {
+            return None;
+        }
+        let scroll = self.scroll_position();
+        if self.painted.is_empty() {
+            // Multiple preedit updates can arrive before a single paint.
+            let mut input = self.input_layout.take()?;
+            if input.target != target || input.scroll != scroll {
+                return None;
+            }
+            input.rows.clear();
+            return Some(input);
+        }
+        // Rows are in source order, except for the optional language footer.
+        let first_at = |row| {
+            let index = self
+                .painted
+                .partition_point(|item| item.language.is_none() && item.row < row);
+            self.painted.get(index)
+        };
+        let item = first_at(target)?;
+        if item.row != target || item.is_preview() || item.language.is_some() || item.column != 0 {
+            return None;
+        }
+        // A column width change can rewrap earlier cells in the same table.
+        let first = if let Some((table, _)) = &item.table {
+            first_at(table.lines.start)?
+        } else {
+            item
+        };
+        Some(InputLayout {
+            first: first.row,
+            target,
+            flow_top: first.flow_top(),
+            scroll,
+            rows: Vec::new(),
+        })
+    }
+
+    pub(super) fn input_bounds(
+        &mut self,
+        byte: usize,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        if self.painted.is_empty() {
+            if self.loading || self.waiting_for_first_analysis {
+                return None;
+            }
+            if let Some(mut input) = self.input_layout.take()
+                && self.bounds == Some(bounds)
+                && self.scroll_position() == input.scroll
+                && self.buffer.rope().byte_to_line(byte) == input.target
+            {
+                if input.rows.is_empty() {
+                    input.rows = self.measure_rows(bounds, Some(&input), window, cx);
+                }
+                if let Some(rect) = self.row_bounds_for_byte(&input.rows, byte) {
+                    self.input_layout = Some(input);
+                    return Some(rect);
+                }
+            }
+            // Edits across rows, offscreen targets and code-language overlays
+            // need the full positioning pass.
+            self.painted = self.layout_surface(bounds, window, cx);
+        }
+        self.row_bounds_for_byte(&self.painted, byte)
+    }
+
+    fn row_bounds_for_byte(&self, rows: &[PaintedRow], byte: usize) -> Option<Bounds<Pixels>> {
+        let row = rows.iter().rev().find(|row| row.contains(byte))?;
+        Some(Bounds::new(
+            self.caret_position(row, byte),
+            size(px(2.), px(row.layout.line_height())),
+        ))
     }
 
     pub(crate) fn layout_surface(
@@ -3374,6 +3486,56 @@ mod tests {
                     visual.update(|window, _| window.remove_window());
                 }
             }
+        }
+    }
+
+    #[gpui::test]
+    fn ime_layout_stops_at_the_edited_row(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        cx.update(theme::init);
+        let table = format!(
+            "{}|\n{}|\n{}|\n{}|",
+            "| title ".repeat(64),
+            "| --- ".repeat(64),
+            "| body ".repeat(64),
+            "| tail ".repeat(64),
+        );
+        let text = format!("{table}\n\n> - **中文** here\n\n{table}");
+        for (needle, expected_items) in [("here", 1), ("body", 128)] {
+            let (editor, visual) = cx.add_window_view(|window, cx| {
+                let mut e = Editor::with_contents(None, &text, cx);
+                e.cursor = text[..text.find(needle).unwrap()].chars().count();
+                e.anchor = e.cursor;
+                window.focus(&e.focus, cx);
+                e
+            });
+            let caret = visual.update(|window, cx| {
+                editor.update(cx, |e, cx| {
+                    assert!(e.painted.len() > 2 * 128);
+                    let bounds = e.bounds.unwrap();
+                    let mut update = |preedit| {
+                        e.replace_and_mark_text_in_range(None, preedit, None, window, cx);
+                        let at = e.marked_text_range(window, cx).unwrap().end;
+                        let caret = e.bounds_for_range(at..at, bounds, window, cx).unwrap();
+                        assert!(e.painted.is_empty());
+                        assert_eq!(e.input_layout.as_ref().unwrap().rows.len(), expected_items);
+                        caret.origin
+                    };
+                    // A second update before paint must reshape the new text.
+                    let first = update("n");
+                    let second = update("ni hao");
+                    assert_ne!(first, second);
+                    second
+                })
+            });
+            visual.run_until_parked();
+            editor.read_with(visual, |e, _| {
+                assert!(e.input_layout.is_none());
+                let byte = e.buffer.rope().char_to_byte(e.cursor);
+                let row = e.painted.iter().find(|row| row.contains(byte)).unwrap();
+                assert_eq!(caret, row.position(byte));
+            });
         }
     }
 

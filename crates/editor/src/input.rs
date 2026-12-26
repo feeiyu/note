@@ -517,17 +517,13 @@ impl EntityInputHandler for Editor {
     fn bounds_for_range(
         &mut self,
         range: Range<usize>,
-        _: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.utf16_to_chars(range);
         let byte = self.buffer.rope().char_to_byte(range.start);
-        let row = self.painted.iter().rev().find(|row| row.contains(byte))?;
-        Some(Bounds::new(
-            self.caret_position(row, byte),
-            size(px(2.), px(row.layout.line_height())),
-        ))
+        self.input_bounds(byte, bounds, window, cx)
     }
 
     fn character_index_for_point(
@@ -792,6 +788,86 @@ mod tests {
             assert_eq!(editor.read(cx).buffer.rope().to_string(), text);
             assert!(editor.read(cx).cursor > 2);
             window.remove_window();
+        });
+    }
+
+    #[gpui::test]
+    fn ime_bounds_before_repaint_match_the_next_frame(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let prefix = format!("{}中文😀", "line\n".repeat(12));
+        let text = format!("{prefix}{}", "\nmore".repeat(40));
+        let long = "ni hao ".repeat(16);
+        for source_mode in [false, true] {
+            let (editor, visual) = cx.add_window_view(|window, cx| {
+                let mut editor = Editor::with_contents(None, &text, cx);
+                editor.source_mode = source_mode;
+                editor.cursor = prefix.chars().count();
+                editor.anchor = editor.cursor;
+                window.focus(&editor.focus, cx);
+                editor
+            });
+            editor.update(visual, |e, _| e.top = 6);
+            visual.simulate_resize(size(px(480.), px(500.)));
+            for preedit in ["n", "ni hao", long.as_str()] {
+                let (start, caret) = visual.update(|window, cx| {
+                    editor.update(cx, |e, cx| {
+                        let bounds = e.bounds.unwrap();
+                        let end = preedit.encode_utf16().count();
+                        e.replace_and_mark_text_in_range(None, preedit, Some(end..end), window, cx);
+                        // Native IMEs can ask for both rectangles before another paint.
+                        let scroll = e.scroll_position();
+                        let marked = e.marked_text_range(window, cx).unwrap();
+                        let at = marked.end;
+                        e.performance = Some(Default::default());
+                        let start = e
+                            .bounds_for_range(marked, bounds, window, cx)
+                            .expect("marked text must have coordinates before repaint");
+                        let passes = e.performance.as_ref().unwrap().measure_passes;
+                        assert_eq!(passes, 1);
+                        assert!(e.painted.is_empty(), "a partial layout is not a viewport");
+                        let caret = e.bounds_for_range(at..at, bounds, window, cx).unwrap();
+                        assert_eq!(e.performance.as_ref().unwrap().measure_passes, passes);
+                        assert_eq!(e.scroll_position(), scroll);
+                        (start.origin, caret.origin)
+                    })
+                });
+                if preedit == long {
+                    assert!(
+                        caret.y > start.y,
+                        "long preedit must wrap: source_mode={source_mode} {start:?} {caret:?}"
+                    );
+                }
+                visual.run_until_parked();
+                editor.read_with(visual, |e, _| {
+                    assert!(e.performance.as_ref().unwrap().generation > 0);
+                    let row = e
+                        .painted
+                        .iter()
+                        .find(|row| row.contains(prefix.len()))
+                        .unwrap();
+                    assert_eq!(start, row.position(prefix.len()));
+                    assert_eq!(caret, row.position(prefix.len() + preedit.len()));
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn ime_replacing_multiple_rows_rebuilds_the_viewport(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (editor, visual) = cx.add_window_view(|window, cx| {
+            let e = Editor::with_contents(None, "first\nsecond\nlast", cx);
+            window.focus(&e.focus, cx);
+            e
+        });
+        visual.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                let bounds = e.bounds.unwrap();
+                e.replace_and_mark_text_in_range(Some(0..12), "ni", None, window, cx);
+                let caret = e.bounds_for_range(2..2, bounds, window, cx).unwrap();
+                assert_eq!(caret.origin, e.painted[0].position(2));
+                assert!(e.painted.iter().any(|row| row.row == 1));
+            })
         });
     }
 
