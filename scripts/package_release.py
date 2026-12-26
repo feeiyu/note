@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import plistlib
 import re
@@ -361,6 +362,28 @@ def linux_dmg(app, output):
         dmg.replace(output)
 
 
+def macos_dmg(app, output):
+    # Ad-hoc signing enables local execution, but is not Developer ID signing.
+    subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
+    stage = app.parent
+    (stage / "Applications").symlink_to("/Applications")
+
+    # hdiutil can underestimate the space needed for the temporary filesystem.
+    # Size the uncompressed volume after signing, without following symlinks.
+    mib = 1024 * 1024
+    payload = sum(path.stat().st_size for path in stage.rglob("*")
+                  if not path.is_symlink() and path.is_file())
+    size_mib = max(128, math.ceil(payload / mib) + 64)
+    free_mib = shutil.disk_usage(output.parent).free // mib
+    print(f"DMG: staged {payload / mib:.2f} MiB, volume {size_mib} MiB, "
+          f"host free {free_mib} MiB", flush=True)
+    subprocess.run([
+        "hdiutil", "create", "-volname", app.stem, "-srcfolder", str(stage),
+        "-size", f"{size_mib}m", "-ov", "-format", "UDZO", str(output),
+    ], check=True)
+
+
 def package(tag, target, root=ROOT):
     version = validate_tag(tag, root)
     channel = release_channel(tag, root)
@@ -416,15 +439,8 @@ def package(tag, target, root=ROOT):
         output = dist / (name + ".dmg")
         if sys.platform == "linux":
             linux_dmg(app, output)
-            return (output,)
-        # Ad-hoc signing enables local execution, but is not Developer ID signing.
-        subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
-        subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
-        (stage / "Applications").symlink_to("/Applications")
-        subprocess.run([
-            "hdiutil", "create", "-volname", app_name, "-srcfolder", str(stage),
-            "-ov", "-format", "UDZO", str(output),
-        ], check=True)
+        else:
+            macos_dmg(app, output)
         return (output,)
     shutil.copy2(binary, stage / (executable_name + ".exe"))
     shutil.copy2(icons / "note.ico", stage / "note.ico")

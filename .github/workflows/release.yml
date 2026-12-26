@@ -174,7 +174,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           name="note-$TAG-$TARGET"
-          unzip "dist/$name.zip"
+          python -m zipfile -e "dist/$name.zip" .
           test "$(tr -d '\r' < "$name/RELEASE_CHANNEL")" = "$NOTE_RELEASE_CHANNEL"
           exe=note.exe
           if [[ $NOTE_RELEASE_CHANNEL == preview ]]; then exe=note-preview.exe; fi

@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from package_release import (
-    TARGETS, check_version, dmg_tools, fetch_tool, package, package_targets, release_channel,
+    TARGETS, check_version, dmg_tools, fetch_tool, macos_dmg, package, package_targets, release_channel,
     release_notes, release_plan, validate_tag,
 )
 
@@ -469,8 +469,26 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(info["CFBundleShortVersionString"], "0.1.0")
             self.assertTrue((contents / "MacOS/note").is_file())
             self.assertEqual(run.call_count, 3)
-            self.assertEqual(run.call_args.args[0][-1], str(output))
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("-size") + 1], "128m")
+            self.assertEqual(command[-1], str(output))
             self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_macos_dmg_reserves_space_for_the_whole_staging_directory(self):
+        stage = self.root / "stage"
+        app = stage / "Note Preview.app"
+        app.mkdir(parents=True)
+        with (app / "note").open("wb") as binary:
+            binary.truncate(65 * 1024 * 1024)
+        # Files beside the app count, but a link must not count its target twice.
+        (stage / "README.md").write_text("readme")
+        (stage / "link").symlink_to(app / "note")
+        with patch("package_release.subprocess.run") as run:
+            macos_dmg(app, self.root / "note.dmg")
+        command = run.call_args.args[0]
+        self.assertEqual(command[:2], ["hdiutil", "create"])
+        self.assertEqual(command[command.index("-size") + 1], "130m")
+        self.assertEqual(command[command.index("-format") + 1], "UDZO")
 
     @patch("package_release.sys.platform", "darwin")
     def test_preview_macos_bundle(self):
