@@ -13,6 +13,15 @@ Write directly in the rendered document, switch to Markdown source, or sketch on
 - **[Native Vim mode](docs/vim.md)** — use Normal, Insert and Visual modes with multiple cursors.
 - **[Excalidraw-style whiteboard](docs/excalidraw.md)** — sketch diagrams and embed editable drawings in Markdown.
 
+## First launch on macOS
+
+Download the DMG from [GitHub Releases](https://github.com/feeiyu/note/releases) and drag the app to `/Applications`. Note is not notarized by Apple. If macOS blocks the first launch, verify the DMG against the release’s `SHA256SUMS` and proceed only if you trust the download. In Terminal, run **only the command for your channel** to remove the quarantine flag from that app, then reopen it.
+
+| Channel | Command |
+| --- | --- |
+| Stable | `sudo xattr -r -d com.apple.quarantine "/Applications/Note.app"` |
+| Preview | `sudo xattr -r -d com.apple.quarantine "/Applications/Note Preview.app"` |
+
 ## Inside Note
 
 ### Markdown editing

@@ -69,9 +69,12 @@ disable-model-invocation: true
    ```sh
    GIT_EDITOR=true git tag -a <tag> <commit-sha> -m "Note <tag>" -m "Build-macOS: <mac>" -m "Build-Mode: <mode>"
    python3 scripts/package_release.py plan --tag <tag>
+   python3 scripts/package_release.py notes --tag <tag>
    ```
 
    Verify the channel, platforms and mode: two targets and three packages by default, four targets and five packages with `--mac`. Linux must be in `native`. Windows and the requested Macs must be in `cross` unless `--native` puts them all in `native` and leaves `cross` empty. Check that `package` lists each selected target exactly once on its own OS. Stop before pushing on any mismatch.
+
+   Show the final `notes` output before pushing. Only `--mac` releases append bilingual first-launch instructions. Verify that both commands target `/Applications/Note.app` for Stable or `/Applications/Note Preview.app` for Preview. Do not copy generated instructions into `docs/releases/<tag>.md`.
 
 4. Push the version commit and this one tag atomically:
 

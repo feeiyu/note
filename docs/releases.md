@@ -234,11 +234,16 @@ Use the first seven hex digits as the label and the full SHA in the URL:
 - Navigate across tabs with `Ctrl+O` and `Ctrl+I` in Vim. [c437991](https://github.com/feeiyu/note/commit/c4379919528f27e4335e8c6fcf710d8d774dff80)
 ```
 
-Check the exact text before tagging, substituting the intended tag:
+Check the changelog before tagging, substituting the intended tag:
 
 ```sh
 python3 scripts/package_release.py notes --tag v0.3.3-pre
 ```
+
+Run the same command again after tagging to preview the exact GitHub Release
+body. For tags with `Build-macOS: true`, it adds [first-launch instructions](#first-launch-on-macos)
+in both languages, using `Note.app` for Stable or `Note Preview.app` for Preview.
+Do not duplicate these instructions in the changelog.
 
 For publishing runs, the workflow checks before building that the entries in each section link to
 the same commits in both languages, that short labels match, and that each
@@ -269,8 +274,8 @@ Stable retains its existing paths. Preview starts with separate settings; neithe
 channel migrates or overwrites the other's settings. Opened Markdown files are
 ordinary shared user files, not copies isolated by channel.
 
-Extract Windows ZIPs into separate directories. On macOS, drag each differently
-named app into Applications. On Linux, install the `.deb` or `.rpm` for your
+Extract Windows ZIPs into separate directories. On macOS, follow the
+[first-launch instructions](#first-launch-on-macos). On Linux, install the `.deb` or `.rpm` for your
 distribution. The `note` and `note-preview` packages install separate executables,
 desktop entries and icons. A launcher from an older per-user installation takes
 precedence over the system one; remove the old per-user desktop entry if needed.
@@ -373,11 +378,27 @@ macOS bundles target macOS 11 or later. All platforms need a supported GPU.
 Fonts, icons and Metal shader data used from the repository/GPUI are embedded
 at build time; the source checkout is not required to run the packages.
 
-Windows packages are unsigned. macOS bundles have only an ad-hoc signature,
-**not** a Developer ID signature or Apple notarization. SmartScreen/Gatekeeper
-may block or warn about them; verify the download and use the OS's per-app
-approval mechanism only if you trust it. Do not disable security globally.
-Production signing/notarization and installers are follow-up work.
+Windows packages are unsigned. If SmartScreen warns you, verify the download
+and approve only the specific app if you trust it.
+
+### First launch on macOS
+
+Download the DMG for your Mac from [GitHub Releases](https://github.com/feeiyu/note/releases)
+and drag the app to `/Applications`. Note has an ad-hoc signature, not an
+Apple Developer ID signature or notarization. If macOS blocks the first launch:
+
+1. Run `shasum -a 256` followed by the path to the downloaded DMG. Compare the
+   result with the entry for that filename in the same release’s `SHA256SUMS`.
+   Stop if the digest differs or you do not trust the source.
+2. Try **System Settings → Privacy & Security → Open Anyway** for Note.
+   If that option is unavailable, run **only the command for the installed
+   channel** in Terminal, then open the app again. This removes the quarantine
+   flag from that app and its contents. Do not disable Gatekeeper globally.
+
+| Channel | Command |
+| --- | --- |
+| Stable | `sudo xattr -r -d com.apple.quarantine "/Applications/Note.app"` |
+| Preview | `sudo xattr -r -d com.apple.quarantine "/Applications/Note Preview.app"` |
 
 ## Verification boundaries
 

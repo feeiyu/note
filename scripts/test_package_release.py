@@ -196,7 +196,9 @@ class ReleaseTests(unittest.TestCase):
                 f"## New Features\n\n- Add **multi-cursor** support. {links}\n\n"
                 f"## Bug Fixes\n\n- None.\n\n## Improvements\n\n- Speed up `Vim`. {links}")
         (directory / "v0.1.0-pre.md").write_text(body + "\n", encoding="utf-8")
-        with patch("package_release.subprocess.run") as git:
+        with patch("package_release.subprocess.run") as git, patch(
+            "package_release.subprocess.check_output", return_value=""
+        ):
             git.return_value.returncode = 0
             self.assertEqual(release_notes("v0.1.0-pre", self.root), body)
             self.assertEqual([call.args[0] for call in git.call_args_list], [
@@ -209,6 +211,29 @@ class ReleaseTests(unittest.TestCase):
             release_notes("v0.1.0", self.root)
         with self.assertRaises(ValueError):
             release_notes("v0.1.1-pre", self.root)
+
+    def test_first_launch_help_matches_the_tag_and_channel(self):
+        self.init_repo()
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        link = f"[{sha[:7]}](https://github.com/feeiyu/note/commit/{sha})"
+        body = ("<details>\n<summary>简体中文</summary>\n\n"
+                f"## 新增功能\n- 功能。 {link}\n## 问题修复\n- 无。\n## 优化\n- 无。\n\n</details>\n\n"
+                f"## New Features\n- Feature. {link}\n## Bug Fixes\n- None.\n## Improvements\n- None.")
+        directory = self.root / "docs/releases"
+        directory.mkdir(parents=True)
+        for tag, app in (("v0.1.0", "Note"), ("v0.1.0-pre", "Note Preview")):
+            (directory / f"{tag}.md").write_text(body, encoding="utf-8")
+            self.assertEqual(release_notes(tag, self.root), body)
+            self.git("tag", "-a", tag, "-m", "Build-macOS: false")
+            self.assertEqual(release_notes(tag, self.root), body)
+            self.git("tag", "-d", tag)
+            self.git("tag", "-a", tag, "-m", "Build-macOS: true")
+            chinese, english = release_notes(tag, self.root).split("</details>")
+            for section in (chinese, english):
+                self.assertEqual(section.count("sudo xattr"), 1)
+                self.assertIn(f'`sudo xattr -r -d com.apple.quarantine "/Applications/{app}.app"`',
+                              section)
+                self.assertLess(section.index("SHA256SUMS"), section.index("sudo xattr"))
 
     def test_release_notes_require_all_categories_and_real_changes(self):
         path = self.root / "docs/releases/v0.1.0.md"

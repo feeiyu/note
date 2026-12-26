@@ -13,6 +13,15 @@ Note 是用 Rust 和 GPUI 构建的原生 Markdown 编辑器，不依赖 WebView
 - **[原生 Vim 模式](docs/vim.md)** — 支持普通、插入、可视模式和多光标编辑。
 - **[Excalidraw 风格白板](docs/excalidraw.md)** — 绘制图表，在 Markdown 中嵌入可编辑的白板。
 
+## 在 macOS 上首次打开
+
+从 [GitHub Releases](https://github.com/feeiyu/note/releases) 下载 DMG，将应用拖入“应用程序”（`/Applications`）。Note 尚未通过 Apple 公证。如果 macOS 阻止首次打开，请先对照该版本的 `SHA256SUMS` 校验 DMG。确认来源可信且校验一致后，在终端中**只执行所安装版本对应的命令**，移除该应用的隔离标记，再重新打开。
+
+| 版本 | 命令 |
+| --- | --- |
+| 正式版（Stable） | `sudo xattr -r -d com.apple.quarantine "/Applications/Note.app"` |
+| 预览版（Preview） | `sudo xattr -r -d com.apple.quarantine "/Applications/Note Preview.app"` |
+
 ## 应用截图
 
 ### Markdown 编辑

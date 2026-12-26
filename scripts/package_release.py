@@ -84,14 +84,15 @@ def release_channel(tag, root=ROOT):
     return "preview" if tag.endswith("-pre") else "stable"
 
 
-def build_options(tag, root):
+def build_options(tag, root, *, allow_missing=False):
     # A lightweight tag's contents are the commit message, not release options.
     contents = subprocess.check_output(
         ["git", "tag", "--list", tag, "--format=%(objecttype)%0a%(contents)"],
         cwd=root, text=True,
     )
     kind, _, message = contents.partition("\n")
-    if kind == "commit":
+    # Before tagging, validate just the changelog with the default options.
+    if kind == "commit" or (allow_missing and not kind):
         message = ""
     elif kind != "tag":
         raise ValueError(f"Missing or invalid release tag: {tag}")
@@ -164,8 +165,8 @@ def note_entries(path, body, headings, empty):
 
 
 def release_notes(tag, root=ROOT):
-    """Publish the reviewed Markdown verbatim, with Chinese collapsed on GitHub."""
-    validate_tag(tag, root)
+    """Validate the changelog and add first-launch help only for releases with DMGs."""
+    channel = release_channel(tag, root)
     path = root / "docs/releases" / f"{tag}.md"
     body = path.read_text(encoding="utf-8").strip()
     start = "<details>\n<summary>简体中文</summary>\n\n"
@@ -181,7 +182,26 @@ def release_notes(tag, root=ROOT):
     for sha in sorted(commits):
         if subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], cwd=root).returncode:
             raise ValueError(f"{path}: commit {sha} is not in the release history")
-    return body
+    macos, _ = build_options(tag, root, allow_missing=True)
+    if not macos:
+        return body
+    app, _, _ = channel_identity(channel)
+    command = f'`sudo xattr -r -d com.apple.quarantine "/Applications/{app}.app"`'
+    chinese += (
+        "\n\n## 在 macOS 上首次打开\n\n"
+        f"将 `{app}.app` 拖入“应用程序”（`/Applications`）。如果 macOS 阻止首次打开，"
+        "请先确认下载来源可信，并对照本版本的 `SHA256SUMS` 校验 DMG。"
+        "校验一致后，可在终端中执行以下命令移除该应用的隔离标记，再重新打开："
+        f"\n\n{command}"
+    )
+    english += (
+        "\n\n## First launch on macOS\n\n"
+        f"Drag `{app}.app` to `/Applications`. If macOS blocks the first launch, "
+        "confirm you trust the download and verify the DMG against this release’s `SHA256SUMS`. "
+        "Only if it matches, run this command in Terminal to remove the app’s quarantine flag, "
+        f"then reopen it:\n\n{command}"
+    )
+    return start + chinese + end + english
 
 
 def linux_packages(stage, dist, binary, icons, notices, channel, version):
