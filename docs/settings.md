@@ -18,6 +18,9 @@ category navigation. Search matches
 Chinese labels and English keys (for example `theme`, `vim_mode`, `tab_size`); **Ctrl+F / Cmd+F**
 focuses the search field. The right pane contains the user-settings scope,
 category title, and rows with descriptions on the left and controls on the right.
+When a value differs from its default, a **Reset to default** arrow appears
+beside the control. It resets that setting only. In Theme Style it removes
+the individual override for the active light or dark variant.
 
 Controls follow the setting's type:
 
@@ -72,7 +75,7 @@ Controls follow the setting's type:
 | `cursor_blink` | `true` | Applies immediately to editor, find/replace and settings-search carets; disabling cancels blink timers and keeps the focused caret visible |
 | `toolbar_shortcut_hints` | `true` | Shows small, muted, transparent shortcut labels at the lower-right of formatting-toolbar icons. Applies immediately; when disabled, hold Alt to show hints temporarily |
 | `cursor_animation` | `true` | Applies immediately to editor and find/replace caret movement; disabling stops the current animation and snaps to the actual position |
-| `buffer_font_family` | `"DejaVu Sans"` | Font for prose, headings and tables; the picker lists installed fonts |
+| `buffer_font_family` | Platform and system language | Font for prose, headings and tables; the picker lists installed fonts |
 | `buffer_font_size` | `16` | Integer 10–48, in logical pixels; H1–H6 scale by 2, 1.8, 1.6, 1.4, 1.2 and 1, respectively |
 | `code_font_family` | `null` | Font for source, fenced code and inline code, including code in exported PDFs |
 | `code_font_size` | `14` | Integer 10–48, for source and fenced code. Inline code uses 90% of the body size or the full heading size |
@@ -85,9 +88,13 @@ Code block indentation preserves existing leading whitespace when continuing a
 line; the selected style controls newly added indentation levels. Makefile recipe
 auto-indentation still uses the literal Tab required by Make syntax.
 
+On Chinese systems the default body font is PingFang SC on macOS, Microsoft
+YaHei on Windows and Noto Sans CJK SC on Linux. Otherwise Note uses the macOS
+system font, Segoe UI or Noto Sans, respectively. Saved font names take precedence.
+
 Under **Typography / 排版**, the default code font (`null`) uses monospace for
-inline code (Menlo on macOS, Consolas on Windows, DejaVu Sans Mono on Linux)
-and follows the body font for source and code blocks. An explicit code font
+source, code blocks and inline code (Menlo on macOS, Consolas on Windows,
+DejaVu Sans Mono on Linux). An explicit code font
 applies to all three. Mermaid, SVG and PDF body fonts default to **Follow body
 font / 跟随正文字体** (`null`). Choose the first entry to restore each default.
 
@@ -345,7 +352,6 @@ Preview uses `note-preview` and Dev (the default for source builds) uses `note-d
   "tab_size": 4,
   "cursor_blink": true,
   "cursor_animation": true,
-  "buffer_font_family": "DejaVu Sans",
   "buffer_font_size": 16,
   "code_font_family": null,
   "code_font_size": 14,

@@ -82,6 +82,7 @@ shlex = "2"
 sys-locale = "0.3"
 tempfile = "3"
 trash = "5"
+ttf-parser = "0.25"
 # Note's paged PDF profile on Typst 0.15.1. Keep all three on the same
 # revision and avoid enabling `full` through Cargo feature unification.
 typst = { git = "https://github.com/feeiyu/typst", rev = "f6d0ac59d88bb6d95686f0305e7f8e1f647c966b", default-features = false }

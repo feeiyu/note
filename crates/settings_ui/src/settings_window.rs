@@ -1177,14 +1177,49 @@ impl Field {
         }
     }
 
+    fn is_modified(
+        self,
+        value: &settings::Settings,
+        names: &[String],
+        style: theme::DocumentStyle,
+        base: theme::DocumentStyle,
+    ) -> bool {
+        let defaults = settings::defaults();
+        // Text fields have no option index. Compare exact values for floats
+        // and names too: rounding and missing picker entries lose information.
+        match self {
+            Self::Proxy => value.proxy != defaults.proxy,
+            Self::VimInsertExit => value.vim_insert_exit != defaults.vim_insert_exit,
+            Self::ImageCustomPath => value.image_custom_path != defaults.image_custom_path,
+            Self::PicgoPath => value.picgo_path != defaults.picgo_path,
+            Self::UploadCommand => value.image_upload_command != defaults.image_upload_command,
+            Self::MathColor => value.math_prediction.color != defaults.math_prediction.color,
+            Self::CursorTrailStrength => {
+                value.cursor_trail_strength != defaults.cursor_trail_strength
+            }
+            Self::ThemeFamily => value.theme_family != defaults.theme_family,
+            Self::UiFont => value.interface.ui_font_family != defaults.interface.ui_font_family,
+            Self::BufferFont => {
+                value.typography.buffer_font_family != defaults.typography.buffer_font_family
+            }
+            _ => self.selected(value, names, style) != self.selected(defaults, names, base),
+        }
+    }
+
+    /// None restores the default. For theme fields this removes the override,
+    /// rather than pinning the current theme's value in the settings file.
     fn write(
         self,
-        index: usize,
+        choice: Option<usize>,
         value: &mut settings::Settings,
         names: &[String],
         theme_name: &str,
     ) {
+        let defaults = settings::defaults();
+        let index = choice.unwrap_or_else(|| self.selected(defaults, names, Default::default()));
+        let name = |default: &String| choice.map_or(default, |i| &names[i]).clone();
         let font_override = || index.checked_sub(1).map(|index| names[index].clone());
+        let spacing = choice.map(|i| i as u8);
         match self {
             Self::Language => {
                 value.language = [
@@ -1193,22 +1228,18 @@ impl Field {
                     settings::Language::English,
                 ][index]
             }
-            Self::QuotePadding => {
-                value.theme_style_override(theme_name).quote_padding = Some(index as u8)
-            }
-            Self::CodePadding => {
-                value.theme_style_override(theme_name).code_padding = Some(index as u8)
-            }
+            Self::QuotePadding => value.theme_style_override(theme_name).quote_padding = spacing,
+            Self::CodePadding => value.theme_style_override(theme_name).code_padding = spacing,
             Self::CodeVerticalPadding => {
-                value.theme_style_override(theme_name).code_vertical_padding = Some(index as u8)
+                value.theme_style_override(theme_name).code_vertical_padding = spacing
             }
             Self::BlockMargin(margin) => {
-                margin.set_override(value.theme_style_override(theme_name), Some(index as u8))
+                margin.set_override(value.theme_style_override(theme_name), spacing)
             }
             Self::QuoteBorderWidth => {
-                value.theme_style_override(theme_name).quote_border_width = Some(index as u8 + 1)
+                value.theme_style_override(theme_name).quote_border_width = spacing.map(|n| n + 1)
             }
-            Self::ThemeFamily => value.theme_family = names[index].clone(),
+            Self::ThemeFamily => value.theme_family = name(&defaults.theme_family),
             Self::Theme => {
                 value.theme = [Appearance::Dark, Appearance::Light, Appearance::System][index]
             }
@@ -1225,15 +1256,23 @@ impl Field {
                 value.image_auto_upload = false;
             }
             Self::AutoUpload => value.image_auto_upload = index == 1,
-            Self::UploadCommand => value.image_upload_command.clear(),
-            Self::PicgoPath => value.picgo_path = settings::Settings::default().picgo_path,
+            Self::UploadCommand => {
+                value
+                    .image_upload_command
+                    .clone_from(&defaults.image_upload_command);
+                value.image_auto_upload = false;
+            }
+            Self::PicgoPath => {
+                value.picgo_path.clone_from(&defaults.picgo_path);
+                value.image_auto_upload = false;
+            }
             Self::ImageCopyMode => {
                 use settings::ImageCopyMode::*;
                 value.image_copy_mode = [Current, Assets, DocumentAssets, Custom][index];
             }
-            Self::ImageCustomPath => {
-                value.image_custom_path = settings::Settings::default().image_custom_path
-            }
+            Self::ImageCustomPath => value
+                .image_custom_path
+                .clone_from(&defaults.image_custom_path),
             Self::MarkdownContentWidthMode => {
                 if index == 0 {
                     value.markdown_content_width = None;
@@ -1256,11 +1295,12 @@ impl Field {
             Self::MathSize => {
                 value.math_prediction.font_size = index as u8 + *settings::FONT_SIZES.start()
             }
-            Self::MathColor => value.math_prediction.color = None,
+            Self::MathColor => value
+                .math_prediction
+                .color
+                .clone_from(&defaults.math_prediction.color),
             Self::VimMode => value.vim_mode = index == 1,
-            Self::VimInsertExit => {
-                value.vim_insert_exit = settings::Settings::default().vim_insert_exit
-            }
+            Self::VimInsertExit => value.vim_insert_exit.clone_from(&defaults.vim_insert_exit),
             Self::CodeIndentStyle => {
                 value.code_indent_style = [
                     settings::CodeIndentStyle::Space,
@@ -1272,14 +1312,18 @@ impl Field {
             Self::ToolbarShortcutHints => value.toolbar_shortcut_hints = index == 1,
             Self::CursorAnimation => value.cursor_animation = index == 1,
             Self::AutoUpdate => value.auto_update = index == 1,
-            Self::Proxy => value.proxy = Default::default(),
+            Self::Proxy => value.proxy.clone_from(&defaults.proxy),
             Self::CursorTrailStrength => value.cursor_trail_strength = index as f32 / 100.,
-            Self::UiFont => value.interface.ui_font_family = names[index].clone(),
+            Self::UiFont => {
+                value.interface.ui_font_family = name(&defaults.interface.ui_font_family)
+            }
             Self::UiSize => {
                 value.interface.ui_font_size = index as u8 + *settings::UI_FONT_SIZES.start()
             }
             Self::UiScale => value.interface.ui_scale = settings::UI_SCALES[index],
-            Self::BufferFont => value.typography.buffer_font_family = names[index].clone(),
+            Self::BufferFont => {
+                value.typography.buffer_font_family = name(&defaults.typography.buffer_font_family)
+            }
             Self::CodeFont => value.typography.code_font_family = font_override(),
             Self::MermaidFont => value.typography.mermaid_font_family = font_override(),
             Self::SvgFont => value.typography.svg_font_family = font_override(),
@@ -1292,19 +1336,19 @@ impl Field {
             }
             Self::LineHeight => {
                 value.theme_style_override(theme_name).line_height =
-                    Some(index as u8 + *settings::LINE_HEIGHTS.start())
+                    spacing.map(|n| n + *settings::LINE_HEIGHTS.start())
             }
             Self::CodeLineHeight => {
                 value.theme_style_override(theme_name).code_line_height =
-                    Some(index as u8 + *settings::LINE_HEIGHTS.start())
+                    spacing.map(|n| n + *settings::LINE_HEIGHTS.start())
             }
             Self::HeadingLineHeight
             | Self::ListLineHeight
             | Self::QuoteLineHeight
             | Self::TableLineHeight => {
-                let height = index
-                    .checked_sub(1)
-                    .map(|index| index as u8 + *settings::LINE_HEIGHTS.start());
+                let height = spacing
+                    .and_then(|n| n.checked_sub(1))
+                    .map(|n| n + *settings::LINE_HEIGHTS.start());
                 let style = value.theme_style_override(theme_name);
                 match self {
                     Self::HeadingLineHeight => style.heading_line_height = height,
@@ -1666,6 +1710,7 @@ impl SettingsWindow {
 
     fn page(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
+        let base = theme::base_document_style(cx);
         let short = window.viewport_size().height < ui::scaled(450., cx);
         let padding = ui::scaled(32., cx).min(window.viewport_size().width * 0.05);
         let query = self.query(cx);
@@ -1749,11 +1794,10 @@ impl SettingsWindow {
                         .when(self.page == Page::Shortcuts, |page| {
                             page.child(self.shortcuts_page(cx))
                         })
-                        .children(
-                            self.page.matching_fields(&query, cx).map(|field| {
-                                setting_row(field, self.choice(field, window, cx), theme)
-                            }),
-                        )
+                        .children(self.page.matching_fields(&query, cx).map(|field| {
+                            let controls = self.row_controls(field, base, window, cx);
+                            setting_row(field, controls, theme)
+                        }))
                         .when(
                             self.page == Page::Images
                                 && settings::get(cx).image_uploader
@@ -1782,9 +1826,68 @@ impl SettingsWindow {
     fn save_choice(&mut self, field: Field, index: usize, cx: &mut Context<Self>) {
         let theme_name = theme::active_name(cx);
         settings::update(cx, |value| {
-            field.write(index, value, self.choice_names(field), &theme_name)
+            field.write(Some(index), value, self.choice_names(field), &theme_name)
         });
         cx.notify();
+    }
+
+    fn row_controls(
+        &self,
+        field: Field,
+        base: theme::DocumentStyle,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = theme::theme(cx);
+        let modified = field.is_modified(
+            settings::get(cx),
+            self.choice_names(field),
+            theme.markdown,
+            base,
+        );
+        let reset = modified.then(|| {
+            ui::compact_icon_button(
+                format!("settings-reset-{}", field.key()),
+                ui::Icon::Undo,
+                t!("settings.reset_field"),
+                false,
+                &theme,
+            )
+            .tab_index(0)
+            .focus_visible(move |s| s.bg(rgb(theme.hover)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.reset_field(field, window, cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.reset_field(field, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+        });
+        div()
+            .max_w(relative(0.5))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            // Reserve the slot so toggling a switch never reflows its description.
+            .child(div().flex_none().w(ui::u(22.)).children(reset))
+            .child(self.choice(field, window, cx))
+            // Reset discards a draft without first saving it on mouse-down.
+            .when(self.number_open == Some(field), |controls| {
+                controls.on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    this.commit_number(window, cx);
+                }))
+            })
+    }
+
+    fn reset_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        let theme_name = theme::active_name(cx);
+        settings::update(cx, |value| {
+            field.write(None, value, self.choice_names(field), &theme_name)
+        });
+        self.dismiss_control(&DismissSettingsControl, window, cx);
     }
 
     fn dismiss_control(
@@ -2115,12 +2218,7 @@ impl SettingsWindow {
                         this.number_open = None;
                         this.save_choice(field, field.step_number(selected, true), cx);
                     })),
-                )
-                .when(self.number_open == Some(field), |control| {
-                    control.on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                        this.commit_number(window, cx);
-                    }))
-                });
+                );
             return control.into_any_element();
         }
         let font_query = self
@@ -2444,7 +2542,7 @@ fn setting_row(field: Field, control: impl IntoElement, theme: theme::Theme) -> 
                     label.child(div().flex().child(themes_folder_button(theme)))
                 }),
         )
-        .child(div().max_w(relative(0.5)).flex_none().child(control))
+        .child(control)
 }
 
 fn themes_folder_button(theme: theme::Theme) -> Stateful<Div> {
@@ -2990,6 +3088,11 @@ mod tests {
         });
         visual.simulate_keystrokes("ctrl-a");
         visual.simulate_input("quote_padding");
+        assert!(
+            visual
+                .debug_bounds("settings-reset-quote_padding")
+                .is_none()
+        );
         let padding = visual
             .debug_bounds("settings-choice-quote_padding")
             .unwrap();
@@ -2997,7 +3100,7 @@ mod tests {
         visual.simulate_input("5");
         visual.simulate_keystrokes("enter");
         visual.update(|_, cx| {
-            settings::init_at(path, cx);
+            settings::init_at(path.clone(), cx);
             assert_eq!(settings::get(cx).theme_family, "Forest");
             assert_eq!(
                 settings::get(cx).theme_overrides["Forest Dark"]
@@ -3006,11 +3109,23 @@ mod tests {
                 Some(5)
             );
             assert_eq!(theme::theme(cx).markdown.quote_padding, 5);
+            settings::update(cx, |value| {
+                value.theme_style_override("Forest Dark").code_padding = Some(4);
+            });
         });
-        let reset = visual.debug_bounds("reset-theme-layout").unwrap();
+        let reset = visual.debug_bounds("settings-reset-quote_padding").unwrap();
         visual.simulate_click(reset.center(), Default::default());
+        assert!(
+            visual
+                .debug_bounds("settings-reset-quote_padding")
+                .is_none()
+        );
         visual.update(|window, cx| {
+            settings::init_at(path, cx);
             assert_eq!(theme::theme(cx).markdown.quote_padding, 23);
+            let style = &settings::get(cx).theme_overrides["Forest Dark"].markdown;
+            assert_eq!(style.quote_padding, None);
+            assert_eq!(style.code_padding, Some(4));
             settings::update(cx, |settings| settings.theme = settings::Appearance::Light);
             assert_eq!(theme::active_name(cx), "Forest Light");
             assert_eq!(theme::theme(cx).background, 0xeaffea);
@@ -3182,17 +3297,28 @@ mod tests {
     #[test]
     fn field_choices_round_trip_and_search_is_per_setting() {
         let mut value = settings::Settings::default();
-        let fonts = vec!["DejaVu Sans".into(), "DejaVu Sans Mono".into()];
+        let fonts = vec![
+            "DejaVu Sans".into(),
+            "DejaVu Sans Mono".into(),
+            "One".into(),
+        ];
         for page in Page::ALL {
             for field in page.fields() {
                 for index in 0..field.options(&fonts).len() {
-                    field.write(index, &mut value, &fonts, theme::DARK_NAME);
+                    field.write(Some(index), &mut value, &fonts, theme::DARK_NAME);
                     let mut style = theme::DARK.markdown;
                     if let Some(overrides) = value.theme_overrides.get(theme::DARK_NAME) {
                         overrides.markdown.apply(&mut style);
                     }
                     assert_eq!(field.selected(&value, &fonts, style), index, "{field:?}");
                 }
+                field.write(None, &mut value, &fonts, theme::DARK_NAME);
+                let base = theme::DARK.markdown;
+                let mut style = base;
+                if let Some(overrides) = value.theme_overrides.get(theme::DARK_NAME) {
+                    overrides.markdown.apply(&mut style);
+                }
+                assert!(!field.is_modified(&value, &fonts, style, base), "{field:?}");
                 assert!(field.matches(field.key()));
             }
         }
@@ -3321,6 +3447,63 @@ mod tests {
         assert_eq!(minus.center().y, value.center().y);
         assert_eq!(value.center().y, plus.center().y);
         visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn reset_only_appears_for_modified_rows_and_persists(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        cx.update(|cx| {
+            theme::init(cx);
+            super::init(cx);
+            settings::init_at(path.clone(), cx);
+            settings::update(cx, |s| {
+                s.typography.buffer_font_family = "Other font".into();
+                s.cursor_trail_strength = 0.999;
+                s.proxy = "localhost:7890".to_string().try_into().unwrap();
+                s.tab_size = 8;
+                s.code_indent_style = settings::CodeIndentStyle::Tab;
+            });
+        });
+        let (_, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        visual.simulate_resize(size(px(900.), px(750.)));
+        visual.simulate_input("cursor_blink");
+        assert!(visual.debug_bounds("settings-reset-cursor_blink").is_none());
+        let switch = visual.debug_bounds("settings-choice-cursor_blink").unwrap();
+        visual.simulate_click(switch.center(), Default::default());
+        let reset = visual.debug_bounds("settings-reset-cursor_blink").unwrap();
+        assert!(reset.right() < switch.left());
+        assert!((reset.center().y - switch.center().y).abs() < px(1.));
+        assert_eq!(
+            visual.debug_bounds("settings-choice-cursor_blink"),
+            Some(switch)
+        );
+        visual.simulate_click(reset.center(), Default::default());
+        assert!(visual.debug_bounds("settings-reset-cursor_blink").is_none());
+        for id in [
+            "settings-reset-buffer_font_family",
+            "settings-reset-cursor_trail_strength",
+            "settings-reset-proxy",
+            "settings-reset-code_indent_style",
+            "settings-reset-tab_size",
+        ] {
+            let key = id.strip_prefix("settings-reset-").unwrap();
+            visual.simulate_keystrokes("ctrl-f ctrl-a");
+            visual.simulate_input(key);
+            if key == "tab_size" {
+                let stepper = visual.debug_bounds("settings-choice-tab_size").unwrap();
+                visual.simulate_click(stepper.center(), Default::default());
+                visual.simulate_input("6");
+            }
+            let reset = visual.debug_bounds(id).unwrap_or_else(|| panic!("{key}"));
+            visual.simulate_click(reset.center(), Default::default());
+            assert!(visual.debug_bounds(id).is_none(), "{key}");
+        }
+        visual.update(|window, cx| {
+            settings::init_at(path, cx);
+            assert_eq!(settings::get(cx), settings::defaults());
+            window.remove_window();
+        });
     }
 
     #[gpui::test]

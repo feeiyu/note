@@ -128,7 +128,7 @@ mod tests {
         }) else {
             return;
         };
-        typography.buffer_font_family = code.into();
+        typography.code_font_family = Some(code.into());
         typography.pdf_font_family = Some(body.into());
         for expected in [code, body] {
             let content = markdown::body(&snapshot, None, &typography).unwrap();

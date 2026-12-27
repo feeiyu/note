@@ -522,11 +522,11 @@ fn deserialize_ui_scale<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Typography {
-    #[serde(deserialize_with = "deserialize_font_family")]
+    #[serde(deserialize_with = "deserialize_buffer_font_family")]
     pub buffer_font_family: String,
     #[serde(deserialize_with = "deserialize_font_size")]
     pub buffer_font_size: u8,
-    /// `None` follows prose for source and blocks, and uses monospace inline.
+    /// `None` uses the platform monospace font for source, blocks and inline code.
     #[serde(deserialize_with = "deserialize_font_override")]
     pub code_font_family: Option<String>,
     #[serde(deserialize_with = "deserialize_font_size")]
@@ -549,7 +549,15 @@ pub const LINE_HEIGHTS: std::ops::RangeInclusive<u8> = 16..=96;
 impl Default for Typography {
     fn default() -> Self {
         Self {
-            buffer_font_family: "DejaVu Sans".into(),
+            buffer_font_family: match (std::env::consts::OS, Language::System.resolve()) {
+                ("macos", Locale::SimplifiedChinese) => "PingFang SC",
+                ("windows", Locale::SimplifiedChinese) => "Microsoft YaHei",
+                (_, Locale::SimplifiedChinese) => "Noto Sans CJK SC",
+                ("macos", _) => ".SystemUIFont",
+                ("windows", _) => "Segoe UI",
+                _ => "Noto Sans",
+            }
+            .into(),
             buffer_font_size: 16,
             code_font_family: None,
             code_font_size: 14,
@@ -563,12 +571,6 @@ impl Default for Typography {
 
 impl Typography {
     pub fn code_family(&self) -> &str {
-        self.code_font_family
-            .as_deref()
-            .unwrap_or(&self.buffer_font_family)
-    }
-
-    pub fn inline_code_family(&self) -> &str {
         self.code_font_family
             .as_deref()
             .unwrap_or(if cfg!(target_os = "macos") {
@@ -694,6 +696,15 @@ fn deserialize_font_override<'de, D: serde::Deserializer<'de>>(
         )));
     }
     Ok(value)
+}
+
+// Earlier builds saved the automatic body font as null. Treat it like an
+// omitted key, but keep serializing the resolved family as a string.
+fn deserialize_buffer_font_family<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    Ok(deserialize_font_override(deserializer)?
+        .unwrap_or_else(|| Typography::default().buffer_font_family))
 }
 
 fn deserialize_font_family<'de, D: serde::Deserializer<'de>>(
@@ -968,11 +979,15 @@ fn initialize(path: Option<PathBuf>, cx: &mut App) {
     shortcuts::sync(cx);
 }
 
-pub fn get(cx: &App) -> &Settings {
+pub fn defaults() -> &'static Settings {
     static DEFAULTS: std::sync::LazyLock<Settings> = std::sync::LazyLock::new(Settings::default);
+    &DEFAULTS
+}
+
+pub fn get(cx: &App) -> &Settings {
     cx.try_global::<SettingsStore>()
         .map(|store| &store.value)
-        .unwrap_or(&DEFAULTS)
+        .unwrap_or_else(|| defaults())
 }
 
 pub fn error(cx: &App) -> Option<&str> {
@@ -1500,10 +1515,16 @@ mod tests {
     }
 
     #[test]
-    fn font_overrides_follow_prose_until_explicitly_set() {
+    fn code_defaults_to_monospace_while_diagrams_and_pdf_follow_prose() {
         let mut value: Settings =
             serde_json::from_str(r#"{"buffer_font_family":"First"}"#).unwrap();
         let t = &mut value.typography;
+        let mono = match std::env::consts::OS {
+            "macos" => "Menlo",
+            "windows" => "Consolas",
+            _ => "DejaVu Sans Mono",
+        };
+        assert!(t.code_font_family.is_none());
         assert_eq!(
             [
                 t.code_family(),
@@ -1511,7 +1532,7 @@ mod tests {
                 t.svg_family(),
                 t.pdf_family()
             ],
-            ["First"; 4]
+            [mono, "First", "First", "First"]
         );
         t.code_font_family = Some("First".into());
         t.svg_font_family = Some("Vector".into());
@@ -1533,8 +1554,33 @@ mod tests {
         );
         json["code_font_family"] = serde_json::Value::Null;
         let restored: Settings = serde_json::from_value(json).unwrap();
-        assert_eq!(restored.typography.code_family(), "Second");
+        assert_eq!(restored.typography.code_family(), mono);
         assert_eq!(restored.typography.code_font_size, 14);
+    }
+
+    #[gpui::test]
+    fn null_body_font_loads_as_default_and_saves_as_a_string(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let json = r#"{"buffer_font_family":null,"buffer_font_size":22,"future":42}"#;
+        std::fs::write(&path, json).unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            init_at(path.clone(), cx);
+            assert_eq!(error(cx), None);
+            assert_eq!(get(cx).typography.buffer_font_size, 22);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+            update(cx, |value| value.cursor_blink = false);
+            assert_eq!(error(cx), None);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                saved["buffer_font_family"],
+                Typography::default().buffer_font_family
+            );
+            assert_eq!(saved["future"], 42);
+            assert!(!load(&path).unwrap().cursor_blink);
+        });
     }
 
     #[test]

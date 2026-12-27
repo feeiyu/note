@@ -10,6 +10,7 @@ i18n.workspace = true
 gpui.workspace = true
 mermaid.workspace = true
 text.workspace = true
+ttf-parser.workspace = true
 theme.workspace = true
 ui.workspace = true
 image.workspace = true

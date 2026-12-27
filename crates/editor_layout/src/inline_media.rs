@@ -141,7 +141,9 @@ impl TextLayout {
                             - (shaped.x_for_index(object.display.end - start) - glyph.position.x);
                         skip = object.display.end;
                         let offset = object.baseline.map_or(-size.height / 2., |baseline| {
-                            (shaped.ascent - shaped.descent) / 2. - px(baseline * scale)
+                            self.ideograph_center
+                                .unwrap_or((shaped.ascent - shaped.descent) / 2.)
+                                - px(baseline * scale)
                         });
                         self.line_height = self
                             .line_height

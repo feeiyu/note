@@ -4384,6 +4384,7 @@ dependencies = [
  "tempfile",
  "text",
  "theme",
+ "ttf-parser",
  "ui",
  "url",
 ]

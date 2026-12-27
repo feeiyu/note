@@ -22,3 +22,36 @@ pub use mermaid::{DiagramImage, DiagramJob, DiagramView, MermaidCache, print_dia
 pub use preview_controls::{PreviewButton, PreviewControls, PreviewOpen};
 pub use retired::RetiredImages;
 pub use scheduler::{PreviewJob, PreviewQueue, PreviewScheduler, PreviewSlot};
+
+/// Use the existing SVG font index, not a second scan of installed fonts.
+/// Return the center above the baseline in ems, so one measurement works at
+/// every size. Missing families and faces without Han glyphs keep native metrics.
+pub fn ideograph_center(family: &str) -> Option<f32> {
+    use resvg::usvg::fontdb::{Family, Query};
+    use std::{cell::RefCell, collections::HashMap};
+
+    thread_local! {
+        static CENTERS: RefCell<HashMap<String, Option<f32>>> = RefCell::default();
+    }
+    CENTERS.with_borrow_mut(|cache| {
+        if let Some(center) = cache.get(family) {
+            return *center;
+        }
+        let fonts = &::mermaid::svg_options(None).fontdb;
+        let id = fonts.query(&Query {
+            families: &[Family::Name(family)],
+            ..Default::default()
+        });
+        let center = id.and_then(|id| {
+            fonts.with_face_data(id, |data, index| {
+                let font = ttf_parser::Face::parse(data, index).ok()?;
+                let bounds = font.glyph_bounding_box(font.glyph_index('中')?)?;
+                let center = (f32::from(bounds.y_max) + f32::from(bounds.y_min))
+                    / (2. * f32::from(font.units_per_em()));
+                (0.0..=0.5).contains(&center).then_some(center)
+            })?
+        });
+        cache.insert(family.to_owned(), center);
+        center
+    })
+}

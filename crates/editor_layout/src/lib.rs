@@ -40,6 +40,8 @@ fn italic_font(mut requested: Font, resolves_distinct: impl Fn(&Font) -> bool) -
 pub struct TextLayout {
     shaping_runs: Vec<TextRun>,
     line_height: f32,
+    /// The base face anchors the whole row, independent of the text being typed.
+    ideograph_center: Option<Pixels>,
     base_font_spec: Font,
     code_font: Font,
     code_font_size: f32,
@@ -249,15 +251,20 @@ impl TextLayout {
             .fold(px(0.), Pixels::max)
     }
 
+    /// GPUI centers ascent + descent, which can include asymmetric padding.
+    /// Move only the ink, not line boxes, selection, hit testing or wrap stops.
+    fn baseline_shift(&self, line: &LineLayout) -> Pixels {
+        self.ideograph_center
+            .map_or(px(0.), |center| center - (line.ascent - line.descent) / 2.)
+    }
+
     /// Distance from the layout origin to the first painted baseline.
     pub fn first_baseline(&self) -> Pixels {
         if let Some(part) = self.prediction().and_then(|p| p.parts.first()) {
             return part.origin.y + part.layout.first_baseline();
         }
         let line = &self.lines[0].unwrapped_layout;
-        // Match GPUI's placement: font metrics may differ from the prefix's
-        // even with the same font setting (e.g. a Chinese heading).
-        (px(self.line_height) + line.ascent - line.descent) / 2.
+        (px(self.line_height) + line.ascent - line.descent) / 2. + self.baseline_shift(line)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -411,7 +418,7 @@ impl TextLayout {
                 })
                 .into();
                 if matches!(style, MarkdownStyle::Code | MarkdownStyle::CodeDelimiter) {
-                    run.font = font(typography.inline_code_family().to_owned());
+                    run.font = font(typography.code_family().to_owned());
                 }
                 if style == MarkdownStyle::Code {
                     if let Some(previous) = inline_code.last_mut()
@@ -572,6 +579,7 @@ impl TextLayout {
                     })
                     .fold(0., f32::max),
             ),
+            ideograph_center: media::ideograph_center(&base.font.family).map(|em| px(size * em)),
             base_font_spec: base.font.clone(),
             shaping_runs: runs,
             code_font: font(typography.code_family().to_owned()),
@@ -972,7 +980,7 @@ impl TextLayout {
                 line: paint_line,
                 cell_x: cell_x - fragment.map_or(px(0.), |f| f.x),
                 origin_adjustment: cell_x - shaped.x_for_index(local),
-                baseline_offset: px(0.),
+                baseline_offset: self.baseline_shift(shaped),
                 decorations: self.decorations(
                     fragment.map_or(visual.start..visual.start + shaped.len, |f| f.bytes.clone()),
                     Some(color),
@@ -1221,11 +1229,13 @@ impl TextLayout {
         for (index, visual) in self.visuals.iter().enumerate() {
             let wrapped = &self.lines[visual.line];
             let line = &wrapped.unwrapped_layout;
+            let shift = point(px(0.), self.baseline_shift(line));
             let y = origin.y + px(index as f32 * self.line_height);
             if index == 0 || self.visuals[index - 1].line != visual.line {
                 wrapped_origin.y = y;
             }
             let row = Bounds::new(point(origin.x, y), size(self.width, px(self.line_height)));
+            let text_origin = row.origin + shift;
             let highlighted = rects.iter().find(|rect| rect.top() == y);
             let clips = if let Some(highlighted) = highlighted {
                 vec![
@@ -1245,7 +1255,7 @@ impl TextLayout {
                 }
                 window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                     if !visual.fragments.is_empty() {
-                        self.paint_fragments(visual, row.origin, None, window, cx);
+                        self.paint_fragments(visual, text_origin, None, window, cx);
                         return;
                     }
                     wrapped
@@ -1260,7 +1270,7 @@ impl TextLayout {
                         .ok();
                     wrapped
                         .paint(
-                            wrapped_origin,
+                            wrapped_origin + shift,
                             px(self.line_height),
                             self.align,
                             bounds,
@@ -1279,13 +1289,13 @@ impl TextLayout {
                 }),
                 |window| {
                     if !visual.fragments.is_empty() {
-                        self.paint_fragments(visual, row.origin, Some(color), window, cx);
+                        self.paint_fragments(visual, text_origin, Some(color), window, cx);
                         return;
                     }
                     let decorations =
                         self.decorations(visual.start..visual.start + line.len, Some(color));
                     line.paint(
-                        point(origin.x - visual.x + visual.shift, y),
+                        text_origin + point(visual.shift - visual.x, px(0.)),
                         px(self.line_height),
                         TextAlign::Left,
                         None,
@@ -1313,12 +1323,13 @@ impl TextLayout {
         let mut origin = origin;
         let mut visual_index = 0;
         for line in &self.lines {
+            let shift = point(px(0.), self.baseline_shift(&line.unwrapped_layout));
             let rows = line.wrap_boundaries.len() + 1;
             let visuals = &self.visuals[visual_index..visual_index + rows];
             visual_index += rows;
             if !visuals[0].fragments.is_empty() {
                 for visual in visuals {
-                    self.paint_fragments(visual, origin, None, window, cx);
+                    self.paint_fragments(visual, origin + shift, None, window, cx);
                     origin.y += px(self.line_height);
                 }
                 continue;
@@ -1329,8 +1340,15 @@ impl TextLayout {
             ));
             line.paint_background(origin, px(self.line_height), self.align, bounds, window, cx)
                 .ok();
-            line.paint(origin, px(self.line_height), self.align, bounds, window, cx)
-                .ok();
+            line.paint(
+                origin + shift,
+                px(self.line_height),
+                self.align,
+                bounds,
+                window,
+                cx,
+            )
+            .ok();
             origin.y += line.size(px(self.line_height)).height;
         }
     }
@@ -1782,10 +1800,13 @@ mod tests {
                             wrap_width: wrapped.wrap_width,
                         });
                         assert_eq!(layout.visuals.len() > 1, width == 90.);
+                        // Exercise both native metrics and a CJK face even on
+                        // test machines without any installed Han fonts.
+                        layout.ideograph_center = (!monospace && !code)
+                            .then_some(layout.lines[0].unwrapped_layout.font_size * 0.38);
                         let source = &layout.lines[0].unwrapped_layout;
-                        let baseline =
-                            (px(layout.line_height()) - source.ascent - source.descent) / 2.
-                                + source.ascent;
+                        let baseline = px(layout.line_height()) / 2.
+                            + layout.ideograph_center.unwrap_or((source.ascent - source.descent) / 2.);
                         assert!((layout.first_baseline() - baseline).abs() < px(0.001));
                         for byte in rich
                             .text
@@ -1796,9 +1817,8 @@ mod tests {
                             let (_, cursor) = layout.block_cursor(byte, rgb(0).into(), window);
                             for height in [layout.line_height(), 64.] {
                                 let top = layout.position(byte).y;
-                                let source_baseline = top
-                                    + (px(height) - source.ascent - source.descent) / 2.
-                                    + source.ascent;
+                                let source_baseline = top + baseline
+                                    + (px(height) - px(layout.line_height())) / 2.;
                                 let cursor_baseline = top
                                     + cursor.baseline_offset
                                     + (px(height) - cursor.line.ascent - cursor.line.descent) / 2.

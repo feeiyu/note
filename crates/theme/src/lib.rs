@@ -39,6 +39,15 @@ impl Default for ThemeState {
 }
 impl Global for ThemeState {}
 
+impl ThemeState {
+    fn base_family(&self, name: &str) -> &Family {
+        self.families
+            .iter()
+            .find(|family| family.name == name)
+            .unwrap_or(&BUILTINS[0])
+    }
+}
+
 pub fn init(cx: &mut App) {
     cx.set_global(ThemeState::default());
 }
@@ -59,6 +68,17 @@ pub fn theme(cx: &App) -> Theme {
         return *LIGHT;
     };
     state.active.resolve(state.mode, cx.window_appearance())
+}
+
+/// The active variant's own typography, before user overrides are applied.
+pub fn base_document_style(cx: &App) -> DocumentStyle {
+    let Some(state) = cx.try_global::<ThemeState>() else {
+        return LIGHT.markdown;
+    };
+    state
+        .base_family(&state.active.name)
+        .resolve(state.mode, cx.window_appearance())
+        .markdown
 }
 
 pub fn active_name(cx: &App) -> String {
@@ -85,12 +105,7 @@ pub fn load_families(directory: Option<&std::path::Path>, cx: &mut App) {
 
 pub fn configure(family: &str, mode: ThemeMode, overrides: &ThemeOverrides, cx: &mut App) {
     let state = cx.global_mut::<ThemeState>();
-    let base = state
-        .families
-        .iter()
-        .find(|item| item.name == family)
-        .unwrap_or(&BUILTINS[0]);
-    state.active = base.overridden(overrides);
+    state.active = state.base_family(family).overridden(overrides);
     state.mode = mode;
     cx.refresh_windows();
 }
