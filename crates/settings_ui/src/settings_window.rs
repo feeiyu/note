@@ -2763,9 +2763,14 @@ mod tests {
         assert_eq!(rows(visual), [true, false, false]);
         let search = visual.debug_bounds("shortcuts-search").unwrap();
         visual.simulate_click(search.center(), Default::default());
+        let (italic, bold) = if cfg!(target_os = "macos") {
+            ("cmd+i", "Cmd-B")
+        } else {
+            ("ctrl+i", "Ctrl-B")
+        };
         for (query, expected) in [
-            ("ctrl+i", [false, true, false]),
-            ("Ctrl-B", [true, false, false]),
+            (italic, [false, true, false]),
+            (bold, [true, false, false]),
             ("escape", [false, false, true]),
             ("Esc", [false, false, true]),
             ("documentfocus", [true, true, false]),
@@ -2806,8 +2811,8 @@ mod tests {
         });
         visual.simulate_click(search.center(), Default::default());
         for (query, expected) in [
-            ("ctrl-b", [false, false, false]),
-            ("ctrl-i", [false, false, false]),
+            (bold, [false, false, false]),
+            (italic, [false, false, false]),
             ("f9", [true, false, false]),
         ] {
             visual.simulate_keystrokes("ctrl-a backspace");
