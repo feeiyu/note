@@ -90,9 +90,20 @@ pub struct Download {
     _staging: tempfile::TempDir,
 }
 
+#[cfg(target_os = "macos")]
+pub use install::Prepared;
+#[cfg(not(target_os = "macos"))]
+pub type Prepared = Download;
+
 impl Download {
+    #[cfg(target_os = "macos")]
+    pub fn prepare(self) -> Result<Prepared> {
+        self.installation.prepare(&self.package)
+    }
+
     /// Only called after explicit confirmation. Capture the restart path before
     /// replacing the running executable (current_exe may then refer to a deleted inode).
+    #[cfg(not(target_os = "macos"))]
     pub fn install(self) -> Result<PathBuf> {
         self.installation.install(&self.package)
     }

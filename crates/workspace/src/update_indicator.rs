@@ -55,7 +55,12 @@ struct Ready {
 
 struct Transfer {
     release: Release,
-    percent: Option<u8>,
+    progress: Progress,
+}
+
+enum Progress {
+    Downloading(Option<u8>),
+    Preparing,
 }
 
 #[derive(Default)]
@@ -83,15 +88,22 @@ impl UpdateIndicator {
         let visible = self.visible();
         self.transfer = Some(Transfer {
             release: Release::new(version, notes),
-            percent: None,
+            progress: Progress::Downloading(None),
         });
         self.changed(visible, cx);
     }
 
     pub fn set_progress(&mut self, percent: u8, cx: &mut Context<Self>) {
         if let Some(transfer) = &mut self.transfer {
-            transfer.percent = Some(percent);
+            transfer.progress = Progress::Downloading(Some(percent));
             // Only redraw the control and its live tooltip, not the editor.
+            cx.notify();
+        }
+    }
+
+    pub fn preparing(&mut self, cx: &mut Context<Self>) {
+        if let Some(transfer) = &mut self.transfer {
+            transfer.progress = Progress::Preparing;
             cx.notify();
         }
     }
@@ -130,13 +142,13 @@ impl UpdateIndicator {
     fn detail(&self, cx: &App) -> (String, &[editor::MarkdownLabel]) {
         if let Some(transfer) = &self.transfer {
             let version = &transfer.release.version;
-            let status = match transfer.percent {
-                Some(percent) => i18n::t!(
+            let status = match transfer.progress {
+                Progress::Downloading(Some(percent)) => i18n::t!(
                     "update.download_progress",
                     version = version,
                     percent = percent
                 ),
-                None => i18n::t!("update.target_version", version = version),
+                _ => i18n::t!("update.target_version", version = version),
             };
             (status, transfer.release.notes(cx))
         } else if let Some(ready) = &self.ready {
@@ -187,13 +199,14 @@ impl Render for UpdateIndicator {
             return Empty.into_any_element();
         }
         let theme = theme::theme(cx);
-        let downloading = self.transfer.is_some();
-        let label = if downloading {
-            i18n::t!("update.downloading")
-        } else {
-            i18n::t!("update.restart")
+        let busy = self.transfer.is_some();
+        let (label, action_id, percent) = match self.transfer.as_ref().map(|t| &t.progress) {
+            Some(Progress::Downloading(percent)) => {
+                (i18n::t!("update.downloading"), "download-update", *percent)
+            }
+            Some(Progress::Preparing) => (i18n::t!("update.preparing"), "prepare-update", None),
+            None => (i18n::t!("update.restart"), "install-update", None),
         };
-        let percent = self.transfer.as_ref().and_then(|t| t.percent);
         let icon = match percent {
             Some(percent) => progress_ring(percent, rgb(theme.text).into()).into_any_element(),
             None => ui::Icon::Download
@@ -202,16 +215,12 @@ impl Render for UpdateIndicator {
                 .into_any_element(),
         };
         let source = cx.entity();
-        let border = if downloading {
+        let border = if busy {
             rgb(theme.border)
         } else {
             rgb(theme.text).opacity(0.15)
         };
-        let action_id = if downloading {
-            "download-update"
-        } else {
-            "install-update"
-        };
+
         div()
             .id("title-bar-update")
             .occlude()
@@ -246,7 +255,7 @@ impl Render for UpdateIndicator {
                     .text_color(rgb(theme.text))
                     .child(icon)
                     .child(label)
-                    .when(!downloading, |button| {
+                    .when(!busy, |button| {
                         button
                             .tab_index(2)
                             .cursor_pointer()
@@ -261,7 +270,7 @@ impl Render for UpdateIndicator {
                             }))
                     }),
             )
-            .when(!downloading, |row| {
+            .when(!busy, |row| {
                 row.child(
                     div()
                         .id("dismiss-update")

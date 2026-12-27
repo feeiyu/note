@@ -854,6 +854,11 @@ mod tests {
         visual.simulate_click(progress, Default::default());
         assert!(visual.debug_bounds("install-update").is_none());
         assert!(visual.debug_bounds("dismiss-update").is_none());
+        indicator.update(visual, |view, cx| view.preparing(cx));
+        let preparing = visual.debug_bounds("prepare-update").unwrap().center();
+        visual.simulate_click(preparing, Default::default());
+        assert!(visual.debug_bounds("install-update").is_none());
+        assert!(visual.debug_bounds("dismiss-update").is_none());
         indicator.update(visual, |view, cx| {
             let calls = calls.clone();
             view.offer(move |_| calls.set(calls.get() + 1), cx);

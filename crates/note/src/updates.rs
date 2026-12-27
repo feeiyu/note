@@ -181,13 +181,29 @@ impl Updater {
                 return;
             }
         };
+        #[cfg(target_os = "macos")]
+        let download = {
+            indicator.update(cx, |view, cx| view.preparing(cx));
+            let prepared = cx
+                .background_executor()
+                .spawn(async move { download.prepare() })
+                .await;
+            match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    indicator.update(cx, |view, cx| view.end_download(cx));
+                    self.check_error(format!("{error:#}"), cx).await;
+                    return;
+                }
+            }
+        };
         let updater = self.clone();
         indicator.update(cx, |view, cx| {
             view.offer(move |cx| updater.install(download, cx), cx);
         });
     }
 
-    fn install(self: Rc<Self>, download: auto_update::Download, cx: &App) {
+    fn install(self: Rc<Self>, download: auto_update::Prepared, cx: &App) {
         // A check for a newer package must not publish a second button while
         // the user is installing the already staged update.
         self.check_task.take();

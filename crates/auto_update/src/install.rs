@@ -28,6 +28,11 @@ enum Kind {
 }
 
 impl Installation {
+    #[cfg(target_os = "macos")]
+    pub fn prepare(self, package: &Path) -> Result<Prepared> {
+        prepare_bundle(package, self.path)
+    }
+
     pub fn detect() -> Result<Option<Self>> {
         let path = std::env::current_exe()?;
         #[cfg(target_os = "linux")]
@@ -94,6 +99,7 @@ impl Installation {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn install(self, package: &Path) -> Result<PathBuf> {
         match self.kind {
             #[cfg(target_os = "linux")]
@@ -129,8 +135,6 @@ impl Installation {
                 std::io::copy(&mut member, &mut staged)?;
                 self_replace::self_replace(staged.path())?;
             }
-            #[cfg(target_os = "macos")]
-            Kind::Bundle => replace_bundle(package, &self.path)?,
         }
         Ok(self.path)
     }
@@ -155,10 +159,20 @@ fn run(cmd: &mut Command) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn replace_bundle(package: &Path, app: &Path) -> Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+pub struct Prepared {
+    app: PathBuf,
+    staged: tempfile::TempDir,
+}
+
+#[cfg(target_os = "macos")]
+fn prepare_bundle(package: &Path, app: PathBuf) -> Result<Prepared> {
+    use std::os::unix::fs::PermissionsExt;
     let mount = tempfile::tempdir()?;
-    let staged = tempfile::tempdir_in(app.parent().context("missing Applications directory")?)?;
+    // Keep the verified copy private and on the same volume until confirmation.
+    let staged = tempfile::Builder::new()
+        .prefix(".note-update-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(app.parent().context("missing Applications directory")?)?;
     let name = app.file_name().unwrap();
     let copy = staged.path().join(name);
     run(Command::new("hdiutil")
@@ -180,12 +194,84 @@ fn replace_bundle(package: &Path, app: &Path) -> Result<()> {
     run(Command::new("codesign")
         .args(["--verify", "--strict"])
         .arg(&copy))?;
-    let from = CString::new(copy.as_os_str().as_bytes())?;
-    let to = CString::new(app.as_os_str().as_bytes())?;
-    // Swap on the same volume: either the whole signed bundle changes or nothing does.
-    // SAFETY: both pointers are live NUL-terminated path strings.
-    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
+    Ok(Prepared { app, staged })
+}
+
+#[cfg(target_os = "macos")]
+impl Prepared {
+    pub fn install(self) -> Result<PathBuf> {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let copy = self.staged.path().join(self.app.file_name().unwrap());
+        let from = CString::new(copy.as_os_str().as_bytes())?;
+        let to = CString::new(self.app.as_os_str().as_bytes())?;
+        // On success the temporary directory owns the old bundle instead.
+        // SAFETY: both pointers are live NUL-terminated path strings.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(self.app)
     }
-    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn dropping_prepared_update_preserves_installed_bundle() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let app = root.path().join("Note.app");
+        fs::create_dir(&app)?;
+        fs::write(app.join("version"), "old")?;
+        let staged = tempfile::tempdir_in(root.path())?;
+        let path = staged.path().to_owned();
+        fs::create_dir(path.join("Note.app"))?;
+        drop(Prepared {
+            app: app.clone(),
+            staged,
+        });
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(app.join("version"))?, "old");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "mounts a temporary disk image with hdiutil"]
+    fn dmg_preparation_defers_bundle_swap_until_confirmation() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let app = root.path().join("Note.app");
+        fs::create_dir(&app)?;
+        fs::write(app.join("old"), "old")?;
+        let source = root.path().join("source");
+        let bundle = source.join("Note.app");
+        fs::create_dir_all(bundle.join("Contents/MacOS"))?;
+        fs::copy("/usr/bin/true", bundle.join("Contents/MacOS/note"))?;
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            r#"<plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>note</string>
+            <key>CFBundleIdentifier</key><string>test.note</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+        </dict></plist>"#,
+        )?;
+        run(Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bundle))?;
+        let dmg = root.path().join("test.dmg");
+        run(Command::new("hdiutil")
+            .args(["create", "-srcfolder"])
+            .arg(source)
+            .arg(&dmg))?;
+        let prepared = prepare_bundle(&dmg, app.clone())?;
+        let staged = prepared.staged.path().to_owned();
+        assert!(app.join("old").exists());
+        assert!(staged.join("Note.app/Contents/MacOS/note").exists());
+        fs::remove_file(dmg)?;
+        assert_eq!(prepared.install()?, app);
+        assert!(!app.join("old").exists());
+        assert!(app.join("Contents/MacOS/note").exists());
+        assert!(!staged.exists());
+        Ok(())
+    }
 }
