@@ -11,6 +11,12 @@ mod alignment;
 mod binding;
 #[path = "chrome_tests.rs"]
 mod chrome;
+#[path = "color_tools_tests.rs"]
+mod color_tools;
+#[path = "draw_to_shape_tests.rs"]
+mod draw_to_shape;
+#[path = "embeddable_tests.rs"]
+mod embeddable;
 #[path = "flowchart_tests.rs"]
 mod flowchart;
 #[path = "footer_tests.rs"]
@@ -21,12 +27,16 @@ mod frames;
 mod freehand;
 #[path = "image_tests.rs"]
 mod images;
+#[path = "lasso_tests.rs"]
+mod lasso;
 #[path = "obsidian_tests.rs"]
 mod obsidian;
 #[path = "parity_tests.rs"]
 mod parity;
 #[path = "path_tests.rs"]
 mod paths;
+#[path = "pointer_tests.rs"]
+mod pointer;
 #[path = "property_tests.rs"]
 mod properties;
 #[path = "recovery_tests.rs"]
@@ -178,7 +188,7 @@ fn floating_tools_are_ordered_centered_and_do_not_punch_through(cx: &mut TestApp
         "drawing-tool-freedraw",
         "drawing-tool-text",
         "drawing-tool-stickynote",
-        "drawing-tool-frame",
+        "drawing-tool-eraser",
     ]) {
         let bounds = visual.debug_bounds(selector).unwrap();
         assert_eq!(bounds.size, size(px(36.), px(36.)));
@@ -361,11 +371,19 @@ fn tool_shortcuts_share_registry_and_respect_modifiers_and_text(cx: &mut TestApp
     let (editor, visual) = open(cx);
     visual.simulate_keystrokes("n");
     assert_eq!(editor.read_with(visual, |e, _| e.tool), Tool::StickyNote);
-    visual.simulate_keystrokes("v s 9");
+    visual.simulate_keystrokes("v s");
     assert_eq!(editor.read_with(visual, |e, _| e.tool), Tool::Select);
+    visual.simulate_keystrokes("9");
+    assert!(visual.did_prompt_for_paths());
+    visual.simulate_path_prompt_response(|_| None);
+    visual.run_until_parked();
     for tool in Tool::ALL {
-        let (letter, number) = tool.shortcut();
+        let Some((letter, number)) = tool.shortcut() else {
+            assert!(matches!(tool, Tool::Embeddable | Tool::Lasso));
+            continue;
+        };
         for key in std::iter::once(letter).chain(number) {
+            visual.simulate_keystrokes("v");
             visual.simulate_keystrokes(key);
             assert_eq!(editor.read_with(visual, |e, _| e.tool), tool);
         }

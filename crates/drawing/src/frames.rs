@@ -56,13 +56,6 @@ fn encloses(frame: &Geometry, bounds: &Geometry) -> bool {
         && geometry::contains(frame, [bounds.x + bounds.width, bounds.y + bounds.height])
 }
 
-fn overlaps(frame: &Geometry, bounds: &Geometry) -> bool {
-    bounds.x <= frame.x + frame.width
-        && frame.x <= bounds.x + bounds.width
-        && bounds.y <= frame.y + frame.height
-        && frame.y <= bounds.y + bounds.height
-}
-
 pub fn set_members(scene: &mut Scene, elements: &Selection, frame: Option<&str>) {
     let assignments = elements
         .iter()
@@ -126,7 +119,7 @@ pub fn reconcile(before: &Scene, scene: &mut Scene) {
         }
         let keep = |frame: &Element| {
             unit.iter()
-                .any(|e| overlaps(&frame.geometry, &geometry::bounds(e)))
+                .any(|e| geometry::overlaps(&frame.geometry, &geometry::bounds(e), 0.))
         };
         let next = if let Some(frame) = owner.filter(|frame| {
             old.get(frame.id.as_str())

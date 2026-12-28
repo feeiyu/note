@@ -426,7 +426,7 @@ fn dash_border(
 
 impl DrawingEditor {
     pub(crate) fn show_selection_controls(&self) -> bool {
-        self.text.is_none()
+        self.text.is_none() && self.picker.is_none()
     }
 
     /// A group or a container with its label is one layout unit.
@@ -513,6 +513,9 @@ impl DrawingEditor {
     }
 
     pub(crate) fn set_selection(&mut self, selected: HashSet<String>) {
+        if self.tool == Tool::Eraser && !selected.is_empty() {
+            self.tool = Tool::Select;
+        }
         self.selected = selected;
         self.reconcile_path_edit();
     }
@@ -561,7 +564,7 @@ impl DrawingEditor {
         bounds: Bounds<Pixels>,
         window: &mut Window,
     ) -> Vec<(Hitbox, CursorStyle)> {
-        if self.tool != Tool::Select
+        if !self.tool.is_selection()
             || !self.show_selection_controls()
             || self.space_pan
             || self.gesture.is_some()
@@ -694,6 +697,7 @@ impl DrawingEditor {
         if let Some(element) = single.filter(|e| e.points().is_some()) {
             let points = drawing::linear::vertices(element);
             let elbow = element.arrow_type() == drawing::ArrowType::Elbow;
+            let can_insert = points.len() < drawing::linear::point_limit(element);
             if drawing::linear::is_polygon(element) {
                 path_controls.push((Control::Vertex(0), points[0]));
             }
@@ -702,7 +706,7 @@ impl DrawingEditor {
                     path_controls.push((Control::Vertex(i), points[i]));
                 }
                 let min_length = if elbow { 5. } else { 40. };
-                if (elbow || editing || points.len() == 2)
+                if (elbow || can_insert && (editing || points.len() == 2))
                     && drawing::linear::distance(points[i - 1], points[i]) * self.viewport.zoom
                         >= min_length
                 {

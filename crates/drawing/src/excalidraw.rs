@@ -328,7 +328,14 @@ fn decode_element(mut value: Value, index: usize) -> Result<Element, Error> {
     let group_ids = fields.take("groupIds")?;
     let kind = match kind.as_str() {
         "rectangle" => ElementKind::Rectangle,
-        "ellipse" => ElementKind::Ellipse,
+        "ellipse" => {
+            // Current web exports include `arc: null` on ordinary ellipses.
+            // A real arc must not silently turn into a full ellipse.
+            if fields.optional::<Value>("arc")?.is_some() {
+                return Err(Error::unsupported(fields.path("arc"), "ellipse arc"));
+            }
+            ElementKind::Ellipse
+        }
         "diamond" => ElementKind::Diamond,
         "selection" => ElementKind::Selection,
         "stickynote" => ElementKind::StickyNote {

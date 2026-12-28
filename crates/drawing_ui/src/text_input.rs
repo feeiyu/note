@@ -688,22 +688,26 @@ impl DrawingEditor {
             self.text = Some(edit);
             return;
         }
-        self.finish_creation();
-        // Empty new labels have no scene ID. Keep their owner selected, and
-        // never leave a deleted/empty standalone draft as a phantom selection.
-        let target = edit.element.container_id().unwrap_or(&edit.element.id);
-        let selected = self
-            .document
-            .scene()
-            .elements
-            .iter()
-            .filter(|element| element.id == target)
-            .map(|element| element.id.clone())
-            .collect();
-        self.set_selection(drawing::relations::selection(
-            self.document.scene(),
-            &selected,
-        ));
+        if self.tool == Tool::DrawToShape {
+            self.set_selection(HashSet::new());
+        } else {
+            self.finish_creation();
+            // Empty new labels have no scene ID. Keep their owner selected, and
+            // never leave a deleted/empty standalone draft as a phantom selection.
+            let target = edit.element.container_id().unwrap_or(&edit.element.id);
+            let selected = self
+                .document
+                .scene()
+                .elements
+                .iter()
+                .filter(|element| element.id == target)
+                .map(|element| element.id.clone())
+                .collect();
+            self.set_selection(drawing::relations::selection(
+                self.document.scene(),
+                &selected,
+            ));
+        }
         let has_label = self
             .document
             .scene()
@@ -749,7 +753,7 @@ impl DrawingEditor {
         if key.key == "escape" || (key.key == "enter" && command) {
             self.gesture = None;
             self.finish_text(window, cx);
-            if key.key == "escape" && self.text.is_none() {
+            if key.key == "escape" && self.text.is_none() && self.tool != Tool::DrawToShape {
                 self.tool = Tool::Select;
             }
             cx.stop_propagation();

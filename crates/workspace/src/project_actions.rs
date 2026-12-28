@@ -1103,26 +1103,9 @@ impl Workspace {
                     .position(position)
                     .snap_to_window_with_margin(ui::scaled(8., cx))
                     .child(
-                        div()
-                            .id("project-context-menu")
-                            .debug_selector(|| "project-context-menu".into())
+                        ui::icon_menu("project-context-menu", cx)
                             .key_context("ProjectPanel")
                             .track_focus(self.folders.focus.as_ref().unwrap())
-                            // Occlusion affects hit testing, not only event bubbling:
-                            // no underlying hover, tooltip, drag or wheel target wins.
-                            .occlude()
-                            .w(ui::u(248.))
-                            .p(ui::u(4.))
-                            .rounded(ui::u(8.))
-                            .shadow_md()
-                            .text_size(ui::u(13.))
-                            .text_color(rgb(theme.text))
-                            .bg(rgb(theme.menu))
-                            .border_1()
-                            .border_color(rgb(theme.border))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                            .on_scroll(|_, _, cx| cx.stop_propagation())
                             .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
                                 workspace.folders.menu = None;
                                 cx.notify();
@@ -1148,60 +1131,27 @@ impl Workspace {
                                             )
                                         })
                                         .child(
-                                            div()
-                                                .id(("project-command", index))
-                                                .debug_selector(move || {
-                                                    format!("project-command-{index}")
-                                                })
-                                                .h(ui::u(28.))
-                                                .px(ui::u(8.))
-                                                .rounded(ui::u(4.))
-                                                .flex()
-                                                .items_center()
-                                                .gap(ui::u(8.))
-                                                .map(ui::menu_item(&theme, false))
-                                                .child(
-                                                    div()
-                                                        .size(ui::u(16.))
-                                                        .flex_none()
-                                                        .debug_selector(move || {
-                                                            format!("project-command-icon-{index}")
-                                                        })
-                                                        .child(
-                                                            icon.element(rgb(theme.muted).into()),
-                                                        ),
-                                                )
-                                                .child(div().flex_1().child(ui::menu_label(label)))
-                                                .child(
-                                                    div()
-                                                        .text_size(ui::u(12.))
-                                                        .text_color(rgb(theme.muted))
-                                                        .debug_selector(move || {
-                                                            format!(
-                                                                "project-command-shortcut-{index}"
-                                                            )
-                                                        })
-                                                        .child(ui::menu_label(shortcut)),
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |workspace, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        workspace.folders.menu = None;
-                                                        window.focus(
-                                                            workspace
-                                                                .folders
-                                                                .focus
-                                                                .as_ref()
-                                                                .unwrap(),
-                                                            cx,
-                                                        );
-                                                        window.dispatch_action(
-                                                            action.boxed_clone(),
-                                                            cx,
-                                                        );
-                                                        cx.notify();
-                                                    },
-                                                )),
+                                            ui::icon_menu_item(
+                                                format!("project-command-{index}"),
+                                                icon,
+                                                label,
+                                                shortcut,
+                                                false,
+                                                &theme,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |workspace, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    workspace.folders.menu = None;
+                                                    window.focus(
+                                                        workspace.folders.focus.as_ref().unwrap(),
+                                                        cx,
+                                                    );
+                                                    window
+                                                        .dispatch_action(action.boxed_clone(), cx);
+                                                    cx.notify();
+                                                }),
+                                            ),
                                         )
                                 },
                             )),
@@ -2140,28 +2090,28 @@ mod tests {
             for (item, icon, shortcut) in [
                 (
                     "project-command-0",
-                    "project-command-icon-0",
-                    "project-command-shortcut-0",
+                    "project-command-0-icon",
+                    "project-command-0-shortcut",
                 ),
                 (
                     "project-command-1",
-                    "project-command-icon-1",
-                    "project-command-shortcut-1",
+                    "project-command-1-icon",
+                    "project-command-1-shortcut",
                 ),
                 (
                     "project-command-2",
-                    "project-command-icon-2",
-                    "project-command-shortcut-2",
+                    "project-command-2-icon",
+                    "project-command-2-shortcut",
                 ),
                 (
                     "project-command-3",
-                    "project-command-icon-3",
-                    "project-command-shortcut-3",
+                    "project-command-3-icon",
+                    "project-command-3-shortcut",
                 ),
                 (
                     "project-command-4",
-                    "project-command-icon-4",
-                    "project-command-shortcut-4",
+                    "project-command-4-icon",
+                    "project-command-4-shortcut",
                 ),
             ] {
                 let item = visual.debug_bounds(item).unwrap();

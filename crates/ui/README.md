@@ -8,6 +8,7 @@ Editor, workspace, document, input and media state do not belong in this crate.
 | `UiAssets` | Embedded SVG asset source installed once by the application |
 | `Icon` | Single registry of icon names, paths and bytes; `element` renders a 16px SVG, `path` supports canvas painting |
 | `icon_button` | 20px themed icon button with selection/disabled styling and a tooltip |
+| `icon_menu`, `icon_menu_item` | File-tree and whiteboard menus share a themed surface, icon column, baseline-adjusted label and shortcut; hosts handle positioning and actions |
 | `configure`, `font` | Apply the configured UI rem size and font to a window/view |
 | `u` | Baseline logical pixels → rem-based UI dimensions |
 | `scale`, `scaled` | Matching pixel geometry for canvas paint, IME and hit testing |

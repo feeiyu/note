@@ -82,6 +82,7 @@ impl Property {
         }
         self.supports_tool(match kind {
             ElementKind::Rectangle => Tool::Rectangle,
+            ElementKind::Embeddable => Tool::Embeddable,
             ElementKind::StickyNote { .. } => Tool::StickyNote,
             ElementKind::Ellipse => Tool::Ellipse,
             ElementKind::Diamond => Tool::Diamond,
@@ -115,10 +116,12 @@ impl Property {
             return matches!(
                 tool,
                 Tool::Rectangle
+                    | Tool::Embeddable
                     | Tool::Diamond
                     | Tool::Ellipse
                     | Tool::Line
                     | Tool::Arrow
+                    | Tool::DrawToShape
                     | Tool::StickyNote
             );
         }
@@ -132,7 +135,18 @@ impl Property {
             return Self::Fill.supports_tool(tool);
         }
         match tool {
-            Tool::Select | Tool::Hand | Tool::Frame | Tool::StickyNote => false,
+            Tool::Select
+            | Tool::Lasso
+            | Tool::Hand
+            | Tool::Frame
+            | Tool::StickyNote
+            | Tool::Eraser
+            | Tool::Laser => false,
+            Tool::DrawToShape => matches!(
+                self,
+                Self::Stroke | Self::Fill | Self::Width | Self::StrokeStyle
+            ),
+            Tool::Bucket => matches!(self, Self::Fill | Self::Opacity),
             Tool::FreeDraw => matches!(
                 self,
                 Self::Stroke | Self::Fill | Self::Width | Self::Opacity
@@ -164,7 +178,7 @@ impl Property {
                 self,
                 Self::Stroke | Self::Fill | Self::Width | Self::StrokeStyle | Self::Opacity
             ),
-            Tool::Rectangle | Tool::Diamond => matches!(
+            Tool::Rectangle | Tool::Embeddable | Tool::Diamond => matches!(
                 self,
                 Self::Stroke
                     | Self::Fill
@@ -238,7 +252,7 @@ impl Change {
         }
     }
 
-    fn apply(&self, element: &mut Element, sticky_label: bool) {
+    pub(crate) fn apply(&self, element: &mut Element, sticky_label: bool) {
         match self {
             Self::Stroke(value) => {
                 element.style.stroke_color =
@@ -345,7 +359,10 @@ pub(crate) struct Properties {
 
 impl Properties {
     pub fn has_stroke_controls(&self) -> bool {
-        self.width.available() || self.roundness.available() || self.roughness.available()
+        self.width.available()
+            || self.roundness.available()
+            || self.roughness.available()
+            || self.fill_style.available()
     }
 }
 
@@ -366,6 +383,10 @@ pub(crate) fn normalize_hex(value: &str) -> Option<String> {
         value.to_owned()
     };
     Some(format!("#{}", value.to_ascii_lowercase()))
+}
+
+fn can_open_polygon(element: &Element) -> bool {
+    drawing::linear::is_polygon(element) && drawing::linear::can_toggle_polygon(element)
 }
 
 impl DrawingEditor {
@@ -407,7 +428,7 @@ impl DrawingEditor {
     }
 
     pub(crate) fn property_targets(&self, property: Property) -> HashSet<String> {
-        if property == Property::Polygon && !self.selection_all(drawing::linear::is_polygon) {
+        if property == Property::Polygon && !self.selection_all(can_open_polygon) {
             return HashSet::new();
         }
         let supports =
@@ -464,11 +485,15 @@ impl DrawingEditor {
                 Fill,
                 if self.tool == Tool::StickyNote {
                     super::sticky_note::background(&self.style.background_color).into()
+                } else if self.tool == Tool::Bucket {
+                    self.bucket_color().into()
                 } else {
                     self.style.background_color.clone()
                 }
             );
-            if !drawing::color::is_transparent(&self.style.background_color) {
+            if self.tool == Tool::Bucket
+                || !drawing::color::is_transparent(&self.style.background_color)
+            {
                 default!(fill_style, FillStyle, self.style.fill_style);
             }
             default!(width, Width, self.style.stroke_width);
@@ -477,7 +502,7 @@ impl DrawingEditor {
             default!(
                 roundness,
                 Roundness,
-                if self.tool == Tool::Rectangle {
+                if matches!(self.tool, Tool::Rectangle | Tool::Embeddable) {
                     self.rectangle_rounded
                 } else {
                     self.style.roundness.is_some()
@@ -591,13 +616,13 @@ impl DrawingEditor {
                 include(element);
             }
         }
-        if !self.selection_all(drawing::linear::is_polygon) {
+        if !self.selection_all(can_open_polygon) {
             result.polygon = Value::Unavailable;
         }
         result
     }
 
-    fn remember_property(&mut self, change: &Change) {
+    pub(crate) fn remember_property(&mut self, change: &Change) {
         match change {
             Change::Stroke(v) => self.style.stroke_color = v.clone(),
             Change::Fill(v) => self.style.background_color = v.clone(),
@@ -605,7 +630,9 @@ impl DrawingEditor {
             Change::Width(v) => self.style.stroke_width = *v,
             Change::StrokeStyle(v) => self.style.stroke_style = *v,
             Change::Roughness(v) => self.style.roughness = *v,
-            Change::Roundness(v) if self.tool == Tool::Rectangle => self.rectangle_rounded = *v,
+            Change::Roundness(v) if matches!(self.tool, Tool::Rectangle | Tool::Embeddable) => {
+                self.rectangle_rounded = *v
+            }
             Change::Roundness(v) => {
                 self.style.roundness = v.then_some(drawing::Roundness {
                     kind: 3,

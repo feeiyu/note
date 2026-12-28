@@ -5,10 +5,21 @@ use crate::{ArrowType, Arrowhead, Element, ElementKind, FixedSegment, Geometry, 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 pub const MAX_POINTS: usize = 256;
+/// Excalidraw bucket fills are ordinary polygons. Count the repeated start
+/// point as well as any vertices connecting holes to the outer ring.
+pub const MAX_POLYGON_POINTS: usize = 1536;
 pub type Point = [f64; 2];
 
 pub fn is_polygon(element: &Element) -> bool {
     matches!(&element.kind, ElementKind::Line { properties, .. } if properties.polygon)
+}
+
+pub fn point_limit(element: &Element) -> usize {
+    if is_polygon(element) {
+        MAX_POLYGON_POINTS
+    } else {
+        MAX_POINTS
+    }
 }
 
 /// Legacy lines may form a loop without the newer polygon flag.
@@ -30,8 +41,10 @@ pub fn points_form_loop(points: &[Point]) -> bool {
 }
 
 pub fn can_toggle_polygon(element: &Element) -> bool {
+    // Opening a polygon retains every vertex. Never create an oversized
+    // ordinary line or silently simplify the user's geometry.
     matches!(&element.kind, ElementKind::Line { points, .. }
-        if points.len() >= 3
+        if (3..=MAX_POINTS).contains(&points.len())
             && (points.len() > 3 || points.first() != points.last())
             && (points.len() < MAX_POINTS
                 || distance(points[0], *points.last().unwrap()) <= 20.))
@@ -158,14 +171,18 @@ fn cubic_at([a, c, d, b]: [Point; 4], t: f64) -> Point {
 
 /// The insertion handle lies on the rendered segment, including curved paths.
 pub fn midpoint(element: &Element, index: usize) -> Point {
-    let points = vertices(element);
-    if element.arrow_type() == ArrowType::Curved {
-        cubic_at(curve_segment(&points, index), 0.5)
+    // Work in local coordinates: editing shows one handle per segment.
+    let points = element
+        .points()
+        .expect("midpoints require a linear element");
+    let local = if element.arrow_type() == ArrowType::Curved {
+        cubic_at(curve_segment(points, index), 0.5)
     } else {
         let a = points[index - 1];
         let b = points[index];
         [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.]
-    }
+    };
+    [element.geometry.x + local[0], element.geometry.y + local[1]]
 }
 
 /// Normalize local coordinates without moving vertices or fixed segments.

@@ -139,6 +139,7 @@ pub fn validate_editable(scene: &Scene, limits: Limits) -> Result<(), Error> {
             if !matches!(
                 element.kind,
                 ElementKind::Rectangle
+                    | ElementKind::Embeddable
                     | ElementKind::StickyNote { .. }
                     | ElementKind::Image(_)
                     | ElementKind::Ellipse
@@ -321,15 +322,16 @@ pub fn validate_editable(scene: &Scene, limits: Limits) -> Result<(), Error> {
                         "linear points must be normalized to angle zero",
                     ));
                 }
-                if !(2..=crate::linear::MAX_POINTS).contains(&points.len()) || points[0] != [0., 0.]
-                {
+                let limit = crate::linear::point_limit(element);
+                if !(2..=limit).contains(&points.len()) || points[0] != [0., 0.] {
                     return Err(Error::invalid(
                         format!("{path}.points"),
-                        "expected 2..=256 vertices starting at [0,0]",
+                        format!("expected 2..={limit} vertices starting at [0,0]"),
                     ));
                 }
+                let point_path = format!("{path}.points");
                 for value in points.iter().flatten() {
-                    finite_range(*value, -75_000.0, 75_000.0, &format!("{path}.points"))?;
+                    finite_range(*value, -75_000.0, 75_000.0, &point_path)?;
                 }
                 let bounds = crate::linear::point_bounds(points);
                 if bounds.width != geometry.width || bounds.height != geometry.height {
@@ -410,10 +412,15 @@ fn validate_capabilities(element: &crate::Element, path: &str) -> Result<(), Err
         }
     }
     if let Some(link) = &attributes.link {
-        crate::links::validate(link)?;
+        if matches!(element.kind, ElementKind::Embeddable) {
+            crate::links::web_url(link)?;
+        } else {
+            crate::links::validate(link)?;
+        }
     }
     match &element.kind {
         ElementKind::Rectangle
+        | ElementKind::Embeddable
         | ElementKind::StickyNote { .. }
         | ElementKind::Ellipse
         | ElementKind::Diamond

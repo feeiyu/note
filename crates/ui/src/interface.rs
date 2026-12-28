@@ -82,6 +82,78 @@ pub fn menu_item(
     }
 }
 
+/// File-tree and drawing command menus share appearance and input isolation.
+/// The host supplies positioning, focus and dismissal.
+pub fn icon_menu(id: &'static str, cx: &App) -> gpui::Stateful<gpui::Div> {
+    use gpui::{MouseButton, div, prelude::*, rgb};
+
+    let theme = theme::theme(cx);
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .occlude()
+        .w(u(248.))
+        .p(u(4.))
+        .rounded(u(8.))
+        .shadow_md()
+        .font(font(cx))
+        .text_size(u(13.))
+        .text_color(rgb(theme.text))
+        .bg(rgb(theme.menu))
+        .border_1()
+        .border_color(rgb(theme.border))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+}
+
+pub fn icon_menu_item(
+    id: impl Into<SharedString>,
+    icon: crate::Icon,
+    label: impl Into<SharedString>,
+    shortcut: impl Into<SharedString>,
+    selected: bool,
+    theme: &theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::{div, prelude::*, rgb};
+
+    let id = id.into();
+    div()
+        .id(id.clone())
+        .debug_selector(|| id.to_string())
+        .h(u(28.))
+        .px(u(8.))
+        .rounded(u(4.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(u(8.))
+        .map(menu_item(theme, selected))
+        .child(
+            div()
+                .size(u(16.))
+                .flex_none()
+                .debug_selector(|| format!("{id}-icon"))
+                .child(icon.element(rgb(theme.muted).into())),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .debug_selector(|| format!("{id}-label"))
+                .child(menu_label(label)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(u(12.))
+                .text_color(rgb(theme.muted))
+                .debug_selector(|| format!("{id}-shortcut"))
+                .child(menu_label(shortcut)),
+        )
+}
+
 pub fn font(cx: &App) -> Font {
     gpui::font(settings::get(cx).interface.ui_font_family.clone())
 }

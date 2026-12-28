@@ -1,6 +1,10 @@
 //! Native scene editing. Markdown projection and workspace ownership stay outside.
 mod binding;
 mod chrome;
+mod color_tools;
+mod draw_to_shape;
+mod embeddable;
+mod eraser;
 mod external;
 mod flowchart;
 mod frame;
@@ -8,10 +12,12 @@ mod images;
 mod interaction;
 pub use interaction::CanvasCommand;
 mod lasso;
+mod lasso_tool;
 mod lasso_visual;
 mod lasso_work;
 mod links;
 pub mod markdown;
+mod pointer;
 mod preview;
 mod properties;
 mod property_input;
@@ -20,6 +26,7 @@ mod recovery;
 mod render;
 mod rotated_text;
 mod rough;
+mod sample;
 mod selection;
 mod sticky_note;
 #[cfg(test)]
@@ -85,6 +92,8 @@ pub struct DrawingEditor {
     viewport: Viewport,
     bounds: Bounds<Pixels>,
     tool: Tool,
+    before_eraser: Tool,
+    fading_lasers: std::collections::VecDeque<pointer::Trail>,
     tool_locked: bool,
     space_pan: bool,
     style: Style,
@@ -98,6 +107,8 @@ pub struct DrawingEditor {
     path_edit: Option<String>,
     crop_edit: Option<(String, [f64; 2])>,
     gesture: Option<Gesture>,
+    picker: Option<color_tools::Picker>,
+    bucket_notice: Option<(&'static str, Task<()>)>,
     pending_resize: Option<MouseMoveEvent>,
     preview: Option<Scene>,
     text: Option<TextEdit>,
@@ -144,7 +155,9 @@ impl DrawingEditor {
         let subscription = cx.on_focus_out(&focus, window, |this, _, window, cx| {
             this.clear_popup(cx);
             this.cancel_gesture();
+            this.fading_lasers.clear();
             this.space_pan = false;
+            cx.notify();
             // The workspace mounts the viewer outside the drawing's focus
             // tree so its modal shortcuts cannot reach other workspace actions.
             if !this
@@ -158,6 +171,7 @@ impl DrawingEditor {
             if !window.is_window_active() {
                 this.clear_popup(cx);
                 this.cancel_gesture();
+                this.fading_lasers.clear();
                 this.space_pan = false;
                 cx.notify();
             }
@@ -221,6 +235,8 @@ impl DrawingEditor {
             viewport: Viewport::default(),
             bounds: Bounds::default(),
             tool: Tool::Select,
+            before_eraser: Tool::Select,
+            fading_lasers: Default::default(),
             tool_locked: false,
             space_pan: false,
             style: Style {
@@ -237,6 +253,8 @@ impl DrawingEditor {
             path_edit: None,
             crop_edit: None,
             gesture: None,
+            picker: None,
+            bucket_notice: None,
             pending_resize: None,
             preview: None,
             text: None,
@@ -544,10 +562,14 @@ impl DrawingEditor {
         if self.text.is_some() {
             return;
         }
+        self.finish_draw_to_shape(cx);
         self.cancel_gesture();
         self.space_pan = false;
         self.path_edit = None;
         self.crop_edit = None;
+        if tool == Tool::Eraser && self.tool != Tool::Eraser {
+            self.before_eraser = self.tool;
+        }
         self.tool = tool;
         if !matches!(tool, Tool::Select | Tool::Hand) {
             self.set_selection(HashSet::new());
@@ -614,7 +636,9 @@ impl Render for DrawingEditor {
         } else if self.saving {
             Some(i18n::t!("drawing.saving").to_owned())
         } else {
-            self.error.clone()
+            self.error
+                .clone()
+                .or_else(|| self.bucket_notice.as_ref().map(|(s, _)| (*s).into()))
         };
         div()
             .id("drawing-editor")
@@ -687,6 +711,7 @@ impl Render for DrawingEditor {
                                             this.paint(canvas_hovered, window, cx);
                                             let pointer = window.mouse_position();
                                             let cursor = if canvas_hovered
+                                                && this.picker.is_none()
                                                 && this
                                                     .markdown_preview_control_at(
                                                         pointer,
@@ -731,10 +756,10 @@ impl Render for DrawingEditor {
                                         // The text editor sits on the canvas, below floating controls.
                                         .children(this.markdown_overlay(window, cx))
                                         .children(this.selection_properties_button(cx))
-                                        .child(this.tool_bar(cx))
                                         .children(properties.as_ref().and_then(|properties| {
                                             this.property_panel(properties, cx)
                                         }))
+                                        .child(this.tool_bar(cx))
                                         .children(properties.as_ref().and_then(|properties| {
                                             this.section_popup(properties, cx)
                                         }))

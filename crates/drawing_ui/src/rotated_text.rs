@@ -27,15 +27,9 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    pub fn paint(
-        &mut self,
-        element: &Element,
-        view: Viewport,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-    ) {
+    pub(crate) fn paths(&mut self, element: &Element, window: &Window) -> &[VectorPath] {
         let ElementKind::Text(text) = &element.kind else {
-            return;
+            return &[];
         };
         let key = Key {
             text: text.displayed().to_owned(),
@@ -55,6 +49,16 @@ impl Cache {
             self.entries.push_back((key, paths));
             self.entries.len() - 1
         };
+        &self.entries[index].1
+    }
+
+    pub fn paint(
+        &mut self,
+        element: &Element,
+        view: Viewport,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+    ) {
         let center = drawing::geometry::center(element);
         let convert = |p: usvg::tiny_skia_path::Point| {
             view.to_screen(
@@ -69,7 +73,7 @@ impl Cache {
                 bounds,
             )
         };
-        for path in &self.entries[index].1 {
+        for path in self.paths(element, window) {
             let mut builder = PathBuilder::fill();
             for segment in path.segments() {
                 match segment {

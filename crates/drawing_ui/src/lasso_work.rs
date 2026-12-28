@@ -23,6 +23,7 @@ struct VisualCache {
 struct SelectionKey {
     revision: u64,
     scene: u64,
+    additive: bool,
 }
 
 pub(crate) struct Work {
@@ -149,32 +150,34 @@ impl DrawingEditor {
     }
 
     fn schedule_lasso_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(Gesture::Lasso { points, work, .. }) = &mut self.gesture else {
+        let Some(Gesture::Lasso {
+            points,
+            original,
+            additive,
+            work,
+        }) = &mut self.gesture
+        else {
             return;
         };
         let snapshot = self.document.snapshot();
         let key = SelectionKey {
             revision: work.revision,
             scene: snapshot.state,
+            additive: *additive,
         };
         if work.selection_task.is_some() || work.selection_completed == Some(key) {
             return;
         }
         let id = work.id;
         let points = points.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { crate::lasso::selection(&snapshot.scene, &points) });
+        let previous = additive.then(|| original.clone());
+        let task = cx.background_executor().spawn(async move {
+            crate::lasso::selection(&snapshot.scene, &points, previous.as_deref())
+        });
         work.selection_task = Some(cx.spawn(async move |entity, cx| {
-            let mut selected = task.await;
+            let selected = task.await;
             let _ = entity.update(cx, |this, cx| {
-                let Some(Gesture::Lasso {
-                    original,
-                    additive,
-                    work,
-                    ..
-                }) = &mut this.gesture
-                else {
+                let Some(Gesture::Lasso { additive, work, .. }) = &mut this.gesture else {
                     return;
                 };
                 if work.id != id {
@@ -182,21 +185,17 @@ impl DrawingEditor {
                 }
                 work.selection_task = None;
                 work.selection_completed = Some(key);
-                let same_scene = key.scene == this.document.snapshot().state;
-                let current = key.revision == work.revision && same_scene;
+                let compatible =
+                    key.scene == this.document.snapshot().state && key.additive == *additive;
+                let current = key.revision == work.revision && compatible;
                 let finished = work.finished;
                 let mut changed = false;
                 // While dragging show the newest completed result, even if
                 // input has advanced. Otherwise a busy pointer could starve
                 // previews forever. Release only accepts the exact final input.
-                if same_scene && (!finished || current) {
-                    if *additive {
-                        selected.extend(original.iter().cloned());
-                    }
-                    if selected != this.selected {
-                        this.set_selection(selected);
-                        changed = true;
-                    }
+                if compatible && (!finished || current) && selected != this.selected {
+                    this.set_selection(selected);
+                    changed = true;
                 }
                 if finished && current {
                     this.gesture = None;
@@ -252,6 +251,7 @@ mod tests {
         work.selection_completed = Some(SelectionKey {
             revision: 0,
             scene: 1,
+            additive: false,
         });
         work.finish();
         assert!(work.is_finished());

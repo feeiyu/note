@@ -206,6 +206,8 @@ impl DrawingEditor {
             ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00"]
         } else if self.sticky_context() {
             ["#ffdf6b", "#fcc2d7", "#b2f2bb", "#a5d8ff", "#ffd8a8"]
+        } else if self.tool == Tool::Bucket {
+            color_tools::PICKS
         } else {
             ["transparent", "#ffc9c9", "#b2f2bb", "#a5d8ff", "#ffec99"]
         };
@@ -1125,7 +1127,27 @@ impl DrawingEditor {
         let layout = self.chrome_layout(cx);
         let mut bounds = layout.popover();
         if matches!(self.popup, Some(Popup::Link(_))) {
-            bounds.width = 320_f32.min((layout.width - bounds.left - layout.margin).max(0.));
+            if let Some(card) = self.single_embed() {
+                let rect = frame::screen_bounds(card, self.viewport, self.bounds);
+                let center = (rect.center() - self.bounds.origin) / ui::scale(cx);
+                let half_height = f32::from(rect.size.height) / ui::scale(cx) / 2.;
+                bounds.width = 400_f32.min(layout.width - layout.margin * 2.);
+                bounds.left = (f32::from(center.x) - bounds.width / 2.).clamp(
+                    layout.margin,
+                    (layout.width - layout.margin - bounds.width).max(layout.margin),
+                );
+                // Leave the rotation handle clear. Prefer below if there isn't
+                // room between the upper edge of the card and the toolbar.
+                let above = f32::from(center.y) - half_height - 194.;
+                let below = f32::from(center.y) + half_height + 14.;
+                bounds.top = (if above >= 68. { above } else { below }).clamp(
+                    layout.margin,
+                    (layout.height - layout.margin - 154.).max(layout.margin),
+                );
+                bounds.max_height = layout.height - bounds.top - layout.margin;
+            } else {
+                bounds.width = 320_f32.min((layout.width - bounds.left - layout.margin).max(0.));
+            }
         }
         if matches!(self.popup, Some(Popup::FrameName(_)))
             && let Some(frame) = self.single_frame()
@@ -1175,6 +1197,9 @@ impl DrawingEditor {
                 |el| el.track_focus(&self.popup_focus),
             )
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if this.picker.is_some() && this.bounds.contains(&event.position) {
+                    return;
+                }
                 if this.workspace_properties_visible.is_none()
                     && this.chrome_layout(cx).compact
                     && this
@@ -1250,12 +1275,17 @@ impl DrawingEditor {
             );
         }
         if matches!(section, Popup::Link(_)) {
+            let hint = if self.single_embed().is_some() {
+                i18n::t!("drawing.embed_hint")
+            } else {
+                i18n::t!("drawing.link_hint")
+            };
             let contents = div()
                 .flex()
                 .flex_col()
                 .gap(u(8.))
                 .child(self.property_input.clone())
-                .child(i18n::t!("drawing.link_hint"))
+                .child(hint)
                 .child(
                     div()
                         .flex()
@@ -1278,7 +1308,8 @@ impl DrawingEditor {
             Popup::Actions => i18n::t!("drawing.actions"),
             Popup::StartHead => i18n::t!("drawing.start_head"),
             Popup::EndHead => i18n::t!("drawing.end_head"),
-            Popup::Zoom => return None, // Hosted by the status bar.
+            Popup::Zoom => return None,      // Hosted by the status bar.
+            Popup::MoreTools => return None, // Anchored to the toolbar.
             Popup::Color(_) => return None,
             Popup::Link(_) | Popup::FrameName(_) => unreachable!(),
         };
@@ -1766,6 +1797,9 @@ impl DrawingEditor {
         .into_iter()
         .enumerate()
         {
+            if self.tool == Tool::Bucket && color == "transparent" {
+                continue;
+            }
             colors = colors.child(
                 control(format!("drawing-palette-{index}"), color, false, cx)
                     .size(u(28.))
@@ -1795,7 +1829,26 @@ impl DrawingEditor {
             .when(!input_first, |content| {
                 content.child(div().flex_none().child(i18n::t!("drawing.hex")))
             })
-            .child(self.property_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(4.))
+                    .child(div().flex_1().min_w_0().child(self.property_input.clone()))
+                    .child(
+                        control(
+                            "drawing-picker",
+                            format!("{} — I", i18n::t!("drawing.picker")),
+                            self.picker.is_some(),
+                            cx,
+                        )
+                        .child(Icon::DrawingPicker.element(rgb(palette.foreground).into()))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_palette_picker(window, cx);
+                            cx.stop_propagation();
+                        })),
+                    ),
+            )
             .child(
                 div()
                     .flex_none()

@@ -28,6 +28,22 @@ pub fn validate(value: &str) -> Result<(), Error> {
     parse(value).map(|_| ())
 }
 
+/// An embed is a web destination, never a mail client or an OS protocol.
+/// Require an explicit authority even for URLs a browser could repair.
+pub fn web_url(value: &str) -> Result<url::Url, Error> {
+    let url = parse(value)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !value.split_once("://").is_some_and(|(scheme, authority)| {
+            scheme.eq_ignore_ascii_case(url.scheme()) && !authority.starts_with('/')
+        })
+        || value.contains('\\')
+        || url.as_str().len() > 4096
+    {
+        return Err(Error::unsupported("link", "expected an HTTP(S) web URL"));
+    }
+    Ok(url)
+}
+
 /// The field accepts a bare host for convenience, but saves an explicit scheme.
 pub fn normalize(value: &str) -> Option<String> {
     let value = value.trim();

@@ -68,6 +68,9 @@ same 24-unit viewBox, 2-unit stroke and theme-provided color as the functional i
 
 ## Drawing-specific designs
 
+`drawing_more`, `drawing_eraser`, `drawing_embed`, `drawing_recognize`, `drawing_laser`,
+`drawing_bucket`, `drawing_picker` and `drawing_lasso` are local 24-unit drawing controls.
+
 `object_align_*`, `distribute_horizontal` and `distribute_vertical` use Excalidraw's
 element alignment icons, not text alignment symbols. Source:
 [Excalidraw icons.tsx at 9fbeaed54aaad8dc06d32ba176a9bc20fb827109](https://github.com/excalidraw/excalidraw/blob/9fbeaed54aaad8dc06d32ba176a9bc20fb827109/packages/excalidraw/components/icons.tsx).

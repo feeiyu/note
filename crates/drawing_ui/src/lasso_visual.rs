@@ -249,7 +249,7 @@ mod tests {
         };
         for turns in [1, 2, 3, 4, 10, 17] {
             let points = circles(turns * 240);
-            assert!(crate::lasso::selection(&scene, &points).contains("inside"));
+            assert!(crate::lasso::selection(&scene, &points, None).contains("inside"));
             let mesh = prepare(&points).unwrap();
             // GPUI sends winding tiles to the GPU. Away from the edges the
             // tile's backdrop is the full winding number, with no local curves.

@@ -87,11 +87,40 @@ impl Render for ToolTip {
     }
 }
 
+impl Tool {
+    fn in_more_menu(self) -> bool {
+        matches!(
+            self,
+            Self::Frame
+                | Self::Embeddable
+                | Self::DrawToShape
+                | Self::Laser
+                | Self::Bucket
+                | Self::Lasso
+        )
+    }
+}
+
 impl DrawingEditor {
     pub(crate) fn tool_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::for_theme(&theme::theme(cx));
         let disabled = !self.editable();
-        let mut tools = div()
+        let layout = self.chrome_layout(cx);
+        let open = self.popup == Some(Popup::MoreTools);
+        let active = if self.space_pan {
+            Tool::Hand
+        } else {
+            self.tool
+        };
+        let divider = || {
+            div()
+                .flex_none()
+                .w(u(1.))
+                .h(u(24.))
+                .mx(u(2.))
+                .bg(rgb(palette.hover))
+        };
+        let card = div()
             .id("drawing-tools")
             .debug_selector(|| "drawing-tools".into())
             .occlude()
@@ -101,7 +130,6 @@ impl DrawingEditor {
             .p(u(4.))
             .max_w_full()
             .min_w_0()
-            .overflow_x_scroll()
             .rounded(u(8.))
             .bg(rgb(palette.surface))
             .font(ui::font(cx))
@@ -133,8 +161,18 @@ impl DrawingEditor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+        // Keep the menu trigger reachable even when the tool strip scrolls.
+        let mut tools = div()
+            .id("drawing-tool-strip")
+            .flex()
+            .items_center()
+            .gap(u(4.))
+            .min_w_0()
+            .overflow_x_scroll()
             .child(
                 tool_button(
                     "drawing-tool-lock",
@@ -150,35 +188,31 @@ impl DrawingEditor {
                     palette,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
+                    this.clear_popup(cx);
                     this.toggle_tool_lock(window, cx);
                     cx.stop_propagation();
                 })),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w(u(1.))
-                    .h(u(24.))
-                    .mx(u(2.))
-                    .bg(rgb(palette.hover)),
-            );
-        for tool in Tool::ALL {
-            let (letter, number) = tool.shortcut();
-            let shortcut = match number {
-                Some(number) => format!("{} / {number}", letter.to_uppercase()),
-                None => letter.to_uppercase(),
+            .child(divider());
+        for tool in Tool::ALL.into_iter().filter(|tool| !tool.in_more_menu()) {
+            let (tooltip, badge) = match tool.shortcut() {
+                Some((letter, number)) => {
+                    let badge = letter.to_uppercase();
+                    let mut tooltip = format!("{} — {badge}", tool.label());
+                    if let Some(number) = number {
+                        tooltip.push_str(&format!(" / {number}"));
+                    }
+                    (tooltip, (!layout.compact).then_some(badge))
+                }
+                None => (tool.label().into(), None),
             };
             tools = tools.child(
                 tool_button(
                     tool.key(),
                     tool.icon(),
-                    format!("{} — {shortcut}", tool.label()),
-                    (!self.chrome_layout(cx).compact).then(|| letter.to_uppercase()),
-                    if self.space_pan {
-                        tool == Tool::Hand
-                    } else {
-                        self.tool == tool
-                    },
+                    tooltip,
+                    badge,
+                    active == tool,
                     disabled,
                     palette,
                 )
@@ -189,21 +223,23 @@ impl DrawingEditor {
                 })),
             );
         }
-        tools = tools.child(
-            tool_button(
-                "drawing-insert-image",
-                Icon::Image,
-                i18n::t!("drawing.image").into(),
-                None,
-                false,
-                disabled,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.insert_image_file(window, cx);
-                cx.stop_propagation();
-            })),
-        );
+        let more = tool_button(
+            "drawing-more-tools",
+            if active.in_more_menu() {
+                active.icon()
+            } else {
+                Icon::DrawingMore
+            },
+            i18n::t!("drawing.more_tools").into(),
+            None,
+            open || active.in_more_menu(),
+            disabled,
+            palette,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.open_section(Popup::MoreTools, window, cx);
+            cx.stop_propagation();
+        }));
         div()
             .absolute()
             .top(u(16.))
@@ -212,7 +248,87 @@ impl DrawingEditor {
             .px(u(16.))
             .flex()
             .justify_center()
-            .child(tools)
+            .when(open, |bar| {
+                // Dismiss on canvas clicks without drawing through the menu.
+                // Toolbar clicks above this shield still switch tools directly.
+                bar.child(
+                    div()
+                        .absolute()
+                        .top(u(-16.))
+                        .left_0()
+                        .w_full()
+                        .h(u(layout.height))
+                        .occlude()
+                        .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                            this.dismiss_popup(window, cx);
+                            cx.stop_propagation();
+                        }))
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.clear_popup(cx))),
+                )
+            })
+            .child(
+                div()
+                    .id("drawing-toolbar-anchor")
+                    .relative()
+                    .min_w_0()
+                    .max_w_full()
+                    .child(card.child(tools).child(divider()).child(more))
+                    .when(open, |anchor| anchor.child(self.more_tools(palette, cx))),
+            )
+    }
+
+    fn more_tools(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let layout = self.chrome_layout(cx);
+        let mut theme = theme::theme(cx);
+        theme.hover = palette.hover;
+        theme.menu_selected = palette.selected;
+        let mut menu = ui::icon_menu("drawing-tools-menu", cx)
+            .absolute()
+            .top(u(52.))
+            .right_0()
+            .max_w(u((layout.width - 32.).max(0.)))
+            .max_h(u((layout.height - 68. - layout.margin).max(0.)))
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.popup_scroll)
+            .track_focus(&self.popup_focus);
+        menu = menu.child(
+            ui::icon_menu_item(
+                "drawing-insert-image",
+                Icon::Image,
+                i18n::t!("drawing.image"),
+                "9",
+                false,
+                &theme,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.dismiss_popup(window, cx);
+                this.insert_image_file(window, cx);
+                cx.stop_propagation();
+            })),
+        );
+        for tool in Tool::ALL.into_iter().filter(|tool| tool.in_more_menu()) {
+            menu = menu.child(
+                ui::icon_menu_item(
+                    format!("drawing-tool-{}", tool.key()),
+                    tool.icon(),
+                    tool.label(),
+                    tool.shortcut()
+                        .map(|(key, _)| key.to_uppercase().replace("SHIFT-", "Shift+"))
+                        .unwrap_or_default(),
+                    self.tool == tool,
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.change_tool(tool, window, cx);
+                    cx.stop_propagation();
+                })),
+            );
+        }
+        menu
     }
 
     pub(crate) fn selection_properties_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

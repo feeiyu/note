@@ -132,6 +132,32 @@ impl Drop for State {
 }
 
 impl Cache {
+    /// The cached raster already includes crop, rotation, flips and opacity.
+    /// Match GPUI's texture sampling instead of decoding the source again.
+    pub(crate) fn sample(&self, id: &str, u: f64, v: f64) -> Option<[u8; 4]> {
+        let state = self.0.borrow();
+        let (_, _, image) = state.entries.get(id)?;
+        let Some(image) = image else {
+            return Some([255, 221, 221, 255]);
+        };
+        let size = image.size(0);
+        let (w, h) = (usize::from(size.width), usize::from(size.height));
+        let data = image.as_bytes(0)?;
+        let x = (u * w as f64 - 0.5).clamp(0., (w - 1) as f64);
+        let y = (v * h as f64 - 0.5).clamp(0., (h - 1) as f64);
+        let mut pixel = [0.; 4];
+        for (row, dy) in [(y.floor(), 1. - y.fract()), (y.ceil(), y.fract())] {
+            for (col, dx) in [(x.floor(), 1. - x.fract()), (x.ceil(), x.fract())] {
+                let offset = 4 * (row as usize * w + col as usize);
+                for c in 0..4 {
+                    pixel[c] += f64::from(data[offset + c]) * dx * dy;
+                }
+            }
+        }
+        pixel.swap(0, 2);
+        Some(pixel.map(|v| v.round() as u8))
+    }
+
     pub fn begin_frame(&self, scene: &Arc<Scene>, cx: &mut App) {
         let mut state = self.0.borrow_mut();
         state.app = Some(cx.to_async());

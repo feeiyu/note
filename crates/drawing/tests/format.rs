@@ -119,6 +119,7 @@ fn current_official_exports_normalize_only_inert_fields_and_preserve_creation_ti
         element["created"] = Value::Null;
     }
     value["elements"][0]["created"] = json!(1_700_000_000_123_u64);
+    value["elements"][1]["arc"] = Value::Null;
     value["elements"][3]["labelPosition"] = Value::Null;
     value["elements"][3]["baseFontSize"] = Value::Null;
     value["elements"][4]["polygon"] = json!(false);
@@ -138,6 +139,9 @@ fn current_official_exports_normalize_only_inert_fields_and_preserve_creation_ti
     unsupported(&value, "lockedMultiSelections");
     value["appState"]["lockedMultiSelections"] = json!({});
     let mut unsupported_scene = value.clone();
+    unsupported_scene["elements"][1]["arc"] = json!({"startAngle": 0, "endAngle": 1});
+    unsupported(&unsupported_scene, "arc");
+    unsupported_scene["elements"][1]["arc"] = Value::Null;
     unsupported_scene["elements"][3]["baseFontSize"] = json!(20);
     unsupported(&unsupported_scene, "baseFontSize");
     for created in [

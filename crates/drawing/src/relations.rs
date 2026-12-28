@@ -1,6 +1,7 @@
 //! Scene operations preserve relationships as one document transaction.
 //! Reverse bindings are derived at the file boundary, never a second authority.
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use crate::{
     BindMode, BindingAnchor, Element, ElementKind, FixedAnchor, PointBinding, Scene, TextAlign,
@@ -9,8 +10,23 @@ use crate::{
 
 pub type Selection = HashSet<String>;
 
-/// Expand groups and label ownership, but not connected arrows: moving a node
-/// updates their endpoints, it does not select the other end of the diagram.
+fn same_unit(a: &Element, b: &Element) -> bool {
+    a.group_ids.last().is_some() && a.group_ids.last() == b.group_ids.last()
+        || b.container_id() == Some(a.id.as_str())
+}
+
+/// Editable scenes store outermost groups contiguously and a bound label
+/// immediately after its owner. Index whole units before viewport culling.
+pub fn selection_units(scene: &Scene) -> impl Iterator<Item = Range<usize>> {
+    let mut start = 0;
+    scene.elements.chunk_by(same_unit).map(move |unit| {
+        let range = start..start + unit.len();
+        start = range.end;
+        range
+    })
+}
+
+/// Expand groups and label ownership, but not connected arrows or frames.
 pub fn selection(scene: &Scene, selected: &Selection) -> Selection {
     let mut result = selected.clone();
     loop {
@@ -343,7 +359,7 @@ fn has_opaque_binding_interior(e: &Element) -> bool {
     }
     let alpha = crate::color::parse(&e.style.background_color).map(|rgba| rgba[3]);
     match e.kind {
-        ElementKind::Image(_) => true,
+        ElementKind::Image(_) | ElementKind::Embeddable => true,
         // A transparent sticky-note color is rendered with its default fill.
         ElementKind::StickyNote { .. } => matches!(alpha, Some(0 | 255)),
         _ => e.is_shape() && e.style.fill_style == crate::FillStyle::Solid && alpha == Some(255),
@@ -485,6 +501,25 @@ fn intersect_binding(target: &Element, focus: [f64; 2], toward: [f64; 2], gap: f
 pub fn remove(scene: &mut Scene, selected: &Selection) {
     let selected = selection(scene, selected);
     scene.elements.retain(|e| !selected.contains(&e.id));
+    cleanup_after_removal(scene);
+}
+
+/// Preview and commit share the same ownership rules. Unlike ordinary
+/// deletion, erasing a frame erases its contents too.
+pub fn pending_erasure(e: &Element, pending: &Selection) -> bool {
+    pending.contains(&e.id)
+        || e.frame_id().is_some_and(|id| pending.contains(id))
+        || e.container_id().is_some_and(|id| pending.contains(id))
+}
+
+/// The eraser already resolved groups during the sweep. A click only
+/// removes the actual hits and their dependents.
+pub fn erase(scene: &mut Scene, pending: &Selection) {
+    scene.elements.retain(|e| !pending_erasure(e, pending));
+    cleanup_after_removal(scene);
+}
+
+fn cleanup_after_removal(scene: &mut Scene) {
     detach_missing(scene);
     let used: HashSet<_> = scene
         .elements
@@ -808,12 +843,10 @@ pub fn layer_step(scene: &mut Scene, selected: &Selection, front: bool) {
 fn step_in_stack(stack: &mut Vec<Element>, selected: &Selection, front: bool) {
     let mut blocks: Vec<Vec<Element>> = Vec::new();
     for element in std::mem::take(stack) {
-        let same_unit = blocks.last().is_some_and(|block| {
-            let first = &block[0];
-            element.group_ids.last().is_some() && element.group_ids.last() == first.group_ids.last()
-                || element.container_id() == Some(first.id.as_str())
-        });
-        if same_unit {
+        if blocks
+            .last()
+            .is_some_and(|block| same_unit(&block[0], &element))
+        {
             blocks.last_mut().unwrap().push(element);
         } else {
             blocks.push(vec![element]);

@@ -201,20 +201,14 @@ pub(crate) fn wrap(text: &mut Text, max_width: f64, window: &Window) {
     text.wrapped_text = (output != text.text).then_some(output);
 }
 
-fn path(
+pub(crate) fn path(
     vertices: &[[f64; 2]],
     view: Viewport,
     bounds: Bounds<Pixels>,
-    fill: bool,
-    width: f32,
     color: Hsla,
     window: &mut Window,
 ) {
-    let mut builder = if fill {
-        PathBuilder::fill()
-    } else {
-        PathBuilder::stroke(px(width))
-    };
+    let mut builder = PathBuilder::fill();
     for (i, &p) in vertices.iter().enumerate() {
         if i == 0 {
             builder.move_to(view.to_screen(p, bounds));
@@ -222,9 +216,7 @@ fn path(
             builder.line_to(view.to_screen(p, bounds));
         }
     }
-    if fill {
-        builder.close();
-    }
+    builder.close();
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
     }
@@ -268,6 +260,35 @@ pub(crate) fn paint_element(
         }
         return;
     }
+    shape_ink(element, label, |ink, color| match ink {
+        Ink::Fill(vertices) => path(vertices, view, bounds, color, window),
+        Ink::Stroke(paths, width) => paint_strokes(
+            paths,
+            view,
+            bounds,
+            (width * view.zoom) as f32,
+            color,
+            window,
+        ),
+    });
+    if matches!(element.kind, ElementKind::Embeddable) {
+        embeddable::paint_caption(element, view, bounds, window, cx);
+    }
+}
+
+pub(crate) enum Ink<'a> {
+    Fill(&'a [geometry::Point]),
+    Stroke(&'a [Vec<geometry::Point>], f64),
+}
+
+/// Canvas painting and single-pixel sampling consume the very same paths,
+/// in paint order, including rough outlines, hatching and arrow markers.
+pub(crate) fn shape_ink(
+    element: &Element,
+    label: Option<&Element>,
+    mut paint: impl FnMut(Ink<'_>, Hsla),
+) {
+    let stroke = color(&element.style.stroke_color, element.style.opacity);
     let vertices = geometry::outline(element);
     if matches!(element.kind, ElementKind::StickyNote { .. }) {
         let paper = super::rough::paper_contour(element, &vertices);
@@ -276,88 +297,54 @@ pub(crate) fn paint_element(
             .iter()
             .map(|p| [p[0] + offset[0], p[1] + offset[1]])
             .collect();
-        path(
-            &shadow,
-            view,
-            bounds,
-            true,
-            0.,
+        paint(
+            Ink::Fill(&shadow),
             color("#000000", element.style.opacity * 0.16),
-            window,
         );
-        path(
-            &paper,
-            view,
-            bounds,
-            true,
-            0.,
+        paint(
+            Ink::Fill(&paper),
             color(
                 super::sticky_note::background(&element.style.background_color),
                 element.style.opacity,
             ),
-            window,
         );
-        paint_strokes(
-            &[paper.into_owned()],
-            view,
-            bounds,
-            (0.5 * view.zoom) as f32,
+        paint(
+            Ink::Stroke(&[paper.into_owned()], 0.5),
             color("#000000", element.style.opacity * 0.08),
-            window,
         );
         return;
     }
-    if matches!(element.kind, ElementKind::FreeDraw(_)) {
-        let fill = color(&element.style.background_color, element.style.opacity);
-        if element.style.fill_style == drawing::FillStyle::Solid {
-            path(
-                &drawing::freehand::fill_outline(element),
-                view,
-                bounds,
-                true,
-                0.,
-                fill,
-                window,
-            );
-        } else {
-            paint_strokes(
-                &geometry::hatch_paths(element),
-                view,
-                bounds,
-                (element.style.stroke_width * 0.5 * view.zoom) as f32,
-                fill,
-                window,
-            );
-        }
-        path(&vertices, view, bounds, true, 0., stroke, window);
-        return;
-    }
+    let freehand = matches!(element.kind, ElementKind::FreeDraw(_));
     if !matches!(
         element.kind,
         ElementKind::Line { .. } | ElementKind::Arrow { .. }
     ) || drawing::linear::is_loop(element)
     {
         let fill = color(&element.style.background_color, element.style.opacity);
-        if element.style.fill_style == drawing::FillStyle::Solid {
-            path(&vertices, view, bounds, true, 0., fill, window);
-        } else {
-            paint_strokes(
-                &geometry::hatch_paths(element),
-                view,
-                bounds,
-                (element.style.stroke_width * 0.5 * view.zoom) as f32,
+        if element.style.fill_style != drawing::FillStyle::Solid {
+            paint(
+                Ink::Stroke(
+                    &geometry::hatch_paths(element),
+                    element.style.stroke_width * 0.5,
+                ),
                 fill,
-                window,
             );
+        } else if freehand {
+            paint(Ink::Fill(&drawing::freehand::fill_outline(element)), fill);
+        } else {
+            paint(Ink::Fill(&vertices), fill);
         }
     }
-    let width = ((element.style.stroke_width
+    if freehand {
+        paint(Ink::Fill(&vertices), stroke);
+        return;
+    }
+    let width = element.style.stroke_width
         + if element.style.stroke_style == drawing::StrokeStyle::Solid {
             0.
         } else {
             0.5
-        })
-        * view.zoom) as f32;
+        };
     let mut segments = super::rough::stroke_paths(element, &vertices);
     if matches!(element.kind, ElementKind::Arrow { .. })
         && let Some(label) = label
@@ -376,13 +363,13 @@ pub(crate) fn paint_element(
         } else {
             for marker in drawing::linear::markers(element, start) {
                 if marker.filled {
-                    path(&marker.points, view, bounds, true, 0., stroke, window);
+                    paint(Ink::Fill(&marker.points), stroke);
                 }
                 segments.push(marker.points);
             }
         }
     }
-    paint_strokes(&segments, view, bounds, width, stroke, window);
+    paint(Ink::Stroke(&segments, width), stroke);
 }
 
 /// One path for the shaft and heads, including round caps on
@@ -437,6 +424,7 @@ fn add_stroke_paths(
 /// and binding relationships. A frame-only preview filters before painting.
 pub(crate) struct ScenePainter<'a> {
     scene: &'a Scene,
+    pending_erasure: Option<&'a relations::Selection>,
     labels: std::collections::HashMap<&'a str, &'a Element>,
     sticky_notes: std::collections::HashMap<&'a str, &'a Element>,
     frames: std::collections::HashMap<&'a str, &'a Element>,
@@ -455,6 +443,7 @@ impl<'a> ScenePainter<'a> {
     ) -> Self {
         Self {
             scene,
+            pending_erasure: None,
             labels: relations::label_index(scene),
             sticky_notes: markdown::sticky_notes(scene, cx),
             frames: drawing::frames::index(scene),
@@ -473,12 +462,14 @@ impl<'a> ScenePainter<'a> {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        if element.is_frame() {
-            frame::paint(element, self.view, self.bounds, window, cx);
-            return false;
-        }
         let frame = element.frame_id().and_then(|id| self.frames.get(id));
-        let opacity = frame.map_or(1., |frame| (frame.style.opacity / 100.) as f32);
+        let mut opacity = frame.map_or(1., |frame| (frame.style.opacity / 100.) as f32);
+        if self
+            .pending_erasure
+            .is_some_and(|ids| relations::pending_erasure(element, ids))
+        {
+            opacity *= 0.2;
+        }
         if opacity == 0. {
             return false;
         }
@@ -486,6 +477,10 @@ impl<'a> ScenePainter<'a> {
             bounds: frame::screen_bounds(frame, self.view, self.bounds),
         });
         let mut paint = |window: &mut Window, cx: &mut App| {
+            if element.is_frame() {
+                frame::paint(element, self.view, self.bounds, window, cx);
+                return false;
+            }
             let is_markdown = markdown.paint(
                 element,
                 markdown::PaintContext {
@@ -559,6 +554,11 @@ impl DrawingEditor {
     ) {
         let bounds = self.bounds;
         let view = self.viewport;
+        let sample = if canvas_hovered {
+            self.preview_pick(window)
+        } else {
+            None
+        };
         // Resizes/view changes invalidate the prepared lasso meshes, but never
         // run geometry work in the paint callback.
         self.schedule_lasso(cx);
@@ -579,7 +579,10 @@ impl DrawingEditor {
                 .or(self.preview.as_ref())
                 .or_else(|| self.text.as_ref().and_then(TextEdit::preview_scene))
                 .unwrap_or(self.document.scene());
-            let painter = ScenePainter::new(scene, self.path.as_deref(), view, bounds, cx);
+            let mut painter = ScenePainter::new(scene, self.path.as_deref(), view, bounds, cx);
+            if let Some(Gesture::Pointer(pointer::Stroke::Eraser { pending, .. })) = &self.gesture {
+                painter.pending_erasure = Some(pending);
+            }
             // Gesture previews change geometry, not embedded resources. Use
             // the immutable document snapshot as the resource revision.
             self.images.begin_frame(&self.document.snapshot().scene, cx);
@@ -600,7 +603,10 @@ impl DrawingEditor {
                 {
                     continue;
                 }
-                let paint_element_style = self.flowchart_paint_element(index, element);
+                let mut paint_element_style = self.flowchart_paint_element(index, element);
+                if let Some(picker) = &self.picker {
+                    picker.apply_preview(&mut paint_element_style);
+                }
                 let element = paint_element_style.as_ref();
                 if painter.paint(
                     element,
@@ -615,6 +621,7 @@ impl DrawingEditor {
             }
             self.markdown.retain(&markdown_visible);
             if canvas_hovered
+                && self.picker.is_none()
                 && let Some(suggestion) =
                     self.binding_suggestion(window.mouse_position(), window.modifiers())
             {
@@ -676,7 +683,7 @@ impl DrawingEditor {
                     }
                 }
                 let hovered =
-                    if self.gesture.is_none() && self.tool == Tool::Select && !self.space_pan {
+                    if self.gesture.is_none() && self.tool.is_selection() && !self.space_pan {
                         frame.hit(view.to_scene(window.mouse_position(), bounds), view.zoom)
                     } else {
                         None
@@ -736,6 +743,28 @@ impl DrawingEditor {
                     );
                 }
             }
+            if let Some(Gesture::DrawToShape(sketch)) = &self.gesture {
+                if let Some(element) = sketch.preview(self) {
+                    paint_element(&element, None, view, bounds, window, cx);
+                }
+                // The document background is independent of the UI theme.
+                let paper = color(&scene.settings.background_color, 100);
+                let dark = if paper.a == 0. {
+                    theme::theme(cx).is_dark
+                } else {
+                    paper.l < 0.5
+                };
+                let mut ink: Hsla = rgb(if dark { 0xffffff } else { 0 }).into();
+                ink.a = 0.2;
+                paint_strokes(
+                    std::slice::from_ref(&sketch.points),
+                    view,
+                    bounds,
+                    (self.style.stroke_width * 0.65 * view.zoom).clamp(1.25, 4.) as f32,
+                    ink,
+                    window,
+                );
+            }
             if let Some(Gesture::Lasso { work, .. }) = &self.gesture
                 && let Some(mesh) = work.mesh(view, bounds)
             {
@@ -766,6 +795,10 @@ impl DrawingEditor {
             {
                 edit.paint(view, bounds, draft_opacity, window, cx);
                 window.invalidate_character_coordinates();
+            }
+            self.paint_pointer_tools(canvas_hovered, window, cx);
+            if canvas_hovered {
+                self.paint_color_cursor(sample, window, cx);
             }
         });
     }

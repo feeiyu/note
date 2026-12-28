@@ -55,7 +55,10 @@ pub struct Roundness {
 impl Roundness {
     pub fn for_kind(kind: &ElementKind) -> Option<Self> {
         let kind = match kind {
-            ElementKind::Rectangle | ElementKind::StickyNote { .. } | ElementKind::Image(_) => 3,
+            ElementKind::Rectangle
+            | ElementKind::Embeddable
+            | ElementKind::StickyNote { .. }
+            | ElementKind::Image(_) => 3,
             ElementKind::Diamond | ElementKind::Line { .. } => 2,
             _ => return None,
         };
@@ -642,7 +645,7 @@ impl Element {
     /// Labels belong to their container; only independent text is an arrow target.
     pub fn is_bindable(&self) -> bool {
         self.is_shape()
-            || matches!(self.kind, ElementKind::Image(_))
+            || matches!(self.kind, ElementKind::Image(_) | ElementKind::Embeddable)
             || matches!(&self.kind, ElementKind::Text(text) if text.container_id.is_none())
     }
 

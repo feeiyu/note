@@ -110,6 +110,65 @@ fn polygon_toggle_fill_vertex_edit_and_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn large_polygon_can_insert_up_to_its_budget_and_still_move_the_seam(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    let mut points = vec![[400., 200.], [800., 200.], [800., 500.]];
+    let count = linear::MAX_POLYGON_POINTS - 5;
+    points.extend((0..count).map(|i| {
+        [
+            800. - 400. * (i + 1) as f64 / count as f64,
+            500. + (i % 2) as f64,
+        ]
+    }));
+    points.push(points[0]);
+    let mut polygon = Element::new(
+        "paint",
+        linear::point_bounds(&points),
+        ElementKind::Line {
+            points: Vec::new(),
+            properties: drawing::LineProperties {
+                polygon: true,
+                ..Default::default()
+            },
+        },
+    );
+    linear::set_vertices(&mut polygon, &points);
+    editor.update(visual, |e, cx| {
+        e.document = drawing::Document::new(Scene {
+            elements: vec![polygon],
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    visual.simulate_keystrokes("ctrl-a enter");
+    assert!(visual.debug_bounds("drawing-polygon").is_none());
+    let insert = control(&editor, visual, Control::Insert(1));
+    drag(visual, insert, insert + point(px(0.), px(30.)));
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.scene().elements[0].points().unwrap().len(), 1536);
+        assert!(
+            !e.selection_frame()
+                .unwrap()
+                .controls(e.viewport.zoom)
+                .iter()
+                .any(|(c, _)| matches!(c, Control::Insert(_)))
+        );
+    });
+    let start = control(&editor, visual, Control::Vertex(0));
+    drag(visual, start, start + point(px(-20.), px(20.)));
+    editor.read_with(visual, |e, _| {
+        let polygon = &e.scene().elements[0];
+        assert_eq!(polygon.geometry.x, 380.);
+        assert!(linear::is_closed(polygon));
+    });
+    check_roundtrip(&editor, visual);
+    visual.simulate_keystrokes("ctrl-z ctrl-z");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(linear::vertices(&e.scene().elements[0]), points)
+    });
+}
+
+#[gpui::test]
 fn polygon_background_conversion_respects_the_entire_selection(cx: &mut TestAppContext) {
     let (editor, visual) = open(cx);
     for companion in ["line", "two-point-line", "rectangle", "arrow"] {

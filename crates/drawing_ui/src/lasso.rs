@@ -74,9 +74,13 @@ fn enclosed(path: &[Point], outline: &[Point]) -> bool {
         })
 }
 
-pub(crate) fn selection(scene: &Scene, path: &[Point]) -> HashSet<String> {
+pub(crate) fn selection(
+    scene: &Scene,
+    path: &[Point],
+    previous: Option<&HashSet<String>>,
+) -> HashSet<String> {
     if path.len() < 3 {
-        return HashSet::new();
+        return previous.cloned().unwrap_or_default();
     }
     let area = drawing::linear::point_bounds(path);
     let contained: HashSet<_> = scene
@@ -125,10 +129,15 @@ pub(crate) fn selection(scene: &Scene, path: &[Point]) -> HashSet<String> {
             selected.remove(e.id.as_str());
         }
     }
-    // Materialize owned IDs only after group/label filtering has finished.
+    // Combine before removing frame children: Shift may add a frame to
+    // selected children or enclose children of an already selected frame.
+    if let Some(previous) = previous {
+        selected.extend(previous.iter().map(String::as_str));
+    }
     scene
         .elements
         .iter()
+        .filter(|e| !e.frame_id().is_some_and(|id| selected.contains(id)))
         .filter(|e| {
             selected.contains(e.id.as_str())
                 || e.container_id().is_some_and(|id| selected.contains(id))
@@ -181,13 +190,50 @@ mod tests {
             ..Default::default()
         };
         let path = [[50., 10.], [90., 50.], [50., 90.], [10., 50.]];
-        assert_eq!(selection(&scene, &path), HashSet::from(["a".into()]));
+        assert_eq!(selection(&scene, &path, None), HashSet::from(["a".into()]));
         scene.elements[0].group_ids.push("g".into());
         let mut outside = element("b");
         outside.geometry.x = 200.;
         outside.group_ids.push("g".into());
         scene.elements.push(outside);
-        assert!(selection(&scene, &path).is_empty());
+        assert!(selection(&scene, &path, None).is_empty());
+    }
+
+    #[test]
+    fn enclosing_a_frame_subsumes_its_children_even_across_shift_selections() {
+        let mut scene = Scene {
+            elements: vec![
+                Element::new(
+                    "child",
+                    Geometry {
+                        x: 20.,
+                        y: 20.,
+                        width: 20.,
+                        height: 20.,
+                    },
+                    ElementKind::Rectangle,
+                ),
+                drawing::frames::new(
+                    "frame".into(),
+                    Geometry {
+                        x: 10.,
+                        y: 10.,
+                        width: 80.,
+                        height: 80.,
+                    },
+                ),
+            ],
+            ..Default::default()
+        };
+        drawing::frames::capture(&mut scene, "frame");
+        let inner = [[15., 15.], [50., 15.], [50., 50.], [15., 50.]];
+        let outer = [[0., 0.], [100., 0.], [100., 100.], [0., 100.]];
+        let child = HashSet::from(["child".into()]);
+        let frame = HashSet::from(["frame".into()]);
+        assert_eq!(selection(&scene, &inner, None), child);
+        assert_eq!(selection(&scene, &outer, None), frame);
+        assert_eq!(selection(&scene, &outer, Some(&child)), frame);
+        assert_eq!(selection(&scene, &inner, Some(&frame)), frame);
     }
 
     #[test]
@@ -228,16 +274,16 @@ mod tests {
         };
         let path = [[0., 0.], [60., 0.], [60., 60.], [0., 60.]];
         let both = HashSet::from(["shape".into(), "label".into()]);
-        assert_eq!(selection(&scene, &path), both);
+        assert_eq!(selection(&scene, &path, None), both);
         scene.elements[1].geometry.x = 100.;
         assert!(
-            selection(&scene, &path).is_empty(),
+            selection(&scene, &path, None).is_empty(),
             "label outside excludes its owner"
         );
         scene.elements[1].geometry.x = 20.;
         scene.elements[0].geometry.x = 100.;
         assert!(
-            selection(&scene, &path).is_empty(),
+            selection(&scene, &path, None).is_empty(),
             "label is not independently selected"
         );
         scene.elements[0].geometry.x = 10.;
@@ -248,12 +294,12 @@ mod tests {
         scene.elements[0].group_ids = outside.group_ids.clone();
         scene.elements.push(outside);
         assert!(
-            selection(&scene, &path).is_empty(),
+            selection(&scene, &path, None).is_empty(),
             "incomplete group excludes owned labels"
         );
         scene.elements[2].attributes.locked = true;
         assert_eq!(
-            selection(&scene, &path),
+            selection(&scene, &path, None),
             both,
             "locked group members do not expand selection"
         );

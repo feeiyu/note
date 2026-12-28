@@ -1693,6 +1693,8 @@ dependencies = [
  "i18n",
  "image",
  "lyon_geom",
+ "regex",
+ "resvg 0.47.0",
  "roughr-merman",
  "serde",
  "serde_json",

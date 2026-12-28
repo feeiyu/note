@@ -220,6 +220,7 @@ fn toolbar_imports_an_embedded_image_without_retaining_the_file_path(cx: &mut Te
     let path = dir.path().join("picture.png");
     std::fs::write(&path, png()).unwrap();
     let (editor, visual) = open(cx);
+    button(visual, "drawing-more-tools");
     let button = visual
         .debug_bounds("drawing-insert-image")
         .unwrap()

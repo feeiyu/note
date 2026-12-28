@@ -1,6 +1,7 @@
 use super::selection::{Control, ResizeHandle, SelectionFrame};
 use super::*;
 use drawing::{frames, geometry, relations};
+use std::sync::Arc;
 use text::selection_endpoints;
 use ui::content_zoom::{self, Zoom};
 
@@ -29,6 +30,7 @@ fn pan_cursor(dragging: bool) -> CursorStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tool {
     Select,
+    Lasso,
     Hand,
     Rectangle,
     Ellipse,
@@ -39,9 +41,14 @@ pub(crate) enum Tool {
     Text,
     StickyNote,
     Frame,
+    DrawToShape,
+    Eraser,
+    Laser,
+    Embeddable,
+    Bucket,
 }
 impl Tool {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 17] = [
         Self::Hand,
         Self::Select,
         Self::Rectangle,
@@ -52,11 +59,18 @@ impl Tool {
         Self::FreeDraw,
         Self::Text,
         Self::StickyNote,
+        Self::Eraser,
         Self::Frame,
+        Self::Embeddable,
+        Self::DrawToShape,
+        Self::Laser,
+        Self::Bucket,
+        Self::Lasso,
     ];
     pub fn key(self) -> &'static str {
         match self {
             Self::Select => "select",
+            Self::Lasso => "lasso",
             Self::Hand => "hand",
             Self::Rectangle => "rectangle",
             Self::Ellipse => "ellipse",
@@ -67,11 +81,17 @@ impl Tool {
             Self::Text => "text",
             Self::StickyNote => "stickynote",
             Self::Frame => "frame",
+            Self::DrawToShape => "draw-to-shape",
+            Self::Eraser => "eraser",
+            Self::Laser => "laser",
+            Self::Embeddable => "embeddable",
+            Self::Bucket => "bucket",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::Select => i18n::t!("drawing.select"),
+            Self::Lasso => i18n::t!("drawing.lasso"),
             Self::Hand => i18n::t!("drawing.hand"),
             Self::Rectangle => i18n::t!("drawing.rectangle"),
             Self::Ellipse => i18n::t!("drawing.ellipse"),
@@ -82,14 +102,20 @@ impl Tool {
             Self::Text => i18n::t!("drawing.text"),
             Self::StickyNote => i18n::t!("drawing.stickynote"),
             Self::Frame => i18n::t!("drawing.frame"),
+            Self::DrawToShape => i18n::t!("drawing.draw_to_shape"),
+            Self::Eraser => i18n::t!("drawing.eraser"),
+            Self::Laser => i18n::t!("drawing.laser"),
+            Self::Embeddable => i18n::t!("drawing.embeddable"),
+            Self::Bucket => i18n::t!("drawing.bucket"),
         }
     }
 
     /// One registry drives badges, tooltips and keyboard routing.
-    pub fn shortcut(self) -> (&'static str, Option<&'static str>) {
-        match self {
+    pub fn shortcut(self) -> Option<(&'static str, Option<&'static str>)> {
+        Some(match self {
             Self::Hand => ("h", None),
             Self::Select => ("v", Some("1")),
+            Self::Lasso => return None,
             Self::Rectangle => ("r", Some("2")),
             Self::Diamond => ("d", Some("3")),
             Self::Ellipse => ("o", Some("4")),
@@ -99,38 +125,59 @@ impl Tool {
             Self::Text => ("t", Some("8")),
             Self::StickyNote => ("n", None),
             Self::Frame => ("f", None),
-        }
+            Self::DrawToShape => ("shift-x", None),
+            Self::Eraser => ("e", Some("0")),
+            Self::Laser => ("k", None),
+            Self::Embeddable => return None,
+            Self::Bucket => ("b", None),
+        })
     }
 
-    pub fn from_shortcut(key: &str) -> Option<Self> {
+    pub fn from_shortcut(key: &str, shift: bool) -> Option<Self> {
         Self::ALL.into_iter().find(|tool| {
-            let (letter, number) = tool.shortcut();
-            key == letter || number == Some(key)
+            tool.shortcut()
+                .is_some_and(|(letter, number)| match letter.strip_prefix("shift-") {
+                    Some(letter) => shift && key.eq_ignore_ascii_case(letter),
+                    None => !shift && (key == letter || number == Some(key)),
+                })
         })
+    }
+
+    pub fn is_selection(self) -> bool {
+        matches!(self, Self::Select | Self::Lasso)
     }
 
     pub fn icon(self) -> ui::Icon {
         match self {
             Self::Hand => ui::Icon::DrawingHand,
             Self::Select => ui::Icon::DrawingSelect,
+            Self::Lasso => ui::Icon::DrawingLasso,
             Self::Rectangle => ui::Icon::DrawingRectangle,
             Self::Diamond => ui::Icon::DrawingDiamond,
             Self::Ellipse => ui::Icon::DrawingEllipse,
             Self::Arrow => ui::Icon::DrawingArrow,
             Self::Line => ui::Icon::DrawingLine,
             Self::FreeDraw => ui::Icon::Rename,
+            Self::DrawToShape => ui::Icon::DrawingRecognize,
             Self::Text => ui::Icon::DrawingText,
             Self::StickyNote => ui::Icon::DrawingStickyNote,
             Self::Frame => ui::Icon::DrawingFrame,
+            Self::Eraser => ui::Icon::DrawingEraser,
+            Self::Laser => ui::Icon::DrawingLaser,
+            Self::Embeddable => ui::Icon::DrawingEmbed,
+            Self::Bucket => ui::Icon::DrawingBucket,
         }
     }
 }
 
 pub(crate) enum Gesture {
+    DrawToShape(crate::draw_to_shape::Sketch),
+    Pointer(pointer::Stroke),
+    Bucket([f64; 2]),
     Flowchart(crate::flowchart::Draft),
     Lasso {
         points: Vec<[f64; 2]>,
-        original: HashSet<String>,
+        original: Arc<HashSet<String>>,
         additive: bool,
         work: Box<crate::lasso_work::Work>,
     },
@@ -168,7 +215,7 @@ pub(crate) enum Gesture {
     Marquee {
         start: [f64; 2],
         current: [f64; 2],
-        original: HashSet<String>,
+        original: Arc<HashSet<String>>,
     },
     Pan {
         start: Point<Pixels>,
@@ -188,15 +235,6 @@ pub(crate) struct MoveCopy {
 impl Gesture {
     pub(crate) fn moving(start: [f64; 2]) -> Self {
         Self::Move { start, copy: None }
-    }
-
-    fn lasso(start: [f64; 2], original: HashSet<String>, additive: bool) -> Self {
-        Self::Lasso {
-            points: vec![start],
-            original,
-            additive,
-            work: Box::default(),
-        }
     }
 }
 
@@ -312,9 +350,6 @@ impl DrawingEditor {
         };
         let mut element =
             self.new_styled_element(id, rectangle(points[0], *points.last().unwrap()), kind);
-        if element.style.roundness.is_some() {
-            element.style.roundness = drawing::Roundness::for_kind(&element.kind);
-        }
         if self.tool == Tool::Arrow {
             element.style.background_color = "transparent".into();
             element.style.roundness =
@@ -327,7 +362,12 @@ impl DrawingEditor {
         element
     }
 
-    fn new_styled_element(&self, id: String, geometry: Geometry, kind: ElementKind) -> Element {
+    pub(crate) fn new_styled_element(
+        &self,
+        id: String,
+        geometry: Geometry,
+        kind: ElementKind,
+    ) -> Element {
         // Preview and commit reuse the same ID, so the paper/ink never jumps
         // between drag frames. Persist the seed, rather than hashing on paint.
         let seed = id.bytes().fold(2_166_136_261_u32, |hash, byte| {
@@ -335,6 +375,12 @@ impl DrawingEditor {
         });
         let mut element = Element::new(id, geometry, kind);
         element.style = self.style.clone();
+        let rounded = match element.kind {
+            ElementKind::Rectangle | ElementKind::Embeddable => self.rectangle_rounded,
+            ElementKind::Diamond if self.tool == Tool::DrawToShape => self.rectangle_rounded,
+            _ => self.style.roundness.is_some(),
+        };
+        element.style.roundness = drawing::Roundness::for_kind(&element.kind).filter(|_| rounded);
         element.metadata.seed = (seed & 0x7fff_ffff).max(1);
         element
     }
@@ -422,13 +468,21 @@ impl DrawingEditor {
         if !self.editable() {
             return CursorStyle::Arrow;
         }
+        if self.picker.is_some() {
+            return CursorStyle::Crosshair;
+        }
         match &self.gesture {
             Some(Gesture::Pan { .. }) => return pan_cursor(true),
             Some(Gesture::Resize { frame, handle, .. }) => {
                 return Control::Resize(*handle).cursor(frame.angle);
             }
             Some(Gesture::Rotate { .. }) => return CursorStyle::PointingHand,
-            Some(Gesture::Move { .. } | Gesture::Endpoint { .. } | Gesture::PathControl { .. }) => {
+            Some(
+                Gesture::Lasso { .. }
+                | Gesture::Move { .. }
+                | Gesture::Endpoint { .. }
+                | Gesture::PathControl { .. },
+            ) => {
                 return CursorStyle::Crosshair;
             }
             _ => {}
@@ -468,11 +522,12 @@ impl DrawingEditor {
     }
 
     pub(crate) fn cancel_gesture(&mut self) {
+        self.picker = None;
         self.pending_resize = None;
         if let Some(Gesture::Marquee { original, .. } | Gesture::Lasso { original, .. }) =
             self.gesture.take()
         {
-            self.set_selection(original);
+            self.set_selection(Arc::unwrap_or_clone(original));
         }
         self.opacity = None;
         self.preview = None;
@@ -484,6 +539,9 @@ impl DrawingEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.color_modifiers(event.modifiers, cx) {
+            return;
+        }
         self.finish_flowchart(event.modifiers, cx);
         // A stationary pointer must not leave a blue snap marker or a binding
         // preview behind when Alt/Shift changes.
@@ -518,15 +576,23 @@ impl DrawingEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.editable() {
+        if !self.editable() || !matches!(event.button, MouseButton::Left | MouseButton::Middle) {
             return;
         }
         window.focus(&self.focus, cx);
         cx.stop_propagation();
+        if self.color_mouse_down(event, cx) {
+            return;
+        }
         if event.button == MouseButton::Middle || self.tool == Tool::Hand || self.space_pan {
             if matches!(
                 self.gesture,
-                Some(Gesture::FreeDraw { .. } | Gesture::Move { .. })
+                Some(
+                    Gesture::DrawToShape(_)
+                        | Gesture::FreeDraw { .. }
+                        | Gesture::Move { .. }
+                        | Gesture::Lasso { .. }
+                )
             ) {
                 self.cancel_gesture();
             }
@@ -570,30 +636,27 @@ impl DrawingEditor {
             cx.notify();
             return;
         }
+        // Resolve a missed release before the next press starts another sketch.
+        self.finish_draw_to_shape(cx);
         self.cancel_gesture();
+        if self.tool == Tool::DrawToShape && event.click_count != 2 {
+            self.set_selection(HashSet::new());
+            self.gesture = Some(Gesture::DrawToShape(crate::draw_to_shape::Sketch::new(
+                point,
+            )));
+            cx.notify();
+            return;
+        }
+        if matches!(self.tool, Tool::Eraser | Tool::Laser) {
+            self.begin_pointer_stroke(point, cx);
+            return;
+        }
         // A selected frame can be dragged by its body, without intercepting
         // double-click editing or Shift selection of its members.
         let allow_frame_interior =
-            self.tool == Tool::Select && event.click_count != 2 && !event.modifiers.shift;
+            self.tool.is_selection() && event.click_count != 2 && !event.modifiers.shift;
         let hit = self.selection_hit(point, allow_frame_interior).cloned();
-        // Alt on empty canvas starts a lasso. Ctrl/Cmd+Alt also permits
-        // starting inside an element, without stealing Alt path controls.
-        if self.tool == Tool::Select
-            && event.modifiers.alt
-            && event.button == MouseButton::Left
-            && (hit.is_none() || event.modifiers.control || event.modifiers.platform)
-            && self
-                .selection_frame()
-                .is_none_or(|frame| frame.hit(point, self.viewport.zoom).is_none())
-        {
-            self.gesture = Some(Gesture::lasso(
-                point,
-                self.selected.clone(),
-                event.modifiers.shift,
-            ));
-            if !event.modifiers.shift {
-                self.set_selection(HashSet::new());
-            }
+        if self.begin_lasso(event, point, hit.as_ref()) {
             cx.notify();
             return;
         }
@@ -624,6 +687,16 @@ impl DrawingEditor {
         {
             self.set_selection(HashSet::from([frame.id.clone()]));
             self.edit_frame_name(window, cx);
+            return;
+        }
+        if self.tool == Tool::Select
+            && event.click_count == 2
+            && let Some(embed) = hit
+                .as_ref()
+                .filter(|e| matches!(e.kind, ElementKind::Embeddable))
+        {
+            self.set_selection(HashSet::from([embed.id.clone()]));
+            self.edit_link(window, cx);
             return;
         }
         if self.tool == Tool::Select
@@ -663,7 +736,9 @@ impl DrawingEditor {
                     && geometry::hit_with_interior(e, point, 5. / self.viewport.zoom, true)
             })
             .cloned();
-        if self.tool == Tool::Text
+        if self.tool == Tool::DrawToShape && event.modifiers.alt {
+            self.start_text(None, point, cx);
+        } else if matches!(self.tool, Tool::Text | Tool::DrawToShape)
             || (self.tool == Tool::Select
                 && event.click_count == 2
                 && (text_target.is_some()
@@ -683,7 +758,7 @@ impl DrawingEditor {
             } else {
                 self.start_text(None, point, cx);
             }
-        } else if self.tool == Tool::Select {
+        } else if self.tool.is_selection() {
             if let Some(frame) = self.selection_frame()
                 && let Some(control) = frame.hit(point, self.viewport.zoom)
             {
@@ -753,7 +828,10 @@ impl DrawingEditor {
                 cx.notify();
                 return;
             }
-            if !event.modifiers.shift && self.multi_selection_contains(point) {
+            // Lasso leaves only the existing selection to drag here.
+            if self.tool == Tool::Lasso
+                || (!event.modifiers.shift && self.multi_selection_contains(point))
+            {
                 self.gesture = Some(Gesture::moving(point));
             } else if let Some(element) = hit {
                 let hit_selection = relations::selection(
@@ -782,11 +860,7 @@ impl DrawingEditor {
                 self.gesture = Some(Gesture::Marquee {
                     start: point,
                     current: point,
-                    original: if event.modifiers.shift {
-                        original
-                    } else {
-                        HashSet::new()
-                    },
+                    original: original.into(),
                 });
             }
         } else if self.tool == Tool::FreeDraw {
@@ -865,47 +939,24 @@ impl DrawingEditor {
         precise_resize: bool,
     ) {
         let point = self.viewport.to_scene(event.position, self.bounds);
+        if matches!(self.gesture, Some(Gesture::Pointer(_))) {
+            self.update_pointer_stroke(point, event.modifiers.alt, cx);
+            cx.notify();
+            return;
+        }
+        if self.picker.is_some() || matches!(self.gesture, Some(Gesture::Bucket(_))) {
+            cx.notify();
+            return;
+        }
         if matches!(self.gesture, Some(Gesture::Flowchart(_))) {
             return;
         }
-        if matches!(&self.gesture, Some(Gesture::Lasso { work, .. }) if work.is_finished()) {
+        if self.move_lasso(point, event.modifiers, cx) {
             return;
         }
-        let entering_lasso =
-            event.modifiers.alt && matches!(self.gesture, Some(Gesture::Marquee { .. }));
-        if entering_lasso {
-            let Some(Gesture::Marquee {
-                start, original, ..
-            }) = self.gesture.take()
-            else {
-                unreachable!()
-            };
-            self.gesture = Some(Gesture::lasso(start, original, event.modifiers.shift));
-        } else if !event.modifiers.alt && matches!(self.gesture, Some(Gesture::Lasso { .. })) {
-            let Some(Gesture::Lasso {
-                points,
-                original,
-                additive,
-                ..
-            }) = self.gesture.take()
-            else {
-                unreachable!()
-            };
-            self.gesture = Some(Gesture::Marquee {
-                start: points[0],
-                current: point,
-                original: if additive { original } else { HashSet::new() },
-            });
-        }
-        if matches!(self.gesture, Some(Gesture::Lasso { .. })) {
-            if self.update_lasso(point, entering_lasso) {
-                self.schedule_lasso(cx);
-                // The worker notifies when a new mesh is ready. Repainting on
-                // every input event would redraw the entire scene with the
-                // same cached mesh while the next one is still being built.
-                if entering_lasso {
-                    cx.notify();
-                }
+        if let Some(Gesture::DrawToShape(sketch)) = &mut self.gesture {
+            if sketch.sample(point, self.viewport.zoom, false) {
+                cx.notify();
             }
             return;
         }
@@ -949,7 +1000,11 @@ impl DrawingEditor {
             } => {
                 *current = point;
                 let area = rectangle(*start, point);
-                let mut selected = original.clone();
+                let mut selected = if event.modifiers.shift {
+                    original.as_ref().clone()
+                } else {
+                    HashSet::new()
+                };
                 let scene = self.document.scene();
                 for e in &scene.elements {
                     let b = geometry::bounds(e);
@@ -1015,10 +1070,13 @@ impl DrawingEditor {
         let gesture = self.gesture.as_ref().unwrap();
         match gesture {
             Gesture::Pan { .. }
+            | Gesture::Pointer(_)
+            | Gesture::Bucket(_)
             | Gesture::Flowchart(_)
             | Gesture::Lasso { .. }
             | Gesture::TextSelection { .. }
             | Gesture::Marquee { .. }
+            | Gesture::DrawToShape(_)
             | Gesture::FreeDraw { .. }
             | Gesture::Path(_) => {
                 unreachable!()
@@ -1044,7 +1102,7 @@ impl DrawingEditor {
                         ],
                     );
                 }
-                let extent = if self.tool == Tool::Frame {
+                let extent = if matches!(self.tool, Tool::Frame | Tool::Embeddable) {
                     geometry.width.min(geometry.height)
                 } else {
                     geometry.width.hypot(geometry.height)
@@ -1068,6 +1126,7 @@ impl DrawingEditor {
                         Tool::Diamond => ElementKind::Diamond,
                         Tool::StickyNote => ElementKind::sticky_note(geometry.height.max(75.)),
                         Tool::Frame => ElementKind::Frame { name: None },
+                        Tool::Embeddable => ElementKind::Embeddable,
                         _ => return,
                     };
                     geometry.width = geometry.width.max(1.);
@@ -1079,14 +1138,6 @@ impl DrawingEditor {
                     };
                     if self.tool == Tool::StickyNote {
                         super::sticky_note::prepare(&mut element);
-                    }
-                    if self.tool == Tool::Rectangle {
-                        element.style.roundness = self
-                            .rectangle_rounded
-                            .then(|| drawing::Roundness::for_kind(&element.kind))
-                            .flatten();
-                    } else if element.style.roundness.is_some() {
-                        element.style.roundness = drawing::Roundness::for_kind(&element.kind);
                     }
                     element
                 };
@@ -1129,7 +1180,7 @@ impl DrawingEditor {
                         Control::Vertex(index) | Control::Insert(index) => {
                             let mut points = drawing::linear::vertices(e);
                             if matches!(control, Control::Insert(_)) {
-                                if points.len() >= drawing::linear::MAX_POINTS {
+                                if points.len() >= drawing::linear::point_limit(e) {
                                     return;
                                 }
                                 points.insert(index, point);
@@ -1294,40 +1345,29 @@ impl DrawingEditor {
         self.preview = Some(self.prepare_scene(scene));
     }
 
-    fn update_lasso(&mut self, point: [f64; 2], force_sample: bool) -> bool {
-        let Some(Gesture::Lasso { points, work, .. }) = &mut self.gesture else {
-            return false;
-        };
-        let last = *points.last().unwrap();
-        // No geometry change means no selection work or repaint. Completion
-        // and switching from a marquee still force an exact final sample.
-        if !force_sample && (point[0] - last[0]).hypot(point[1] - last[1]) * self.viewport.zoom < 2.
-        {
-            return false;
-        }
-        // Keep the transient path bounded during very long drags.
-        if points.len() >= 4096 {
-            *points = points.iter().step_by(2).copied().collect();
-        }
-        points.push(point);
-        work.invalidate();
-        true
-    }
-
     pub(crate) fn mouse_up(
         &mut self,
         event: &MouseUpEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.gesture, Some(Gesture::Pointer(_))) {
+            if event.button == MouseButton::Left {
+                self.finish_pointer_stroke(event, cx);
+            }
+            return;
+        }
+        if self.color_mouse_up(event, window, cx) {
+            return;
+        }
         let moving = matches!(self.gesture, Some(Gesture::Move { .. }));
         if moving && event.button != MouseButton::Left {
             return;
         }
         let copying = matches!(self.gesture, Some(Gesture::Move { copy: Some(_), .. }));
-        let creating_frame =
-            self.tool == Tool::Frame && matches!(self.gesture, Some(Gesture::Create { .. }));
-        if self.resizing_sticky() || copying || creating_frame {
+        let creating_box = matches!(self.tool, Tool::Frame | Tool::Embeddable)
+            && matches!(self.gesture, Some(Gesture::Create { .. }));
+        if self.resizing_sticky() || copying || creating_box {
             // Flush the release position even if its final move was not observed.
             self.pending_resize = None;
             self.process_mouse_move(
@@ -1344,16 +1384,18 @@ impl DrawingEditor {
         if matches!(self.gesture, Some(Gesture::Flowchart(_))) {
             return;
         }
-        if matches!(self.gesture, Some(Gesture::Lasso { .. })) {
-            if event.button != MouseButton::Left {
-                return;
+        if let Some(Gesture::DrawToShape(sketch)) = &mut self.gesture {
+            if event.button == MouseButton::Left {
+                sketch.sample(
+                    self.viewport.to_scene(event.position, self.bounds),
+                    self.viewport.zoom,
+                    true,
+                );
+                self.finish_draw_to_shape(cx);
             }
-            self.update_lasso(self.viewport.to_scene(event.position, self.bounds), true);
-            if let Some(Gesture::Lasso { work, .. }) = &mut self.gesture {
-                work.finish();
-            }
-            self.schedule_lasso(cx);
-            cx.notify();
+            return;
+        }
+        if self.finish_lasso(event, cx) {
             return;
         }
         if matches!(self.gesture, Some(Gesture::FreeDraw { .. })) {
@@ -1404,6 +1446,20 @@ impl DrawingEditor {
             cx.notify();
             return;
         }
+        let embed = self.tool == Tool::Embeddable;
+        if embed
+            && self.preview.is_none()
+            && let Some(Gesture::Create { start, id, .. }) = &self.gesture
+        {
+            let element = self.new_styled_element(
+                id.clone(),
+                embeddable::default_geometry(*start),
+                ElementKind::Embeddable,
+            );
+            let mut scene = self.document.scene().clone();
+            scene.elements.push(element);
+            self.preview = Some(self.prepare_scene(scene));
+        }
         if self.tool == Tool::StickyNote
             && self.preview.is_none()
             && let Some(Gesture::Create { start, id, .. }) = &self.gesture
@@ -1453,6 +1509,9 @@ impl DrawingEditor {
             && created
         {
             self.finish_creation();
+            if embed {
+                self.edit_link(window, cx);
+            }
             if sticky
                 && !self.tool_locked
                 && let Some(element) = self
@@ -1548,6 +1607,10 @@ impl DrawingEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.color_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.popup_key(event, window, cx) {
             return;
         }
@@ -1607,6 +1670,7 @@ impl DrawingEditor {
         }
         if self.text.is_none()
             && self.opacity.is_none()
+            && self.picker.is_none()
             && self.crop_edit.is_none()
             && self.tool == Tool::Select
             && (self.gesture.is_none() || matches!(self.gesture, Some(Gesture::Flowchart(_))))
@@ -1618,6 +1682,54 @@ impl DrawingEditor {
             self.extend_flowchart(direction, cx);
             cx.stop_propagation();
             return;
+        }
+        // Tool changes finish recognized sketches and cancel pending lassos.
+        if !command
+            && !key.modifiers.alt
+            && self.text.is_none()
+            && self.opacity.is_none()
+            && matches!(
+                self.gesture,
+                None | Some(
+                    Gesture::Lasso { .. }
+                        | Gesture::DrawToShape(_)
+                        | Gesture::Pointer(_)
+                        | Gesture::Bucket(_)
+                )
+            )
+        {
+            if !key.modifiers.shift && key.key == "9" {
+                self.finish_draw_to_shape(cx);
+                self.insert_image_file(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(tool) = Tool::from_shortcut(&key.key, key.modifiers.shift) {
+                let tool = if tool == Tool::Eraser && self.tool == Tool::Eraser {
+                    self.before_eraser
+                } else {
+                    tool
+                };
+                self.change_tool(tool, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if !key.modifiers.shift
+                && key.key == "q"
+                && matches!(self.gesture, None | Some(Gesture::Lasso { .. }))
+            {
+                self.toggle_tool_lock(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+        // Allow tool changes above, but don't edit the picker's preview targets.
+        if self.picker.is_some() {
+            cx.stop_propagation();
+            return;
+        }
+        if command && key.key == "v" {
+            self.finish_draw_to_shape(cx);
         }
         if (self.gesture.is_some() || self.opacity.is_some()) && key.key != "escape" {
             return;
@@ -1649,18 +1761,6 @@ impl DrawingEditor {
             cx.stop_propagation();
             return;
         }
-        if !command && !key.modifiers.alt && !key.modifiers.shift {
-            if let Some(tool) = Tool::from_shortcut(&key.key) {
-                self.change_tool(tool, window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            if key.key == "q" {
-                self.toggle_tool_lock(window, cx);
-                cx.stop_propagation();
-                return;
-            }
-        }
         match key.key.as_str() {
             "enter" if !command && !key.modifiers.alt && !key.modifiers.shift => {
                 if self.single_frame().is_some() {
@@ -1678,6 +1778,8 @@ impl DrawingEditor {
                     let point = geometry::center(&target);
                     if matches!(target.kind, ElementKind::Line { .. }) {
                         self.begin_path_edit(cx);
+                    } else if matches!(target.kind, ElementKind::Embeddable) {
+                        self.edit_link(window, cx);
                     } else {
                         self.edit_text_target(target, point, None, cx);
                     }
@@ -1694,7 +1796,11 @@ impl DrawingEditor {
                 );
                 self.cancel_gesture();
                 self.space_pan = false;
-                self.tool = Tool::Select;
+                self.tool = if self.tool == Tool::Eraser {
+                    self.before_eraser
+                } else {
+                    Tool::Select
+                };
                 if self.path_edit.take().is_none() && !selection_draft {
                     self.set_selection(HashSet::new());
                 }
@@ -1784,7 +1890,7 @@ impl DrawingEditor {
                 self.viewport
                     .zoom_at(self.bounds.center(), self.bounds, 1. / self.viewport.zoom)
             }
-            "0" => self.fit(),
+            "0" if command && !key.modifiers.alt => self.fit(),
             "+" | "=" if !command => self.zoom_canvas(Zoom::In),
             "-" if !command => self.zoom_canvas(Zoom::Out),
             _ => return,
@@ -1794,7 +1900,11 @@ impl DrawingEditor {
     }
 
     pub fn can_run_canvas_command(&self) -> bool {
-        self.editable() && self.text.is_none() && self.gesture.is_none() && self.opacity.is_none()
+        self.editable()
+            && self.text.is_none()
+            && self.gesture.is_none()
+            && self.opacity.is_none()
+            && self.picker.is_none()
     }
 
     pub fn run_canvas_command(
@@ -1865,6 +1975,10 @@ impl DrawingEditor {
                 let Some(text) = item.text() else {
                     return;
                 };
+                if let Some(embed) = embeddable::from_clipboard(&text) {
+                    self.paste_scene(embed, window, cx);
+                    return;
+                }
                 let copied =
                     match drawing::excalidraw::decode_clipboard(text.as_bytes(), Limits::default())
                     {
@@ -1913,6 +2027,9 @@ impl DrawingEditor {
         scene.elements.extend(copied.elements);
         scene.files.extend(copied.files);
         if self.commit(scene, cx) {
+            if self.tool == Tool::DrawToShape {
+                self.tool = Tool::Select;
+            }
             self.set_selection(selection);
         }
     }

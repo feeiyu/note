@@ -22,11 +22,15 @@ impl DrawingEditor {
             element.id.clone(),
             element.attributes.link.clone().unwrap_or_default(),
         );
+        let mode = if matches!(element.kind, ElementKind::Embeddable) {
+            property_input::InputMode::Embed
+        } else {
+            property_input::InputMode::Url
+        };
         self.crop_edit = None;
         self.popup = Some(Popup::Link(id));
-        self.property_input.update(cx, |input, cx| {
-            input.reset(property_input::InputMode::Url, &value, window, cx)
-        });
+        self.property_input
+            .update(cx, |input, cx| input.reset(mode, &value, window, cx));
         cx.notify();
     }
 
@@ -45,15 +49,20 @@ impl DrawingEditor {
         if self.selected.len() != 1 {
             return;
         }
-        if let Some(link) = self
+        if let Some(element) = self
             .scene()
             .elements
             .iter()
             .find(|e| self.selected.contains(&e.id))
-            .and_then(|e| e.attributes.link.as_deref())
-            && drawing::links::validate(link).is_ok()
+            && let Some(link) = element.attributes.link.as_deref()
         {
-            cx.open_url(link);
+            if matches!(element.kind, ElementKind::Embeddable) {
+                if let Ok(url) = drawing::links::web_url(link) {
+                    cx.open_url(url.as_str());
+                }
+            } else if drawing::links::validate(link).is_ok() {
+                cx.open_url(link);
+            }
         }
     }
 }

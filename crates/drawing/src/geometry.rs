@@ -115,6 +115,14 @@ pub fn contains(bounds: &Geometry, point: Point) -> bool {
         && point[1] <= bounds.y + bounds.height
 }
 
+/// Inclusive so horizontal/vertical strokes and touching edges are candidates.
+pub fn overlaps(a: &Geometry, b: &Geometry, padding: f64) -> bool {
+    a.x <= b.x + b.width + padding
+        && b.x <= a.x + a.width + padding
+        && a.y <= b.y + b.height + padding
+        && b.y <= a.y + a.height + padding
+}
+
 pub fn outline(element: &Element) -> Vec<Point> {
     outline_with_roundness(element, true)
 }
@@ -138,6 +146,7 @@ pub fn hatch_paths(element: &Element) -> Vec<Vec<Point>> {
             FillStyle::Hachure | FillStyle::CrossHatch
         )
         || !(element.is_shape()
+            || matches!(element.kind, ElementKind::Embeddable)
             || crate::linear::is_loop(element)
             || crate::freehand::is_loop(element))
     {
@@ -248,6 +257,7 @@ fn outline_with_roundness(element: &Element, rounded: bool) -> Vec<Point> {
         && matches!(
             element.kind,
             ElementKind::Rectangle
+                | ElementKind::Embeddable
                 | ElementKind::Diamond
                 | ElementKind::StickyNote { .. }
                 | ElementKind::Image(_)
@@ -496,7 +506,7 @@ pub fn hit_with_interior(
     if crate::color::is_transparent(&element.style.background_color)
         && !matches!(
             element.kind,
-            ElementKind::Image(_) | ElementKind::StickyNote { .. }
+            ElementKind::Image(_) | ElementKind::Embeddable | ElementKind::StickyNote { .. }
         )
         && !(include_interior && (element.is_shape() || crate::linear::is_loop(element)))
     {
@@ -506,7 +516,7 @@ pub fn hit_with_interior(
     polygon_contains(&vertices, point)
 }
 
-fn polygon_contains(vertices: &[Point], point: Point) -> bool {
+pub(crate) fn polygon_contains(vertices: &[Point], point: Point) -> bool {
     let mut inside = false;
     for pair in vertices.windows(2) {
         let (a, b) = (pair[0], pair[1]);

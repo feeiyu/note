@@ -3,6 +3,7 @@
 //! Model I/O covers the pinned upstream schema; native editing remains a subset.
 //! Editor I/O fails closed: unsupported content is never presented as editable.
 //! Content history and geometry live here; native interaction lives in drawing_ui.
+pub mod bucket;
 pub mod color;
 mod document;
 mod element;

@@ -31,7 +31,10 @@ fn stroke_ops(element: &Element) -> Option<OpSet<f64>> {
     let round = element.style.roundness;
     let linear = element.points();
     let continuous = (round.is_some()
-        && matches!(element.kind, ElementKind::Rectangle | ElementKind::Diamond))
+        && matches!(
+            element.kind,
+            ElementKind::Rectangle | ElementKind::Embeddable | ElementKind::Diamond
+        ))
         || element.arrow_type() == ArrowType::Elbow;
     let dashed = element.style.stroke_style != StrokeStyle::Solid;
     let mut options = OptionsBuilder::default()
@@ -51,8 +54,10 @@ fn stroke_ops(element: &Element) -> Option<OpSet<f64>> {
             options.curve_fitting = Some(1.);
             renderer::ellipse(w / 2., h / 2., w, h, &mut options)
         }
-        (ElementKind::Rectangle, None, _) => renderer::rectangle(0., 0., w, h, &mut options),
-        (ElementKind::Rectangle, Some(round), _) => {
+        (ElementKind::Rectangle | ElementKind::Embeddable, None, _) => {
+            renderer::rectangle(0., 0., w, h, &mut options)
+        }
+        (ElementKind::Rectangle | ElementKind::Embeddable, Some(round), _) => {
             let r = round.radius(w.min(h));
             let (right, bottom) = (w - r, h - r);
             renderer::svg_path(

@@ -11,6 +11,7 @@ pub(crate) struct ColorSession {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Popup {
+    MoreTools,
     Color(ColorSession),
     Link(String),
     FrameName(String),
@@ -196,6 +197,7 @@ impl DrawingEditor {
                 Popup::Stroke => {
                     self.property_available(Property::Width)
                         || self.property_available(Property::Roundness)
+                        || self.property_available(Property::FillStyle)
                 }
                 Popup::Link(id) => self.selected.len() == 1 && self.selected.contains(id),
                 Popup::FrameName(id) => self.single_frame().is_some_and(|e| e.id == *id),
@@ -203,7 +205,7 @@ impl DrawingEditor {
                 Popup::Actions => !self.selected.is_empty() && self.text.is_none(),
                 Popup::StartHead => self.property_available(Property::StartHead),
                 Popup::EndHead => self.property_available(Property::EndHead),
-                Popup::Zoom => true,
+                Popup::Zoom | Popup::MoreTools => true,
             }
     }
 

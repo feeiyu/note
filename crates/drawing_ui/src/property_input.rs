@@ -15,6 +15,7 @@ pub(crate) enum PropertyInputEvent {
 pub(crate) enum InputMode {
     Color,
     Url,
+    Embed,
     FrameName,
 }
 
@@ -23,6 +24,7 @@ impl InputMode {
         match self {
             Self::Color => super::properties::normalize_hex(value),
             Self::Url => drawing::links::normalize(value),
+            Self::Embed => embeddable::normalize(value),
             Self::FrameName => Some(value.trim().to_owned()),
         }
     }
@@ -67,7 +69,7 @@ impl PropertyInput {
         self.mode = mode;
         self.value = match mode {
             InputMode::Color => value.trim_start_matches('#').to_owned(),
-            InputMode::Url => mode.normalize(value).unwrap_or_default(),
+            InputMode::Url | InputMode::Embed => mode.normalize(value).unwrap_or_default(),
             InputMode::FrameName => value.to_owned(),
         };
         self.anchor = 0;
@@ -114,8 +116,10 @@ impl PropertyInput {
             value.trim()
         };
         let normalized;
-        let value = if self.mode == InputMode::Url && !value.is_ascii() {
-            let Some(url) = drawing::links::normalize(value) else {
+        let value = if (self.mode == InputMode::Embed && value.starts_with('<'))
+            || (matches!(self.mode, InputMode::Url | InputMode::Embed) && !value.is_ascii())
+        {
+            let Some(url) = self.mode.normalize(value) else {
                 self.invalid = true;
                 cx.notify();
                 return false;
@@ -132,7 +136,7 @@ impl PropertyInput {
             || self.value.len() - range.len() + value.len()
                 > match self.mode {
                     InputMode::Color => 7,
-                    InputMode::Url => 4096,
+                    InputMode::Url | InputMode::Embed => 4096,
                     InputMode::FrameName => drawing::frames::NAME_BYTES,
                 }
         {
@@ -227,7 +231,7 @@ impl Render for PropertyInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let id = match self.mode {
-            InputMode::Url => "drawing-link-input",
+            InputMode::Url | InputMode::Embed => "drawing-link-input",
             InputMode::Color => "drawing-hex-input",
             InputMode::FrameName => "drawing-frame-name-input",
         };

@@ -19,6 +19,110 @@ fn inside(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) 
 }
 
 #[gpui::test]
+fn more_tools_stays_reachable_and_owns_input_without_changing_the_drawing(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    let more = "drawing-more-tools";
+    let menu = "drawing-tools-menu";
+    visual.simulate_keystrokes("r");
+    for (w, h) in [(1200., 900.), (300., 600.), (240., 180.)] {
+        visual.simulate_resize(size(px(w), px(h)));
+        visual.run_until_parked();
+        let surface = visual.debug_bounds("drawing-surface").unwrap();
+        let trigger = visual.debug_bounds(more).unwrap();
+        inside(trigger, surface);
+        button(visual, more);
+        let bounds = visual.debug_bounds(menu).unwrap();
+        inside(bounds, surface);
+        assert_eq!(visual.debug_bounds(more), Some(trigger));
+        assert!(bounds.top() > trigger.bottom());
+        if h < 200. {
+            visual.simulate_event(ScrollEvent {
+                position: bounds.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-400.))),
+                ..Default::default()
+            });
+            visual.run_until_parked();
+            inside(visual.debug_bounds("drawing-tool-lasso").unwrap(), bounds);
+        }
+        visual.simulate_keystrokes("escape");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.tool, crate::Tool::Rectangle);
+            assert!(e.popup.is_none());
+            assert!(!e.is_dirty());
+        });
+    }
+    visual.simulate_resize(size(px(1200.), px(900.)));
+    visual.run_until_parked();
+    button(visual, more);
+    button(visual, more);
+    assert!(visual.debug_bounds(menu).is_none());
+    button(visual, more);
+    visual.simulate_click(point(px(600.), px(500.)), Default::default());
+    editor.read_with(visual, |e, _| {
+        assert!(e.popup.is_none());
+        assert!(e.gesture.is_none());
+        assert!(!e.is_dirty());
+    });
+    button(visual, more);
+    button(visual, "drawing-tool-ellipse");
+    editor.read_with(visual, |e, _| {
+        assert!(e.popup.is_none());
+        assert_eq!(e.tool, crate::Tool::Ellipse);
+    });
+}
+
+#[gpui::test]
+fn more_tools_centers_columns_and_uses_toolbar_highlights(cx: &mut TestAppContext) {
+    let (_editor, visual) = open(cx);
+    let settings_dir = tempfile::tempdir().unwrap();
+    visual.update(|_, cx| settings::init_at(settings_dir.path().join("settings.json"), cx));
+    visual.simulate_keystrokes("k");
+    for (scale, mode) in [
+        (100, theme::ThemeMode::Light),
+        (150, theme::ThemeMode::Dark),
+    ] {
+        visual.update(|_, cx| {
+            settings::update(cx, |s| s.interface.ui_scale = scale);
+            theme::set_mode(mode, cx);
+        });
+        visual.run_until_parked();
+        button(visual, "drawing-more-tools");
+        let row = visual.debug_bounds("drawing-tool-draw-to-shape").unwrap();
+        let selected = visual.debug_bounds("drawing-tool-laser").unwrap();
+        assert_eq!(row.size.height, px(28. * scale as f32 / 100.));
+        for selector in [
+            "drawing-tool-draw-to-shape-icon",
+            "drawing-tool-draw-to-shape-label",
+            "drawing-tool-draw-to-shape-shortcut",
+        ] {
+            let bounds = visual.debug_bounds(selector).unwrap();
+            inside(bounds, row);
+            assert!(
+                (bounds.center().y - row.center().y).abs() <= px(1.),
+                "{selector}"
+            );
+        }
+        visual.simulate_mouse_move(row.center(), None, Default::default());
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            let palette = Palette::for_theme(&theme::theme(cx));
+            for (bounds, color) in [(row, palette.hover), (selected, palette.selected)] {
+                let center = bounds.center().scale(window.scale_factor());
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.background == gpui::rgb(color).into()
+                            && quad.bounds.contains(&center)
+                            && quad.content_mask.bounds.contains(&center)
+                    }),
+                    "expected menu color #{color:06x} at {center:?}"
+                );
+            }
+        });
+        visual.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
 fn selection_properties_button_follows_selection_without_moving_toolbar(cx: &mut TestAppContext) {
     let (editor, visual) = open(cx);
     let _subscription = visual.update(|_, cx| {

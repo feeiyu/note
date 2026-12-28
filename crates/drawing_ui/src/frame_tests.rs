@@ -107,6 +107,7 @@ fn tool_wrap_create_resize_and_rename_operate_on_a_real_frame(cx: &mut TestAppCo
         assert_eq!(frames::children(e.document.scene(), &id).count(), 1);
     });
 
+    button(visual, "drawing-more-tools");
     let tool = visual.debug_bounds("drawing-tool-frame").unwrap().center();
     visual.simulate_click(tool, Default::default());
     drag(

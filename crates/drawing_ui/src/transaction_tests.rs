@@ -8,7 +8,7 @@ use drawing::{Element, Geometry, Text, TextAlign, relations};
 use gpui::MouseMoveEvent;
 use std::collections::HashSet;
 
-fn graph() -> Scene {
+pub(super) fn graph() -> Scene {
     let mut scene = Scene::default();
     scene.elements.push(Element::new(
         "node",

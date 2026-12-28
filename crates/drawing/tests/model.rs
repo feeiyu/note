@@ -100,7 +100,7 @@ fn every_new_element_variant_roundtrips_and_respects_editor_capabilities() {
         ));
         if matches!(
             scene.elements[0].kind,
-            ElementKind::StickyNote { .. } | ElementKind::Frame { .. }
+            ElementKind::StickyNote { .. } | ElementKind::Frame { .. } | ElementKind::Embeddable
         ) {
             assert!(excalidraw::encode(&scene, Limits::default()).is_ok());
         } else {
@@ -108,6 +108,82 @@ fn every_new_element_variant_roundtrips_and_respects_editor_capabilities() {
             assert!(excalidraw::encode(&scene, Limits::default()).is_err());
         }
     }
+}
+
+#[test]
+fn web_embeds_are_inert_link_data_across_native_markdown_and_clipboard_io() {
+    let limits = Limits::default();
+    for link in [
+        Value::Null,
+        json!("https://youtu.be/clip?t=42"),
+        json!("http://example.org/foo"),
+    ] {
+        let mut value = base();
+        let element = &mut value["elements"][0];
+        element["type"] = json!("embeddable");
+        element["roundness"] = json!({"type":3});
+        element["link"] = link.clone();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let scene = excalidraw::decode(&bytes, limits).unwrap();
+        let card = &scene.elements[0];
+        assert!(card.is_bindable());
+        assert!(drawing::geometry::hit_with_interior(
+            card,
+            drawing::geometry::center(card),
+            1.,
+            false
+        ));
+        for path in ["scene.excalidraw", "scene.excalidraw.md"] {
+            let path = Path::new(path);
+            let bytes = file_format::encode(path, &scene, &Default::default(), limits).unwrap();
+            assert_eq!(
+                file_format::decode(path, &bytes, limits).unwrap().scene,
+                scene
+            );
+        }
+        let bytes = excalidraw::encode_clipboard(&scene, limits).unwrap();
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["elements"][0]["type"], "embeddable");
+        assert_eq!(payload["elements"][0]["link"], link);
+        assert_eq!(
+            excalidraw::decode_clipboard(&bytes, limits)
+                .unwrap()
+                .elements,
+            scene.elements
+        );
+    }
+}
+
+#[test]
+fn web_embeds_do_not_grant_html_or_non_web_protocol_capabilities() {
+    for link in [
+        "mailto:reader@example.org",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "file:///etc/passwd",
+        "https://user@example.org",
+        "https://example.com/\n",
+        "https:example.org",
+        "http:///example.org",
+        "https://example.org\\@other.org",
+    ] {
+        let mut value = base();
+        value["elements"][0]["type"] = json!("embeddable");
+        value["elements"][0]["link"] = json!(link);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        assert!(
+            excalidraw::decode(&bytes, Limits::default()).is_err(),
+            "{link}"
+        );
+        assert!(
+            excalidraw::decode_clipboard(&bytes, Limits::default()).is_err(),
+            "{link}"
+        );
+    }
+    let mut value = base();
+    value["elements"][0]["type"] = json!("embeddable");
+    value["elements"][0]["customData"] = json!({"html":"<script>bad()</script>"});
+    editor_rejects(&value);
 }
 
 #[test]

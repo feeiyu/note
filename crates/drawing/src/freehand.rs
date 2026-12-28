@@ -41,11 +41,20 @@ pub fn fill_outline(element: &Element) -> Vec<[f64; 2]> {
     if !is_loop(element) {
         return Vec::new();
     }
+    let mut points = centerline(element);
+    if points.last() != points.first() {
+        points.push(points[0]);
+    }
+    points
+}
+
+/// The bucket also needs the smoothed path of open strokes.
+pub(crate) fn centerline(element: &Element) -> Vec<[f64; 2]> {
     let ElementKind::FreeDraw(stroke) = &element.kind else {
         unreachable!()
     };
     let center = crate::geometry::center(element);
-    let mut points: Vec<_> = samples(stroke, element.style.stroke_width)
+    samples(stroke, element.style.stroke_width)
         .into_iter()
         .map(|(p, _)| {
             crate::geometry::rotate_point(
@@ -54,11 +63,7 @@ pub fn fill_outline(element: &Element) -> Vec<[f64; 2]> {
                 element.angle,
             )
         })
-        .collect();
-    if points.last() != points.first() {
-        points.push(points[0]);
-    }
-    points
+        .collect()
 }
 
 fn samples(stroke: &FreeDraw, width: f64) -> Vec<([f64; 2], f64)> {
