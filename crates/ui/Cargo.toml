@@ -10,10 +10,10 @@ gpui.workspace = true
 image.workspace = true
 theme.workspace = true
 settings.workspace = true
+arboard.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb.workspace = true
-arboard.workspace = true
 
 [dev-dependencies]
 gpui.workspace = true

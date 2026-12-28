@@ -25,6 +25,9 @@ fn toolbar_navigation_and_accelerators_are_unambiguous() {
     for item in rows.iter().copied().flatten() {
         assert!(keys.insert(item.key));
     }
+    for item in [super::MERGE_CELLS, super::SPLIT_CELLS] {
+        assert!(keys.insert(item.key));
+    }
     assert!(!keys.contains("d"));
     assert_eq!(next_item(rows, (0, 0), "left", false), (0, 4));
     assert_eq!(next_item(rows, (0, 4), "right", false), (0, 0));
@@ -35,6 +38,146 @@ fn toolbar_navigation_and_accelerators_are_unambiguous() {
     assert_eq!(next_item(rows, (0, 0), "tab", true), (6, 0));
     assert_eq!(next_item(rows, (0, 0), "up", false), (6, 0));
     assert_eq!(next_item(visible_rows(false), (5, 0), "tab", false), (0, 0));
+}
+
+#[gpui::test]
+fn only_a_cell_block_offers_merge_in_the_vim_toolbar(cx: &mut TestAppContext) {
+    use crate::vim::Mode;
+    cx.update(theme::init);
+    let source = "| H | V | W |\n| --- | --- | --- |\n| 甲 | b | X |\n| c | d | Y |\n";
+    let (editor, visual) = crate::basic_shortcut_tests::focused_editor(cx, source, |e| {
+        e.vim.set_mode(Some(Mode::Normal));
+    });
+    visual.simulate_resize(size(px(900.), px(600.)));
+    visual.simulate_keystrokes("ctrl-home j v tab j ctrl-m");
+    assert!(
+        visual
+            .debug_bounds("format-toolbar-editor.merge_cells")
+            .is_none()
+    );
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.vim.mode(), Some(Mode::Visual));
+        assert_eq!(
+            e.buffer.rope().slice(e.selection()),
+            "甲 | b | X |\n| c | d"
+        );
+        assert!(e.selected_table_cells().is_none());
+    });
+    visual.simulate_keystrokes("escape escape ctrl-home j ctrl-q tab l j ctrl-m");
+    assert!(
+        visual
+            .debug_bounds("format-toolbar-editor.merge_cells")
+            .is_some()
+    );
+    visual.simulate_keystrokes("escape");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.vim.mode(), Some(Mode::VisualBlock));
+        assert!(e.status_summary().contains("CELL · 2×2"));
+        assert_eq!(e.buffer.rope().to_string(), source);
+    });
+    visual.simulate_keystrokes("ctrl-m g");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.vim.mode(), Some(Mode::Normal));
+        assert!(
+            e.buffer
+                .rope()
+                .to_string()
+                .ends_with("| 甲<br/>b<br/>c<br/>d | < | X |\n| ^ | ^ | Y |\n")
+        );
+    });
+    visual.simulate_keystrokes("ctrl-q tab ctrl-m u");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.vim.mode(), Some(Mode::Normal));
+        assert!(
+            e.buffer
+                .rope()
+                .to_string()
+                .ends_with("| 甲<br/>b<br/>c<br/>d |  | X |\n|  |  | Y |\n")
+        );
+    });
+    visual.simulate_keystrokes("u u");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.buffer.rope().to_string(), source)
+    });
+    visual.simulate_keystrokes("ctrl-home j tab ctrl-q tab h ctrl-m g");
+    editor.read_with(visual, |e, _| {
+        assert!(
+            e.buffer
+                .rope()
+                .to_string()
+                .ends_with("| 甲<br/>b | < | X |\n| c | d | Y |\n")
+        );
+    });
+}
+
+#[gpui::test]
+fn toolbar_merges_the_drag_selection_and_splits_the_active_cell(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    cx.update(theme::init);
+    let source = "| H | V |\n| --- | --- |\n| one | two |\n";
+    let (editor, visual) = cx.add_window_view(|window, cx| {
+        let editor = Editor::with_contents(None, source, cx);
+        window.focus(&editor.focus, cx);
+        editor
+    });
+    visual.simulate_resize(size(px(800.), px(600.)));
+    let [start, end] = editor.read_with(visual, |editor, _| {
+        ["one", "two"].map(|text| {
+            editor
+                .painted
+                .iter()
+                .find(|row| row.projection.rich.text == text)
+                .unwrap()
+                .bounds
+                .center()
+        })
+    });
+    visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    let head = editor.read_with(visual, |e, _| e.cursor);
+    visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    editor.read_with(visual, |e, _| {
+        assert_eq!((e.cursor, e.anchor), (head, head))
+    });
+    visual.simulate_keystrokes("ctrl-m");
+    let merge = visual
+        .debug_bounds("format-toolbar-editor.merge_cells")
+        .unwrap();
+    assert!(
+        visual
+            .debug_bounds("format-toolbar-editor.split_cells")
+            .is_none()
+    );
+    visual.simulate_click(merge.center(), Default::default());
+    editor.read_with(visual, |e, _| {
+        assert!(e.buffer.rope().to_string().contains("| one<br/>two | < |"));
+    });
+    visual.simulate_keystrokes("ctrl-m");
+    assert!(
+        visual
+            .debug_bounds("format-toolbar-editor.merge_cells")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("format-toolbar-editor.split_cells")
+            .is_some()
+    );
+    visual.simulate_keystrokes("u");
+    editor.read_with(visual, |e, _| {
+        assert!(e.buffer.rope().to_string().contains("| one<br/>two |  |"));
+    });
+    visual.simulate_keystrokes("ctrl-m");
+    assert!(
+        visual
+            .debug_bounds("format-toolbar-editor.merge_cells")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("format-toolbar-editor.split_cells")
+            .is_none()
+    );
 }
 
 #[gpui::test]

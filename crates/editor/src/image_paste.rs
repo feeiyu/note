@@ -10,6 +10,19 @@ enum ImageInput {
     File(PathBuf),
 }
 
+/// Capture both formats together, even if a pending Select All defers the
+/// paste. GPUI can return no item when the clipboard only contains HTML.
+pub(super) fn read_clipboard(cx: &App) -> Option<(ClipboardItem, Option<String>)> {
+    let item = cx.read_from_clipboard();
+    let html = ui::clipboard_html(cx);
+    let item = item.or_else(|| {
+        html.as_ref().map(|_| ClipboardItem {
+            entries: Vec::new(),
+        })
+    })?;
+    Some((item, html))
+}
+
 impl ImageInput {
     fn from_paths(paths: &[PathBuf]) -> Result<Option<Self>, &'static str> {
         match paths {
@@ -304,7 +317,17 @@ impl Editor {
         self.import_image(input, cx);
     }
 
-    pub(crate) fn paste_clipboard(&mut self, mut item: ClipboardItem, cx: &mut Context<Self>) {
+    #[cfg(test)]
+    pub(crate) fn paste_clipboard(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
+        self.paste_with_html(item, None, cx);
+    }
+
+    pub(super) fn paste_with_html(
+        &mut self,
+        mut item: ClipboardItem,
+        html: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let text = item.text();
         if self.is_markdown() {
             if let [ClipboardEntry::String(entry)] = item.entries()
@@ -315,26 +338,30 @@ impl Editor {
             }
             // Prefer editable Excel data over its preview bitmap, but leave
             // actual file selections to the image importer.
-            if let Some(text) = text.as_deref()
-                && text.contains('\t')
-                && !item
-                    .entries()
-                    .iter()
-                    .any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(_)))
+            if !item
+                .entries()
+                .iter()
+                .any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(_)))
             {
+                let tsv = text.as_deref().filter(|t| t.contains('\t'));
                 if !self.has_multi_cursor()
                     && self.code_language.is_none()
+                    && (tsv.is_some() || html.is_some())
                     && let Ok(placement) = BlockPaste::capture(self)
-                    && let Some(table) = language::table_from_tsv(text, placement.eol)
+                    && let Some(table) = html
+                        .as_deref()
+                        .and_then(|html| language::table_from_html(html, placement.eol))
+                        .or_else(|| language::table_from_tsv(tsv?, placement.eol))
                 {
                     let insertion = placement.table_insertion(self, table);
                     let start = placement.range.start;
                     self.replace(placement.range, &insertion, cx);
                     self.caret_reveal = Some(CaretReveal::Paste { start });
-                } else {
+                    return;
+                } else if let Some(text) = tsv {
                     self.paste_text(text, cx);
+                    return;
                 }
-                return;
             }
             match ImageInput::from_clipboard(&mut item) {
                 Ok(Some(input)) => {
@@ -797,6 +824,30 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[gpui::test]
+    fn excel_html_precedes_tsv_and_bitmap_and_copies_back_as_a_grid(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let html = "<table><tr><td colspan=2>总计</td></tr><tr><td>1</td><td>2</td></tr></table>";
+        let editor = cx.new(|cx| Editor::with_contents(None, "", cx));
+        editor.update(cx, |e, cx| {
+            let mut item = ClipboardItem::new_string("总计\t\r\n1\t2\r\n".into());
+            item.entries
+                .extend(ClipboardItem::new_image(&png()).entries);
+            e.paste_with_html(item, Some(html.into()), cx);
+            assert_eq!(
+                e.buffer.rope().to_string(),
+                "| 总计 | < |\n| --- | --- |\n| 1 | 2 |\n"
+            );
+            e.anchor = 0;
+            e.cursor = e.buffer.rope().len_chars();
+            e.execute(Command::Copy, cx);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "总计\t\r\n1\t2"
+            );
+        });
     }
 
     #[gpui::test]

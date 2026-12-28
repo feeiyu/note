@@ -1102,6 +1102,10 @@ fn table_alt_enter_inserts_cell_break_in_text_input_modes(cx: &mut TestAppContex
                     assert_eq!(editor.cursor, start + 6);
                     assert_eq!(editor.anchor, editor.cursor);
                     assert_eq!(editor.vim.mode(), mode);
+                    let (_, cell) = editor.cell_at(editor.cursor).unwrap();
+                    let mut rendered = content.to_string();
+                    rendered.insert(content.chars().next().unwrap().len_utf8(), '\n');
+                    assert_eq!(editor.project_cell(&cell).2.rich.text, rendered);
                 });
                 visual.simulate_keystrokes("ctrl-z");
                 assert_eq!(text(&editor, visual), original);

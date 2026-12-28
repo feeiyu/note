@@ -23,7 +23,7 @@ impl Default for CursorSet {
 #[derive(Default)]
 pub(super) struct MultiCursor {
     cursors: CursorSet,
-    block: Option<(crate::vim_block::BlockSelection, Range<usize>)>,
+    block: Option<Block>,
     primary_goal: Option<usize>,
     // Screen x by cursor identity during consecutive vertical arrow movements.
     vertical_x: std::collections::HashMap<u64, Pixels>,
@@ -32,6 +32,13 @@ pub(super) struct MultiCursor {
     marked: Vec<Range<usize>>,
     wordwise: bool,
     column: Option<usize>,
+}
+
+// Only character blocks materialize per-line text selections. A cell block
+// has one caret for scrolling and never exposes pipes to text operators.
+enum Block {
+    Text(crate::vim_block::BlockSelection, Range<usize>),
+    Cells(table::CellSelection),
 }
 
 impl MultiCursor {
@@ -155,7 +162,7 @@ impl Editor {
     }
 
     pub(super) fn clear_multi_cursor(&mut self) {
-        if self.visual_block().is_some() {
+        if self.active_block().is_some() {
             self.vim.set_mode(Some(Mode::Normal));
             self.anchor = self.cursor;
         }
@@ -230,20 +237,39 @@ impl Editor {
             .chain(self.additional_cursors().map(|cursor| cursor.endpoints))
     }
 
-    pub(super) fn visual_block(&self) -> Option<&crate::vim_block::BlockSelection> {
+    fn active_block(&self) -> Option<&Block> {
         self.multi_cursor
             .block
             .as_ref()
             .filter(|_| self.vim.mode() == Some(Mode::VisualBlock))
-            .map(|(block, _)| block)
+    }
+
+    pub(super) fn visual_block(&self) -> Option<&crate::vim_block::BlockSelection> {
+        match self.active_block()? {
+            Block::Text(block, _) => Some(block),
+            Block::Cells(_) => None,
+        }
+    }
+
+    pub(super) fn cell_block(&self) -> Option<&table::CellSelection> {
+        match self.active_block()? {
+            Block::Cells(cells) => Some(cells),
+            Block::Text(..) => None,
+        }
     }
 
     pub(super) fn primary_block_range(&self) -> Option<Range<usize>> {
-        self.multi_cursor
-            .block
-            .as_ref()
-            .filter(|_| self.vim.mode() == Some(Mode::VisualBlock))
-            .map(|(_, range)| range.clone())
+        match self.active_block()? {
+            Block::Text(_, range) => Some(range.clone()),
+            Block::Cells(_) => Some(self.cursor..self.cursor),
+        }
+    }
+
+    pub(super) fn install_cell_block(&mut self, cells: table::CellSelection, caret: usize) {
+        self.table_interaction.clear_selection();
+        self.vim.set_mode(Some(Mode::VisualBlock));
+        self.install_cursor_endpoints(vec![self.primary_endpoints().collapse(caret)]);
+        self.multi_cursor.block = Some(Block::Cells(cells));
     }
 
     /// Materialize one ordinary selection per row for painting, clipboard,
@@ -256,7 +282,7 @@ impl Editor {
         let primary = cursors[0].range.clone();
         self.vim.set_mode(Some(Mode::VisualBlock));
         self.install_cursors(cursors);
-        self.multi_cursor.block = Some((block, primary));
+        self.multi_cursor.block = Some(Block::Text(block, primary));
     }
 
     /// Keep the primary identity when selections converge. Motions retain

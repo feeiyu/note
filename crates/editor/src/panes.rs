@@ -398,6 +398,11 @@ impl Editor {
                     vim::Mode::Replace => "REPLACE",
                     vim::Mode::Visual => "VISUAL",
                     vim::Mode::VisualLine => "VISUAL LINE",
+                    vim::Mode::VisualBlock if let Some(cells) = self.cell_block() => {
+                        let rows = cells.table.visible_rows(cells.rect);
+                        let cols = cells.rect.right - cells.rect.left + 1;
+                        return format!("VISUAL BLOCK · CELL · {rows}×{cols} · {position}");
+                    }
                     vim::Mode::VisualBlock => "VISUAL BLOCK",
                 };
                 format!("{label} · {position}")

@@ -146,7 +146,29 @@ impl Editor {
             self.execute_vim_command(Command::SetMode(Some(target)), cx);
             return true;
         }
-        if self.vim.mode() == Some(Mode::Normal)
+        if key.key == "tab"
+            && key.modifiers.number_of_modifiers() == 0
+            && self.vim.mode() == Some(Mode::VisualBlock)
+            && self.toggle_cell_block(cx)
+        {
+            return true;
+        }
+        if self.cell_block().is_some()
+            && key.modifiers.number_of_modifiers() == 0
+            && matches!(key.key.as_str(), "m" | "s")
+        {
+            self.vim.set_mode(Some(Mode::VisualBlock)); // Clear any count or prefix.
+            if let Some(action) = self.cell_span_action()
+                && matches!(
+                    (key.key.as_str(), action),
+                    ("m", language::TableAction::Merge(_)) | ("s", language::TableAction::Split)
+                )
+            {
+                self.table_action(action, cx);
+            }
+            return true;
+        }
+        if matches!(self.vim.mode(), Some(Mode::Normal | Mode::Visual))
             && key.key == "tab"
             && !key.modifiers.control
             && !key.modifiers.platform
@@ -199,6 +221,21 @@ impl Editor {
         });
         if command == Command::PassThrough {
             return false;
+        }
+        if self.cell_block().is_some() {
+            // Reuse Vim's count and motion parser, but never apply a text
+            // operator to a rectangle of cells or their Markdown separators.
+            match command {
+                Command::Move { .. } | Command::SwapEnds => self.move_cell_block(command, cx),
+                Command::Operate(Operator::Yank) => {
+                    if self.copy_table(cx) {
+                        self.vim_mode(Some(Mode::Normal), cx);
+                    }
+                }
+                Command::Escape | Command::SetMode(_) => self.execute_vim_command(command, cx),
+                _ => {}
+            }
+            return true;
         }
         if self.vim.mode() == Some(Mode::Normal)
             && let Command::Move {

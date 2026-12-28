@@ -183,7 +183,15 @@ pub struct Projection {
     /// Table image spans and their resolved destinations. Source ranges remain
     /// stable when revealing an adjacent inline construct shifts display bytes.
     pub cell_images: Vec<(Range<usize>, String)>,
+    // A table break is a single editable newline, even within revealed markup.
+    has_cell_breaks: bool,
     formats: Vec<Range<usize>>,
+}
+
+fn is_html_break(tag: &str) -> bool {
+    ["<br>", "<br/>", "<br />"]
+        .iter()
+        .any(|s| tag.eq_ignore_ascii_case(s))
 }
 
 impl Projection {
@@ -267,6 +275,7 @@ impl Projection {
             None,
             on_text,
         );
+        result.has_cell_breaks = result.rich.text.contains('\n');
         let trailing = source.trim_end_matches([' ', '\t']).len();
         if trailing < source.len()
             && result
@@ -717,6 +726,9 @@ impl Projection {
     /// and inline media on either side. The editor owns the active edit range
     /// so temporarily incomplete syntax remains editable as text.
     pub fn reveal_source_range(mut self, source: &str, range: Range<usize>) -> Self {
+        if self.has_cell_breaks && is_html_break(&source[range.clone()]) {
+            return self;
+        }
         let old = self.clone();
         let start = old.source_to_display(range.start);
         let end = old.source_to_display(range.end);
@@ -748,14 +760,20 @@ impl Projection {
                 span.style != Style::Code && span.bytes.start <= start && span.bytes.end > start
             })
             .map_or(Style::Text, |span| span.style);
-        // Revealing an enclosing link or emphasis also reveals its code spans.
-        // Use parser ranges, not every backtick: shorter runs can be literal.
+        // Use parser ranges so literal `<br/>` inside code stays literal.
+        // Enclosing links and emphasis may include both code and cell breaks.
         let mut from = range.start;
         for code in &old.formats {
             if code.start < from || code.end > range.end {
                 continue;
             }
             let raw = &source[code.clone()];
+            if self.has_cell_breaks && is_html_break(raw) {
+                self.append(&source[from..code.start], from..code.start, source, style);
+                self.append("\n", code.clone(), source, style);
+                from = code.end;
+                continue;
+            }
             let ticks = raw.bytes().take_while(|&b| b == b'`').count();
             if ticks == 0 || raw.len() <= 2 * ticks || !raw.ends_with(&raw[..ticks]) {
                 continue;
@@ -772,7 +790,7 @@ impl Projection {
             // Splitting the revealed run must not drop its enclosing weight,
             // emphasis or link on the code itself.
             if style != Style::Text {
-                let base = start + (body.start - range.start);
+                let base = self.rich.text.len() - ticks - body.len();
                 self.add_style_span(Span {
                     bytes: base..base + body.len(),
                     style,
@@ -798,8 +816,8 @@ impl Projection {
             if let Some(first) = glyphs.next() {
                 let last = glyphs.next_back().unwrap_or(first);
                 self.rich.spans.push(Span {
-                    bytes: start + first.source.start - range.start
-                        ..start + last.source.end - range.start,
+                    bytes: self.source_to_display(first.source.start)
+                        ..self.source_to_display(last.source.end),
                     style: span.style,
                 });
             }
@@ -846,7 +864,7 @@ impl Projection {
                 link.display.start = link.display.start.saturating_add_signed(shift);
                 link.display.end = link.display.end.saturating_add_signed(shift);
             } else if link.display.end > start {
-                link.display = start..start + range.len();
+                link.display = start..end.saturating_add_signed(shift);
             }
         }
         self
@@ -1070,12 +1088,12 @@ impl Projection {
         stack: &mut Vec<(String, usize, usize)>,
         paired: bool,
     ) {
-        let tag = text.to_ascii_lowercase();
-        if matches!(tag.as_str(), "<br>" | "<br/>" | "<br />") {
+        if is_html_break(text) {
             self.formats.push(range.clone());
             self.append("\n", range, source, style);
             return;
         }
+        let tag = text.to_ascii_lowercase();
         let name = tag
             .trim_start_matches("</")
             .trim_start_matches('<')
@@ -1657,6 +1675,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn editing_a_cell_keeps_breaks_atomic_even_inside_revealed_markup() {
+        for tag in ["<br/>", "<BR>", "<br />"] {
+            let source = format!("甲{tag}乙");
+            let start = "甲".len();
+            let end = start + tag.len();
+            for cursor in start..=end {
+                let p = Projection::inline(&source).reveal_inline(&source, cursor);
+                assert_eq!(p.rich.text, "甲\n乙");
+                assert_eq!(p.display_to_source(start + 1), end);
+                assert_eq!(p.grapheme_deletion(end, true), Some(start..end));
+            }
+        }
+        let source = "**a<br/>`<br/>` _b_**";
+        let p = Projection::inline(source).reveal_inline(source, 3);
+        assert_eq!(p.rich.text, "**a\n`<br/>` _b_**");
+        assert!(
+            p.rich
+                .spans
+                .iter()
+                .any(|span| span.style == Style::Italic && &p.rich.text[span.bytes.clone()] == "b")
+        );
+        let link = "[a<br/>b](url)";
+        let p = Projection::inline(link).reveal_inline(link, 2);
+        assert_eq!(&p.rich.text[p.links[0].display.clone()], "[a\nb](url)");
     }
 
     #[test]

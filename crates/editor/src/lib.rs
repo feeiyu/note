@@ -1019,6 +1019,7 @@ impl Editor {
         self.scrollbar_drag = None;
         self.table_scroll.invalidate();
         self.table_resize.cancel_pointer();
+        self.table_interaction.clear_selection();
         self.publish_embedded();
         self.vim_yank = None;
         self.reconcile_preview_edit();

@@ -4,7 +4,7 @@ use crate::formatting::Paragraph;
 use crate::insertion::Block;
 use gpui::prelude::*;
 use i18n::t;
-use language::{Alignment, TableAction, TableInfo};
+use language::{Alignment, TableAction, TableInfo, TableRect};
 
 pub(crate) const TABLE_HANDLE_HEIGHT: f32 = 16.;
 const TABLE_TOOLBAR_DELAY: Duration = Duration::from_millis(200);
@@ -36,7 +36,7 @@ enum MenuGroup {
     Format,
     Paragraph,
     Insert,
-    Table,
+    Table(Option<&'static toolbar::Item>),
 }
 
 #[derive(Clone, Copy)]
@@ -155,52 +155,57 @@ fn group_items(group: MenuGroup) -> Vec<MenuItem> {
                 Command::InsertBlock(Block::Code),
             ),
         ],
-        MenuGroup::Table => [
-            (
-                t!("editor.row_above"),
-                Icon::InsertAbove,
-                TableAction::InsertRowBefore,
-            ),
-            (
-                t!("editor.row_below"),
-                Icon::InsertBelow,
-                TableAction::InsertRow,
-            ),
-            (t!("editor.delete_row"), Icon::Trash, TableAction::DeleteRow),
-            (
-                t!("editor.column_left"),
-                Icon::InsertLeft,
-                TableAction::InsertColumnBefore,
-            ),
-            (
-                t!("editor.column_right"),
-                Icon::InsertRight,
-                TableAction::InsertColumn,
-            ),
-            (
-                t!("editor.delete_column"),
-                Icon::Trash,
-                TableAction::DeleteColumn,
-            ),
-            (
-                t!("editor.align_left"),
-                Icon::AlignLeft,
-                TableAction::Align(Alignment::Left),
-            ),
-            (
-                t!("editor.align_center"),
-                Icon::AlignCenter,
-                TableAction::Align(Alignment::Center),
-            ),
-            (
-                t!("editor.align_right"),
-                Icon::AlignRight,
-                TableAction::Align(Alignment::Right),
-            ),
-        ]
-        .into_iter()
-        .map(|(label, icon, action)| command(label, icon, Command::Table(action)))
-        .collect(),
+        MenuGroup::Table(tool) => tool
+            .into_iter()
+            .map(|tool| command(t!(tool.label), tool.icon, tool.command))
+            .chain(
+                [
+                    (
+                        t!("editor.row_above"),
+                        Icon::InsertAbove,
+                        TableAction::InsertRowBefore,
+                    ),
+                    (
+                        t!("editor.row_below"),
+                        Icon::InsertBelow,
+                        TableAction::InsertRow,
+                    ),
+                    (t!("editor.delete_row"), Icon::Trash, TableAction::DeleteRow),
+                    (
+                        t!("editor.column_left"),
+                        Icon::InsertLeft,
+                        TableAction::InsertColumnBefore,
+                    ),
+                    (
+                        t!("editor.column_right"),
+                        Icon::InsertRight,
+                        TableAction::InsertColumn,
+                    ),
+                    (
+                        t!("editor.delete_column"),
+                        Icon::Trash,
+                        TableAction::DeleteColumn,
+                    ),
+                    (
+                        t!("editor.align_left"),
+                        Icon::AlignLeft,
+                        TableAction::Align(Alignment::Left),
+                    ),
+                    (
+                        t!("editor.align_center"),
+                        Icon::AlignCenter,
+                        TableAction::Align(Alignment::Center),
+                    ),
+                    (
+                        t!("editor.align_right"),
+                        Icon::AlignRight,
+                        TableAction::Align(Alignment::Right),
+                    ),
+                ]
+                .into_iter()
+                .map(|(label, icon, action)| command(label, icon, Command::Table(action))),
+            )
+            .collect(),
     }
 }
 
@@ -266,6 +271,7 @@ pub(super) struct TableInteraction {
     hover: Option<TableHover>,
     toolbar_delay: Option<Task<()>>,
     selection: Option<TableSelection>,
+    pub(super) cells: Option<table::CellSelection>,
 }
 
 struct TableSelection {
@@ -322,11 +328,14 @@ impl TableInteraction {
     }
 
     pub(super) fn has_selection(&self) -> bool {
-        self.selection.is_some()
+        self.selection.is_some() || self.cells.is_some()
     }
 
     pub(super) fn clear_selection(&mut self) -> bool {
-        self.selection.take().is_some()
+        let had_selection = self.has_selection();
+        self.selection = None;
+        self.cells = None;
+        had_selection
     }
 
     pub(super) fn is_dragging(&self) -> bool {
@@ -384,6 +393,7 @@ pub enum Command {
     Code,
     Heading(usize),
     InsertTable,
+    MergeCells,
     InsertBlock(Block),
     Table(TableAction),
 }
@@ -494,7 +504,7 @@ impl Editor {
             items.push((
                 t!("editor.table_actions"),
                 Icon::Table,
-                MenuAction::Group(MenuGroup::Table),
+                MenuAction::Group(MenuGroup::Table(self.table_cell_tool())),
             ));
         }
         items
@@ -525,6 +535,7 @@ impl Editor {
                     | Command::Code
                     | Command::Heading(_)
                     | Command::InsertTable
+                    | Command::MergeCells
                     | Command::InsertBlock(_)
                     | Command::Table(_)
             )
@@ -561,6 +572,7 @@ impl Editor {
                 self.finish_vim_change();
                 self.history_step(matches!(command, Command::Redo), false, cx);
             }
+            Command::Copy if self.copy_table(cx) => {}
             Command::Copy | Command::Cut => {
                 self.copy_cursors(cx);
                 if matches!(command, Command::Cut) {
@@ -572,8 +584,8 @@ impl Editor {
                 }
             }
             Command::Paste => {
-                if let Some(item) = cx.read_from_clipboard() {
-                    self.paste_clipboard(item, cx);
+                if let Some((item, html)) = image_paste::read_clipboard(cx) {
+                    self.paste_with_html(item, html, cx);
                 }
             }
             Command::PastePlainText => {
@@ -610,6 +622,11 @@ impl Editor {
             Command::Code => self.format_inline("`", cx),
             Command::Heading(level) => self.set_heading(level, cx),
             Command::InsertTable => self.open_table_picker(cx),
+            Command::MergeCells => {
+                if let Some(action @ TableAction::Merge(_)) = self.cell_span_action() {
+                    self.table_action(action, cx);
+                }
+            }
             Command::InsertBlock(block) => self.insert_block(block, cx),
             Command::Table(action) => self.table_action(action, cx),
         }
@@ -637,7 +654,15 @@ impl Editor {
             let image = self
                 .image_action_at(position)
                 .filter(|action| action.available(settings::get(cx)));
-            if let Some(hit) = self.mouse_hit(position) {
+            let inside = self.hit_row(position).is_some_and(|item| {
+                item.bounds.contains(&position)
+                    && item
+                        .table
+                        .as_ref()
+                        .is_some_and(|(table, col)| self.table_cell_selected(table, item.row, *col))
+            });
+            if !inside && let Some(hit) = self.mouse_hit(position) {
+                self.table_interaction.clear_selection();
                 let selection = self.selection();
                 if selection.is_empty()
                     || hit.insertion < selection.start
@@ -1244,19 +1269,63 @@ impl Editor {
         self.table_interaction.clear_hover();
     }
 
+    /// Use the same complete rectangle for paint, right-click and copy.
+    pub(super) fn table_selection_range(&self) -> Option<(&TableInfo, TableRect)> {
+        if let Some(cells) = self.selected_table_cells() {
+            return Some((&cells.table, cells.rect));
+        }
+        let target = &self.table_interaction.selection.as_ref()?.target;
+        if target.revision != self.buffer.snapshot().revision {
+            return None;
+        }
+        let mut rect = target.table.rect();
+        match target.axis {
+            Axis::Column => {
+                rect.left = target.column;
+                rect.right = target.column;
+            }
+            Axis::Row => {
+                rect.top = target.row;
+                rect.bottom = target.row;
+            }
+        }
+        Some((&target.table, self.table_spans(&target.table).expand(rect)))
+    }
+
     pub(crate) fn table_cell_selected(&self, table: &TableInfo, row: usize, column: usize) -> bool {
-        self.table_interaction
-            .selection
-            .as_ref()
-            .is_some_and(|selection| {
-                let selected = &selection.target;
-                selected.revision == self.buffer.snapshot().revision
-                    && &selected.table == table
-                    && match selected.axis {
-                        Axis::Row => row == selected.row,
-                        Axis::Column => column == selected.column,
-                    }
-            })
+        self.table_selection_range()
+            .is_some_and(|(selected, rect)| table == selected && rect.contains(row, column))
+    }
+
+    fn table_copy_range(&self) -> Option<(TableInfo, TableRect)> {
+        if self.source_mode || self.has_multi_cursor() || !self.is_markdown() {
+            return None;
+        }
+        if let Some((table, rect)) = self.table_selection_range() {
+            return Some((table.clone(), rect));
+        }
+        let rope = self.buffer.rope();
+        let selected = self.selection();
+        let table = self.table_at(rope.char_to_line(selected.start))?;
+        let rect = table.rect();
+        if selected.start != rope.line_to_char(rect.top)
+            || !(self.line_end(table.lines.end - 1)..=rope.line_to_char(table.lines.end))
+                .contains(&selected.end)
+        {
+            return None;
+        }
+        Some((table, rect))
+    }
+
+    pub(super) fn copy_table(&self, cx: &mut Context<Self>) -> bool {
+        let Some((table, rect)) = self.table_copy_range() else {
+            return false;
+        };
+        let Some((html, text)) = table.clipboard(&self.buffer.snapshot(), rect) else {
+            return false;
+        };
+        ui::copy_html(html, text, cx);
+        true
     }
 
     pub(crate) fn table_grip_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1674,6 +1743,108 @@ mod tests {
             super::toolbar_placement(pane, point(px(20.), px(-1.)), px(24.), 1., content(1.))
                 .is_none()
         );
+    }
+
+    #[gpui::test]
+    fn drag_copy_merge_hit_split_and_undo(cx: &mut TestAppContext) {
+        use super::{Command, MenuAction, MenuGroup, TableAction};
+        use gpui::MouseButton;
+        cx.update(theme::init);
+        let source = "| H | V | W |\n| --- | --- | --- |\n| a | b | e |\n| c | d | f |\n";
+        let (editor, visual) = cx.add_window_view(|window, cx| {
+            let editor = Editor::with_contents(None, source, cx);
+            window.focus(&editor.focus, cx);
+            editor
+        });
+        visual.simulate_resize(size(px(1000.), px(700.)));
+        let [start, end] = editor.read_with(visual, |e, _| {
+            ["d", "a"].map(|s| {
+                e.painted
+                    .iter()
+                    .find(|p| p.projection.rich.text == s)
+                    .unwrap()
+                    .bounds
+                    .center()
+            })
+        });
+        visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        let head = editor.read_with(visual, |e, _| e.cursor);
+        visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        editor.read_with(visual, |e, _| {
+            assert_eq!((e.cursor, e.anchor), (head, head));
+            assert_eq!(head, e.hit_test(end).unwrap());
+        });
+        visual.simulate_keystrokes("ctrl-c");
+        visual.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "a\tb\r\nc\td"
+            )
+        });
+        for split in [false, true] {
+            visual.simulate_mouse_down(end, MouseButton::Right, Default::default());
+            visual.simulate_mouse_up(end, MouseButton::Right, Default::default());
+            let index = editor.read_with(visual, |e, _| {
+                let items = e.menu_items();
+                let is_cell_tool = |item: &super::MenuItem| {
+                    matches!(
+                        item.2,
+                        MenuAction::Command(
+                            Command::MergeCells | Command::Table(TableAction::Split)
+                        )
+                    )
+                };
+                assert!(!items.iter().any(is_cell_tool));
+                let (index, group) = items
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, item)| match item.2 {
+                        MenuAction::Group(group @ MenuGroup::Table(_)) => Some((index, group)),
+                        _ => None,
+                    })
+                    .unwrap();
+                let children = super::group_items(group);
+                assert!(is_cell_tool(&children[0]));
+                assert_eq!(
+                    children[0].1,
+                    if split {
+                        ui::Icon::SplitCells
+                    } else {
+                        ui::Icon::MergeCells
+                    }
+                );
+                index
+            });
+            for _ in 0..index {
+                visual.simulate_keystrokes("down");
+            }
+            visual.simulate_keystrokes("right enter");
+            editor.read_with(visual, |e, _| {
+                let merged = e.painted.iter().find(|p| p.row == 2).unwrap();
+                assert_eq!(merged.projection.rich.text, "a\nb\nc\nd");
+                assert_eq!(merged.merged.is_some(), !split);
+                if !split {
+                    assert!(merged.bounds.contains(&start));
+                    let hit = e.hit_test(start).unwrap();
+                    let (table, cell) = e.cell_at(hit).unwrap();
+                    assert_eq!((cell.row, cell.column), (2, 0));
+                    assert_eq!(
+                        e.table_arrow_cell(&table, &cell, true, false)
+                            .unwrap()
+                            .column,
+                        2
+                    );
+                    assert!(e.table_arrow_cell(&table, &cell, true, true).is_none());
+                }
+            });
+        }
+        editor.update(visual, |e, cx| {
+            assert!(e.history_step(false, false, cx));
+            assert!(e.buffer.rope().to_string().contains("| ^ | ^ | f |"));
+            assert!(e.history_step(false, false, cx));
+            assert_eq!(e.buffer.rope().to_string(), source);
+        });
     }
 
     #[gpui::test]

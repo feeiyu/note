@@ -541,9 +541,14 @@ impl Editor {
         if let Some(table) = self.table_at(row)
             && row == table.delimiter_row()
         {
+            let first = self.table_spans(&table).get(table.lines.start, 0);
             return table
                 .cells(&self.buffer.snapshot(), table.lines.start)
-                .and_then(|cells| cells.first().map(|c| rope.byte_to_char(c.bytes.start)))
+                .and_then(|cells| {
+                    cells
+                        .get(first.column)
+                        .map(|c| rope.byte_to_char(c.bytes.start))
+                })
                 .unwrap_or(position);
         }
         let (start, projection) = self.project_position_with_caret(position, position);

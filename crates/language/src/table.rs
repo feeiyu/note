@@ -3,6 +3,11 @@
 use crate::Snapshot;
 use std::ops::Range;
 
+mod clipboard;
+mod spans;
+pub use clipboard::table_from_html;
+pub use spans::{TableRect, TableSpan, TableSpans};
+
 pub const MAX_TABLE_COLUMNS: usize = 64;
 pub const MAX_TABLE_EDIT_ROWS: usize = 4096;
 pub const MAX_TABLE_LINE_BYTES: usize = 64 * 1024;
@@ -42,6 +47,8 @@ pub struct TableCell {
 
 #[derive(Clone, Copy)]
 pub enum TableAction {
+    Merge(TableRect),
+    Split,
     InsertRowBefore,
     InsertRow,
     DeleteRow,
@@ -183,7 +190,7 @@ fn tsv_cell(input: &mut &str) -> Option<String> {
         let end = input.find(['\t', '\r', '\n']).unwrap_or(input.len());
         let cell = &input[..end];
         *input = &input[end..];
-        return Some(escape_cell_input(cell));
+        return Some(clipboard::spreadsheet_value(cell));
     };
     let mut cell = String::new();
     loop {
@@ -194,7 +201,7 @@ fn tsv_cell(input: &mut &str) -> Option<String> {
             rest = next;
         } else {
             *input = after;
-            return Some(escape_cell_input(&cell));
+            return Some(clipboard::spreadsheet_value(&cell));
         }
     }
 }
@@ -374,8 +381,23 @@ impl TableInfo {
         if !self.is_complete(snapshot) {
             return Err("表格索引不完整，请等待解析完成或切换源码模式");
         }
-        if !self.lines.contains(&row) || column >= self.alignments.len() {
+        if !self.lines.contains(&row)
+            || row == self.delimiter_row()
+            || column >= self.alignments.len()
+        {
             return Err("表格位置无效");
+        }
+        let spans = self.spans(snapshot);
+        match action {
+            TableAction::Merge(rect) => return self.edit_span(snapshot, &spans, rect, true),
+            TableAction::Split => {
+                let span = spans.get(row, column);
+                return self.edit_span(snapshot, &spans, span.rect, false);
+            }
+            _ if spans.would_break(row, column, action) => {
+                return Err("此操作会破坏合并单元格，请先拆分");
+            }
+            _ => {}
         }
         let eol = self.eol(snapshot);
         let columns = self.alignments.len();
@@ -605,6 +627,97 @@ mod tests {
         assert_eq!(table_cells("a | b").unwrap(), [0..1, 4..5]);
         assert_eq!(escape_cell_input("a|b\nc\\d"), r"a\|b<br/>c\\d");
         assert_eq!(escape_cell_input("a\r\nb\rc"), "a<br/>b<br/>c");
+    }
+
+    #[test]
+    fn spans_resolve_directions_rectangles_and_literals() {
+        let s = snapshot(
+            "| > | 标题 | < | D |\n| --- | --- | --- | --- |\n| ^ | ^ | ^ | d |\n| a | < | b | < |\n| ^ | c | ^ | < |\n| \\> | \\< | \\^ | `^` |",
+        );
+        let table = TableInfo::discover(&s, 2).unwrap();
+        let spans = table.spans(&s);
+        assert_eq!(spans.get(2, 0).owner(), (0, 1));
+        assert_eq!(
+            spans.get(0, 2).rect,
+            TableRect {
+                top: 0,
+                bottom: 2,
+                left: 0,
+                right: 2
+            }
+        );
+        assert_eq!(spans.get(4, 3).owner(), (3, 2));
+        assert_eq!(spans.get(4, 0).owner(), (4, 0)); // not an L
+        for col in 0..4 {
+            assert!(!spans.get(5, col).rect.merged());
+        }
+        assert!(table.edit(&s, 2, 0, TableAction::DeleteRow).is_err());
+        assert!(table.edit(&s, 0, 0, TableAction::InsertColumn).is_err());
+        assert!(table.edit(&s, 5, 0, TableAction::InsertRow).is_ok());
+    }
+
+    #[test]
+    fn merging_preserves_source_content_crlf_and_trailing_cells() {
+        let s = snapshot(
+            "before\r\n| A | B | C |\r\n| --- | --- | --- |\r\n| **甲** |  | 1 |\r\n| c\\|d | e | 2 | extra |",
+        );
+        let table = TableInfo::discover(&s, 3).unwrap();
+        let rect = TableRect {
+            top: 3,
+            bottom: 4,
+            left: 0,
+            right: 1,
+        };
+        let merged = table.edit(&s, 3, 0, TableAction::Merge(rect)).unwrap();
+        assert_eq!(
+            merged.text,
+            "| **甲**<br/>c\\|d<br/>e | < | 1 |\r\n| ^ | ^ | 2 | extra |"
+        );
+        let after = snapshot(&format!(
+            "{}{}",
+            s.rope.byte_slice(..merged.bytes.start),
+            merged.text
+        ));
+        let split = table.edit(&after, 4, 1, TableAction::Split).unwrap();
+        assert_eq!(
+            split.text,
+            "| **甲**<br/>c\\|d<br/>e |  | 1 |\r\n|  |  | 2 | extra |"
+        );
+    }
+
+    #[test]
+    fn excel_html_round_trip_preserves_grid_and_quotes_plain_text() {
+        let input = r#"Version:1.0
+            <html><body><!--StartFragment--><TABLE>
+            <tr><th colspan=2 rowspan='2'>甲 &amp; 乙</th><th>C</th></tr>
+            <tr><td><span>1|2</span><br>3</td></tr>
+            <tr><td colspan="2">合并</td><td>&lt;</td></tr>
+            <tr height=0 style="display: none"><td></td><td></td><td></td></tr>
+            </TABLE><!--EndFragment--></body></html>"#;
+        let md = table_from_html(input, "\n").unwrap();
+        assert_eq!(
+            md,
+            "| 甲 & 乙 | < | C |\n| --- | --- | --- |\n| ^ | ^ | 1\\|2<br/>3 |\n| 合并 | < | \\< |\n"
+        );
+        let s = snapshot(&md);
+        let table = TableInfo::discover(&s, 0).unwrap();
+        let (html, text) = table.clipboard(&s, table.rect()).unwrap();
+        assert_eq!(text, "甲 & 乙\t\tC\r\n\t\t\"1|2\n3\"\r\n合并\t\t<");
+        assert!(html.contains("colspan=\"2\" rowspan=\"2\">甲 &amp; 乙"));
+        assert_eq!(table_from_html(&html, "\n"), Some(md));
+        assert_eq!(
+            table_from_tsv("a\t<\n^\t>", "\n").unwrap(),
+            "| a | \\< |\n| --- | --- |\n| \\^ | \\> |\n"
+        );
+        for bad in [
+            "<table><tr><td rowspan=3>X</td><td>Y</td></tr></table>",
+            "<table><tr><td colspan=99999>X</td></tr></table>",
+            "<table><tr><td>A</td><td>B</td></tr><tr><td>C</td></tr></table>",
+            "<table><tr><td>A</td><td>B</td></tr>",
+            "<p>before</p><table><tr><td>A</td><td>B</td></tr></table>",
+        ] {
+            assert!(table_from_html(bad, "\n").is_none());
+        }
     }
 
     #[test]

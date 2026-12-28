@@ -2,7 +2,7 @@ use super::*;
 use crate::markdown_layout::{TaskCheckbox, alert_icon_width};
 use editor_layout::{TextLayout, paint_selection_row};
 use gpui::prelude::*;
-use language::{Alignment, Projection, ROW_CHARS, RichLine, TableInfo};
+use language::{Alignment, Projection, ROW_CHARS, RichLine, TableInfo, TableRect};
 
 const DIAGRAM_FOOTER_GAP: f32 = 8.;
 
@@ -16,12 +16,48 @@ pub(super) fn visible_tables(
     .filter_map(|group| {
         let first = group.first()?;
         let (table, _) = first.table.as_ref()?;
-        Some((table.lines.start, first.bounds.union(&group.last()?.bounds)))
+        Some((
+            table.lines.start,
+            group
+                .iter()
+                .fold(first.bounds, |b, item| b.union(&item.bounds)),
+        ))
     })
 }
 
 pub(super) fn formula_selection_outline(bounds: Bounds<Pixels>, theme: &theme::Theme) -> PaintQuad {
     outline(bounds, rgb(theme.accent), BorderStyle::Solid)
+}
+
+fn table_selection_quad(
+    bounds: Bounds<Pixels>,
+    cell: TableRect,
+    selection: TableRect,
+    active: bool,
+    theme: &theme::Theme,
+) -> PaintQuad {
+    // Use logical edges, not clipped bounds: scrolling must not create a
+    // border in the middle of a selection or through a merged cell.
+    let edge = |outer| if outer { px(2.) } else { px(0.) };
+    let background = if active {
+        let mut accent = Hsla::from(rgb(theme.accent));
+        // Keep the hue distinct from the gray selection without washing
+        // out light text when the theme uses a bright accent on dark paper.
+        if theme.is_dark {
+            accent.l = accent.l.min(0.42);
+        }
+        accent.opacity(0.40)
+    } else {
+        Hsla::from(rgb(theme.editor_text)).grayscale().opacity(0.13)
+    };
+    fill(bounds, background)
+        .border_widths(Edges {
+            top: edge(cell.top == selection.top),
+            bottom: edge(cell.bottom == selection.bottom),
+            left: edge(cell.left == selection.left),
+            right: edge(cell.right == selection.right),
+        })
+        .border_color(rgb(theme.accent))
 }
 
 pub(crate) fn block_corners(first: bool, last: bool) -> gpui::Corners<Pixels> {
@@ -142,6 +178,7 @@ pub(crate) struct PaintedRow {
     pub row: usize,
     pub column: usize,
     pub table: Option<(TableInfo, usize)>,
+    pub merged: Option<(language::TableRect, Pixels)>,
     pub diagram: Option<crate::mermaid::DiagramPaint>,
     pub image: Option<crate::images::ImagePaint>,
     pub(super) toc: Option<Box<crate::toc::Toc>>,
@@ -853,6 +890,9 @@ impl Editor {
         let mut ordered_marker_widths = markdown_layout::MarkerWidths::default();
         let mut table: Option<TableInfo> = None;
         let mut table_widths = Vec::new();
+        let mut spans = Arc::new(language::TableSpans::default());
+        // Index and minimum per-row height of each visible vertical span.
+        let mut continuing = Vec::new();
         let mut horizontal = px(0.);
         let mut mermaid: Option<::mermaid::Diagram> = None;
         let mut checked_formula_until = 0;
@@ -998,6 +1038,7 @@ impl Editor {
                         row: lines.start,
                         column: 0,
                         table: None,
+                        merged: None,
                         diagram: diagram_preview,
                         image: None,
                         toc: None,
@@ -1035,6 +1076,8 @@ impl Editor {
                         self.set_table_offset(info.lines.start, px(0.));
                     }
                     if let Some(info) = &table {
+                        spans = self.table_spans(info);
+                        continuing = vec![None; table_widths.len()];
                         horizontal = self.layout_table_offset(
                             info.lines.start,
                             table_widths.iter().copied().sum(),
@@ -1063,29 +1106,68 @@ impl Editor {
                         let mut x = bounds.left() + left - horizontal;
                         let mut items = Vec::new();
                         let mut height = px(2. * crate::table::CELL_PADDING_Y);
-                        for (index, &cell_width) in table_widths.iter().enumerate() {
+                        for index in 0..table_widths.len() {
+                            let span = spans.get(row, index);
+                            let rect = span.rect;
+                            if index != rect.left {
+                                continue;
+                            }
+                            let cell_width: Pixels =
+                                table_widths[index..=rect.right].iter().copied().sum();
+                            if row > rect.top
+                                && let Some((id, minimum)) = continuing[index]
+                            {
+                                items.push(id);
+                                height = height.max(minimum);
+                                x += cell_width;
+                                continue;
+                            }
+                            // Scrolling can start inside a span. Recover just its owner,
+                            // rather than laying out all preceding rows in the table.
+                            let (owner_row, owner_col) = span.owner();
+                            let owner_cells = (row != owner_row)
+                                .then(|| info.cells(&snapshot, owner_row))
+                                .flatten();
+                            let top = if row == owner_row {
+                                y
+                            } else {
+                                y - px((self.scroll_heights.prefix(row)
+                                    - self.scroll_heights.prefix(owner_row))
+                                    as f32)
+                            };
                             let (source, projection, layout) = self.layout_table_cell(
-                                cells.get(index),
-                                (row, index),
+                                owner_cells.as_ref().unwrap_or(&cells).get(owner_col),
+                                span.owner(),
                                 info,
                                 cell_width - px(2. * crate::table::CELL_PADDING_X),
                                 window,
                                 theme,
                             );
-                            let mut cell =
-                                PaintedRow::cell(row, index, info, projection, layout, cell_width);
-                            height = height.max(cell.bounds.size.height);
-                            cell.origin += point(x, y);
-                            cell.bounds.origin = point(x, y);
+                            let mut cell = PaintedRow::cell(
+                                owner_row, owner_col, info, projection, layout, cell_width,
+                            );
+                            let mut minimum = cell.bounds.size.height;
+                            if rect.merged() {
+                                cell.merged = Some((rect, table_widths[rect.right]));
+                                let rows = info.visible_rows(rect);
+                                minimum = (minimum / rows as f32)
+                                    .max(px(cell.layout.line_height()
+                                        + 2. * crate::table::CELL_PADDING_Y));
+                                continuing[index] = Some((result.len(), minimum));
+                            }
+                            height = height.max(minimum);
+                            cell.origin += point(x, top);
+                            cell.bounds.origin = point(x, top);
                             cell.leading_gap = leading_gap;
                             cell.source_byte = source.start;
                             cell.source_end = source.end;
-                            items.push(cell);
+                            items.push(result.len());
+                            result.push(cell);
                             x += cell_width;
                         }
-                        for mut item in items {
-                            item.bounds.size.height = height;
-                            result.push(item);
+                        for id in items {
+                            let item = &mut result[id];
+                            item.bounds.size.height = y + height - item.bounds.top();
                         }
                         self.record_height(row, 0, f32::from(height + leading_gap), 1);
                         #[cfg(any(test, feature = "benchmarks"))]
@@ -1334,6 +1416,7 @@ impl Editor {
                 row,
                 column,
                 table: None,
+                merged: None,
                 diagram,
                 image,
                 toc,
@@ -1698,7 +1781,11 @@ impl Editor {
         let caret_byte = self.buffer.rope().char_to_byte(self.cursor);
         let rope = self.buffer.rope();
         let selection = self.selection();
-        let selected_bytes = rope.char_to_byte(selection.start)..rope.char_to_byte(selection.end);
+        let selected_bytes = if self.selected_table_cells().is_some() {
+            0..0
+        } else {
+            rope.char_to_byte(selection.start)..rope.char_to_byte(selection.end)
+        };
         let marked = self
             .marked
             .as_ref()
@@ -1780,6 +1867,7 @@ impl Editor {
                 .then_some((bounds, clip, block_content))
         };
         let (position, caret_clip, caret_size, block_content) = caret_item
+            .filter(|_| self.cell_block().is_none())
             .map(|index| &painted[index])
             .filter(|item| item.shows_text_caret(block))
             .filter(|_| self.selected_code_block().is_none())
@@ -1861,6 +1949,7 @@ impl Editor {
         // Compact carets never contain rules or nonempty selections.
         let additional = self.explicit_cursors();
         let additional_marks = self.additional_marks();
+        let table_selection = self.table_selection_range();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (index, item) in painted.iter().enumerate() {
                 // Offscreen columns still determine row height and navigation,
@@ -2034,9 +2123,29 @@ impl Editor {
                                     .partition_point(|cursor| cursor.range.start <= source.end)]
                         });
                         if let Some((table, column)) = &item.table
-                            && self.table_cell_selected(table, item.row, *column)
+                            && let Some((selected, rect)) = table_selection
+                            && table == selected
+                            && rect.contains(item.row, *column)
                         {
-                            window.paint_quad(fill(item.bounds, rgba(theme.selection)));
+                            let cell = item.merged.map_or(
+                                TableRect {
+                                    top: item.row,
+                                    bottom: item.row,
+                                    left: *column,
+                                    right: *column,
+                                },
+                                |(rect, _)| rect,
+                            );
+                            let active = self
+                                .selected_table_cells()
+                                .is_some_and(|cells| cells.active(cell));
+                            window.paint_quad(table_selection_quad(
+                                item.bounds,
+                                cell,
+                                rect,
+                                active,
+                                theme,
+                            ));
                         }
                         let selected = projection.source_to_display(
                             selected_bytes.start.saturating_sub(item.source_byte),
@@ -2348,6 +2457,8 @@ impl Editor {
         {
             self.painted = self.layout_surface(bounds, window, cx);
         }
+        // Snapshot before begin_table_drag clears the previous cell selection.
+        let table_reveal = self.table_reveal_byte(self.cursor);
         if self.begin_table_resize(event, cx) || self.begin_table_drag(event.position, cx) {
             window.focus(&self.focus, cx);
             cx.stop_propagation();
@@ -2371,7 +2482,7 @@ impl Editor {
                 && self.multi_click(event.position, event.click_count, event.modifiers.shift, cx)
             {
             } else if let Some(hit) = self.mouse_hit(event.position) {
-                self.begin_mouse_selection(hit, event.modifiers.shift, cx);
+                self.begin_mouse_selection(hit, event.modifiers.shift, table_reveal, cx);
             }
             cx.stop_propagation();
             return;
@@ -2465,7 +2576,7 @@ impl Editor {
             return;
         }
         if let Some(hit) = self.mouse_hit(event.position) {
-            self.begin_mouse_selection(hit, event.modifiers.shift, cx);
+            self.begin_mouse_selection(hit, event.modifiers.shift, table_reveal, cx);
         }
     }
 }
@@ -2736,8 +2847,8 @@ impl Render for Editor {
                                             )
                                             .on_mouse_up_out(
                                                 MouseButton::Left,
-                                                cx.listener(|editor, _, _, cx| {
-                                                    editor.selection_drag = None;
+                                                cx.listener(|editor, event: &MouseUpEvent, _, cx| {
+                                                    editor.finish_mouse_selection(event.position, cx);
                                                     editor.table_interaction.cancel_drag();
                                                     cx.notify();
                                                 }),
@@ -4623,6 +4734,55 @@ mod tests {
                     assert!(rows[0].selection_background(&(0..0)).is_empty());
                 });
             }
+        }
+    }
+
+    #[test]
+    fn cell_selection_marks_only_the_perimeter_and_shades_the_active_cell() {
+        use language::TableRect;
+        let rect = TableRect {
+            top: 2,
+            bottom: 5,
+            left: 0,
+            right: 3,
+        };
+        // A merged top-left corner, an interior cell, and the active bottom-right corner.
+        let merged = TableRect {
+            bottom: 3,
+            right: 1,
+            ..rect
+        };
+        let inner = TableRect {
+            top: 4,
+            bottom: 4,
+            left: 2,
+            right: 2,
+        };
+        let last = TableRect {
+            top: 5,
+            left: 3,
+            ..rect
+        };
+        for theme in [&theme::LIGHT, &theme::DARK] {
+            let paint = |cell, active| {
+                super::table_selection_quad(Bounds::default(), cell, rect, active, theme)
+            };
+            let first = paint(merged, false).border_widths;
+            assert_eq!((first.top, first.left), (px(2.), px(2.)));
+            assert_eq!((first.bottom, first.right), (px(0.), px(0.)));
+            assert_eq!(paint(inner, true).border_widths, gpui::Edges::default());
+            let active = paint(last, true);
+            let normal = paint(last, false);
+            let edges = active.border_widths;
+            assert_eq!((edges.top, edges.left), (px(0.), px(0.)));
+            assert_eq!((edges.bottom, edges.right), (px(2.), px(2.)));
+            assert_eq!(edges, normal.border_widths);
+            let active = active.background.as_solid().unwrap();
+            let normal = normal.background.as_solid().unwrap();
+            assert_eq!(normal.s, 0.);
+            assert_eq!(active.h, gpui::Hsla::from(gpui::rgb(theme.accent)).h);
+            assert!(active.s > 0.);
+            assert!(active.a > normal.a && normal.a > 0.);
         }
     }
 

@@ -141,7 +141,11 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
-        if self.table_interaction.clear_selection() {
+        if self.context_menu.is_none()
+            && !((key.modifiers.control || key.modifiers.platform) && key.key == "c")
+            && !(key.modifiers.control && key.key == "m")
+            && self.table_interaction.clear_selection()
+        {
             cx.notify();
             if key.key == "escape" {
                 self.table_interaction.clear_hover();

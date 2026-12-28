@@ -141,7 +141,7 @@ impl<'a> MarkdownRenderer<'a> {
         // Each shared edge is painted once, not on both adjacent cells.
         // In horizontal-only mode, omit the outer bottom edge,
         // including a header-only table with no body rows.
-        let last = item.row + 1 == table.lines.end
+        let last = item.merged.map_or(item.row, |(rect, _)| rect.bottom) + 1 == table.lines.end
             || (header && table.lines.end == table.delimiter_row() + 1);
         if vertical_borders || !last {
             let thickness = px(if header && !vertical_borders { 2. } else { 1. });
@@ -160,7 +160,7 @@ impl<'a> MarkdownRenderer<'a> {
             ));
         }
         if vertical_borders {
-            if *column == 0 {
+            if item.merged.map_or(*column, |(rect, _)| rect.left) == 0 {
                 window.paint_quad(fill(
                     Bounds::new(item.bounds.origin, size(px(1.), item.bounds.size.height)),
                     color,
@@ -455,6 +455,7 @@ impl PaintedRow {
             source_end: 0,
             column: 0,
             table: None,
+            merged: None,
             diagram: None,
             image: None,
             toc: None,

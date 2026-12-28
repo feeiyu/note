@@ -66,12 +66,12 @@ fn content_size(rows: Rows, window: &Window, cx: &App) -> Size<Pixels> {
     size(width, ui::scaled(height, cx))
 }
 
-struct Item {
-    label: &'static str,
-    icon: Icon,
+pub(super) struct Item {
+    pub(super) label: &'static str,
+    pub(super) icon: Icon,
     key: &'static str,
     description: &'static str,
-    command: Command,
+    pub(super) command: Command,
 }
 
 const fn item(label: &'static str, icon: Icon, key: &'static str, command: Command) -> Item {
@@ -84,7 +84,27 @@ const fn item(label: &'static str, icon: Icon, key: &'static str, command: Comma
     }
 }
 
-type Rows = &'static [&'static [Item]];
+type Rows<'a> = &'a [&'static [Item]];
+
+const MERGE_CELLS: Item = Item {
+    description: "editor.merge_cells_description",
+    ..item(
+        "editor.merge_cells",
+        Icon::MergeCells,
+        "g",
+        Command::MergeCells,
+    )
+};
+
+const SPLIT_CELLS: Item = Item {
+    description: "editor.split_cells_description",
+    ..item(
+        "editor.split_cells",
+        Icon::SplitCells,
+        "u",
+        Command::Table(language::TableAction::Split),
+    )
+};
 
 const ROWS: Rows = &[
     &[
@@ -176,7 +196,7 @@ const ROWS: Rows = &[
     }],
 ];
 
-fn visible_rows(show_comment: bool) -> Rows {
+fn visible_rows(show_comment: bool) -> Rows<'static> {
     if show_comment {
         ROWS
     } else {
@@ -230,12 +250,25 @@ fn next_item(rows: Rows, (row, col): (usize, usize), key: &str, shift: bool) -> 
 }
 
 impl Editor {
-    fn format_toolbar_rows(&self) -> Rows {
-        visible_rows(self.comment_selection_chars().is_some())
+    /// The table submenu and the formatting palette offer the same action.
+    pub(super) fn table_cell_tool(&self) -> Option<&'static Item> {
+        match self.cell_span_action()? {
+            language::TableAction::Merge(_) => Some(&MERGE_CELLS),
+            language::TableAction::Split => Some(&SPLIT_CELLS),
+            _ => None,
+        }
+    }
+
+    fn format_toolbar_rows(&self) -> Vec<&'static [Item]> {
+        let mut rows = visible_rows(self.comment_selection_chars().is_some()).to_vec();
+        if let Some(tool) = self.table_cell_tool() {
+            rows.insert(ICON_ROWS + 1, std::slice::from_ref(tool));
+        }
+        rows
     }
 
     pub(super) fn format_toolbar_content_size(&self, window: &Window, cx: &App) -> Size<Pixels> {
-        content_size(self.format_toolbar_rows(), window, cx)
+        content_size(&self.format_toolbar_rows(), window, cx)
     }
 
     pub(super) fn dismiss_format_toolbar(&mut self, cx: &mut Context<Self>) {
@@ -288,11 +321,8 @@ impl Editor {
         if self.loading {
             return;
         }
-        let Some(item) = self
-            .format_toolbar_rows()
-            .get(row)
-            .and_then(|items| items.get(col))
-        else {
+        let rows = self.format_toolbar_rows();
+        let Some(item) = rows.get(row).and_then(|items| items.get(col)) else {
             return;
         };
         self.dismiss_format_toolbar(cx);
@@ -312,7 +342,7 @@ impl Editor {
             window.focus(&self.focus, cx);
         } else if !key.modifiers.control && !key.modifiers.platform {
             let rows = self.format_toolbar_rows();
-            let selected = self.toolbar.selected(rows);
+            let selected = self.toolbar.selected(&rows);
             if key.key == "enter" || key.key == "space" {
                 self.confirm_format_toolbar(selected, window, cx);
             } else if let Some(position) = rows.iter().enumerate().find_map(|(row, items)| {
@@ -323,7 +353,7 @@ impl Editor {
             }) {
                 self.confirm_format_toolbar(position, window, cx);
             } else {
-                self.toolbar.selected = next_item(rows, selected, &key.key, key.modifiers.shift);
+                self.toolbar.selected = next_item(&rows, selected, &key.key, key.modifiers.shift);
                 self.toolbar.scroll.scroll_to_item(self.toolbar.selected.0);
                 cx.notify();
             }
@@ -338,7 +368,7 @@ impl Editor {
         let bounds = self.format_toolbar_bounds(window, cx)?;
         let pane = self.popup_bounds()?;
         let rows = self.format_toolbar_rows();
-        let selected = self.toolbar.selected(rows);
+        let selected = self.toolbar.selected(&rows);
         let theme = theme::theme(cx);
         Some(
             self.floating_popup(

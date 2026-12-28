@@ -37,7 +37,9 @@ line or table-cell edge. In source mode the markers are ordinary characters.
 | `g a` | Select all occurrences of the current word or Visual selection. The current match stays primary. |
 | Visual `I` / `A` | Start Insert before / after each selected range, without replacing it. |
 | Visual `g I` / `g A` | Start Insert at the first nonblank character / end of each selected logical line. |
-| Normal `Tab` / `Shift+Tab` | Jump to the start of the next / previous cell in a rendered table. Wrap between rows, skip the delimiter row, and stop at the table boundary without editing. |
+| Normal or characterwise Visual `Tab` / `Shift+Tab` | Jump to the next / previous cell in a rendered table. Keep the Visual anchor, skip covered cells and the delimiter row, and stop at the table boundary without editing. |
+| Visual Block `Tab` | In a rendered table, toggle between character and cell rectangles. |
+| Normal `Ctrl+M` then `u` | Split the merged cell under the cursor, keeping its text in the top-left cell. |
 | `h j k l`, arrows | Logical lines in source mode; visible-line/code-block/table navigation in rendered mode |
 | `w b e`, `W B E` | Word start/back/end; uppercase ignores punctuation |
 | `0`, `^`, `$` | Start, first nonblank, last character of line |
@@ -76,7 +78,17 @@ Visual Line selects logical source lines, not soft-wrapped screen rows.
 `y` copies the selected range, `d` removes the selected lines, and `c` leaves
 an empty insertion line. Linewise changes preserve LF/CRLF line endings.
 
-Visual Block uses logical source rows in both editor views, not soft wraps or
+In a rendered table, press `Ctrl+Q` then `Tab` to select whole cells, or drag
+across cells with the mouse. `VISUAL BLOCK · CELL` shows the row and column
+counts. `h j k l` and the arrows move one cell per step, skipping merged spans
+and stopping at the edges. Counts work; `0` / `$` go to the first / last column,
+`gg` / `G` to the first / last row, and `o` swaps the corners. Press `m` to merge,
+`s` to split a single merged cell, or `y` to copy the grid for a spreadsheet.
+These actions return to Normal. `Ctrl+M` still opens the toolbar. `Tab` returns
+to a character block at the active cell; `Esc` or `Ctrl+Q` exits Visual Block.
+Characterwise and linewise selections never imply a cell rectangle.
+
+Character-based Visual Block uses logical source rows in both editor views, not soft wraps or
 pixel positions. Each grapheme (including a tab) occupies one source column.
 Short rows are clipped at end of line and no row slice includes a newline.
 `j` / `k` can cross between prose, lists and multiple Markdown tables. Each

@@ -1,16 +1,31 @@
 use super::*;
 use editor_layout::TextLayout;
 use language::{
-    Projection, TableAction, TableCell, TableInfo, escape_cell_input, table_cells, table_line,
+    Projection, TableAction, TableCell, TableInfo, TableSpans, escape_cell_input, table_cells,
+    table_line,
 };
 
 mod picker;
 mod resize;
 mod scroll;
+mod selection;
 
 pub(super) use picker::Picker;
 pub(super) use resize::Resize;
 pub(super) use scroll::Scroll;
+pub(super) use selection::CellSelection;
+
+fn adjacent_row(table: &TableInfo, row: usize, forward: bool) -> Option<usize> {
+    let mut row = if forward {
+        row + 1
+    } else {
+        row.checked_sub(1)?
+    };
+    if row == table.delimiter_row() {
+        row = if forward { row + 1 } else { row - 1 };
+    }
+    table.lines.contains(&row).then_some(row)
+}
 
 // The header counts toward the requested rows. The Markdown delimiter only
 // counts toward the language layer's physical line limit.
@@ -80,6 +95,7 @@ struct CellShape {
 /// style/definition invalidation rule. Shapes never contain absolute positions.
 #[derive(Default)]
 pub(crate) struct WidthCache {
+    spans: std::cell::RefCell<Option<(u64, TableInfo, Arc<TableSpans>)>>,
     revision: u64,
     entries: std::collections::VecDeque<(Range<usize>, Vec<f32>, Vec<f32>)>,
     cells: std::collections::HashMap<CellKey, CellShape>,
@@ -176,6 +192,20 @@ pub fn fit_columns(natural: &[f32], minimums: &[f32], available: f32) -> Vec<f32
 }
 
 impl Editor {
+    pub(super) fn table_spans(&self, table: &TableInfo) -> Arc<TableSpans> {
+        let snapshot = self.buffer.snapshot();
+        let mut cache = self.table_widths.spans.borrow_mut();
+        if let Some((revision, info, spans)) = &*cache
+            && *revision == snapshot.revision
+            && info == table
+        {
+            return spans.clone();
+        }
+        let spans = Arc::new(table.spans(&snapshot));
+        *cache = Some((snapshot.revision, table.clone(), spans.clone()));
+        spans
+    }
+
     /// A table follows its header through edits and history navigation. Only
     /// inspect the two identifying lines, never scan the body of a large table.
     pub(super) fn rebase_table_views(
@@ -349,7 +379,12 @@ impl Editor {
         {
             return fit_columns(widths, minimums, f32::from(available));
         }
+        let spans = self.table_spans(table);
         let (widths, minimums) = measure_columns(table, &snapshot, |cell, header| {
+            let span = spans.get(cell.row, cell.column);
+            if span.owner() != (cell.row, cell.column) {
+                return px(0.);
+            }
             let (_, layout) = self.cached_cell_shape(
                 CellKey {
                     text: snapshot.rope.byte_slice(cell.bytes.clone()).to_string(),
@@ -363,7 +398,7 @@ impl Editor {
                 window,
                 theme,
             );
-            layout.unwrapped_width()
+            layout.unwrapped_width() / (span.rect.right - span.rect.left + 1) as f32
         });
         if self.table_widths.entries.len() == 16 {
             self.table_widths.entries.pop_front();
@@ -385,31 +420,60 @@ impl Editor {
         forward: bool,
         vertical: bool,
     ) -> Option<TableCell> {
+        let (row, column) = self.next_table_cell(table, cell, forward, vertical, false)?;
+        table
+            .cells(&self.buffer.snapshot(), row)?
+            .get(column)
+            .cloned()
+    }
+
+    fn next_table_cell(
+        &self,
+        table: &TableInfo,
+        cell: &TableCell,
+        forward: bool,
+        vertical: bool,
+        pad: bool,
+    ) -> Option<(usize, usize)> {
         let snapshot = self.buffer.snapshot();
-        let cells = table.cells(&snapshot, cell.row)?;
-        if !vertical {
-            if forward && cell.column + 1 < cells.len() {
-                return cells.get(cell.column + 1).cloned();
+        let spans = self.table_spans(table);
+        let current = spans.get(cell.row, cell.column).rect;
+        let count = |row| {
+            if pad {
+                Some(table.alignments.len())
+            } else {
+                Some(table.cells(&snapshot, row)?.len())
             }
-            if !forward && cell.column > 0 {
-                return cells.get(cell.column - 1).cloned();
-            }
-        }
-        let mut row = if forward {
-            cell.row.checked_add(1)?
-        } else {
-            cell.row.checked_sub(1)?
         };
-        if row == table.delimiter_row() {
-            row = if forward { row + 1 } else { row - 1 };
-        }
-        let cells = table.cells(&snapshot, row)?;
         if vertical {
-            cells.get(cell.column).or_else(|| cells.last()).cloned()
-        } else if forward {
-            cells.first().cloned()
-        } else {
-            cells.last().cloned()
+            let row = adjacent_row(
+                table,
+                if forward { current.bottom } else { current.top },
+                forward,
+            )?;
+            let column = current.left.min(count(row)?.checked_sub(1)?);
+            return Some(spans.get(row, column).owner());
+        }
+        let mut row = current.top;
+        loop {
+            let count = count(row)?;
+            for i in 0..count {
+                let column = if forward { i } else { count - 1 - i };
+                if row == current.top
+                    && if forward {
+                        column <= current.right
+                    } else {
+                        column >= current.left
+                    }
+                {
+                    continue;
+                }
+                let span = spans.get(row, column);
+                if span.rect.top == row {
+                    return Some(span.owner());
+                }
+            }
+            row = adjacent_row(table, row, forward)?;
         }
     }
 
@@ -574,7 +638,12 @@ impl Editor {
         let rope = self.buffer.rope();
         let byte = rope.char_to_byte(position);
         let table = self.table_at(rope.char_to_line(position))?;
-        let cell = table.cell_at(&self.buffer.snapshot(), byte)?;
+        let snapshot = self.buffer.snapshot();
+        let mut cell = table.cell_at(&snapshot, byte)?;
+        let (row, column) = self.table_spans(&table).get(cell.row, cell.column).owner();
+        if (row, column) != (cell.row, cell.column) {
+            cell = table.cells(&snapshot, row)?.get(column)?.clone();
+        }
         Some((table, cell))
     }
 
@@ -599,7 +668,38 @@ impl Editor {
             .then(|| edit.start - start..edit.end - start)
     }
 
+    pub(super) fn table_reveal_byte(&self, caret: usize) -> Option<usize> {
+        (!self.source_mode
+            && !self.embedded_read_only()
+            && self.vim.mode() != Some(vim::Mode::Normal)
+            && self.selected_table_cells().is_none())
+        .then(|| self.buffer.rope().char_to_byte(caret))
+    }
+
     fn cell_source(&self, cell: &TableCell, caret: usize) -> (Range<usize>, String, Option<usize>) {
+        // Moving a selection must not change the geometry being hit-tested.
+        // Keep the pre-press presentation while dragging, then render whole
+        // selected cells without edit-only delimiters or source padding.
+        let (range, reveal) = match &self.selection_drag {
+            Some(crate::selection::SelectionDrag::Text {
+                clicks: 1,
+                table_reveal,
+                ..
+            }) => (cell.bytes.clone(), *table_reveal),
+            _ if self.selected_table_cells().is_some() => (cell.bytes.clone(), None),
+            _ => (
+                self.cell_range_with_carets(cell, caret),
+                self.table_reveal_byte(caret),
+            ),
+        };
+        let reveal = reveal
+            .filter(|byte| (range.start..=range.end).contains(byte))
+            .map(|byte| byte - range.start);
+        let text = self.buffer.rope().byte_slice(range.clone()).to_string();
+        (range, text, reveal)
+    }
+
+    fn cell_range_with_carets(&self, cell: &TableCell, caret: usize) -> Range<usize> {
         let rope = self.buffer.rope();
         let mut range = cell.bytes.clone();
         let slot = rope.byte_to_char(cell.slot.start)..=rope.byte_to_char(cell.slot.end);
@@ -615,15 +715,7 @@ impl Editor {
                 range.end = range.end.max(byte);
             }
         }
-        let text = rope.byte_slice(range.clone()).to_string();
-        let cursor = rope.char_to_byte(caret);
-        let reveal = (!self.source_mode
-            && !self.embedded_read_only()
-            && self.vim.mode() != Some(vim::Mode::Normal)
-            && range.start <= cursor
-            && cursor <= range.end)
-            .then(|| cursor - range.start);
-        (range, text, reveal)
+        range
     }
 
     pub(crate) fn layout_table_cell(
@@ -767,6 +859,7 @@ impl Editor {
     ) {
         self.clear_multi_cursor();
         let snapshot = self.buffer.snapshot();
+        let (row, column) = self.table_spans(table).get(row, column).owner();
         let mut cells = table.cells(&snapshot, row).unwrap_or_default();
         if column >= cells.len() {
             // GFM pads short body rows; materialize a missing cell on editing.
@@ -802,13 +895,14 @@ impl Editor {
         cx.notify();
     }
 
-    /// Normal-mode Tab is a motion, not the structural Tab used while typing:
-    /// keep each caret and never select text or materialize a cell or row.
+    /// Unlike structural Tab while typing, Vim Tab never materializes a cell
+    /// or row. Characterwise Visual keeps the anchor while moving the head.
     pub(super) fn vim_table_tab(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let mode = self.vim.mode();
         let mut in_table = false;
         let endpoints = self
             .cursor_endpoints()
-            .map(|e| {
+            .map(|mut e| {
                 let Some((table, cell)) = self.cell_at(e.head) else {
                     return e;
                 };
@@ -816,14 +910,19 @@ impl Editor {
                 let Some(next) = self.table_arrow_cell(&table, &cell, forward, false) else {
                     return e;
                 };
-                e.collapse(self.vim_normal_at(self.buffer.rope().byte_to_char(next.bytes.start)))
+                e.head = self.vim_normal_at(self.buffer.rope().byte_to_char(next.bytes.start));
+                e.goal = None;
+                if mode == Some(vim::Mode::Normal) {
+                    e.anchor = e.head;
+                }
+                e
             })
             .collect();
         if !in_table {
             return false;
         }
         self.finish_vim_change();
-        self.vim.set_mode(Some(vim::Mode::Normal)); // Cancel pending counts and operators.
+        self.vim.set_mode(mode); // Cancel pending counts and operators.
         self.install_cursor_endpoints(endpoints);
         self.cursor_set_changed(true, cx);
         true
@@ -838,35 +937,36 @@ impl Editor {
         let Some((table, cell)) = self.cell_at(self.cursor) else {
             return false;
         };
-        let columns = table.alignments.len();
-        let (mut row, column) = if next_row {
-            (cell.row + 1, cell.column)
-        } else if backward && cell.column > 0 {
-            (cell.row, cell.column - 1)
+        if let Some((row, column)) = self.next_table_cell(&table, &cell, !backward, next_row, true)
+        {
+            self.select_cell(&table, row, column, true, cx);
         } else if backward {
-            (cell.row.saturating_sub(1), columns - 1)
-        } else if cell.column + 1 < columns {
-            (cell.row, cell.column + 1)
-        } else {
-            (cell.row + 1, 0)
-        };
-        if row == table.delimiter_row() {
-            row = if backward { row - 1 } else { row + 1 };
-        }
-        if backward && cell.row == table.lines.start && cell.column == 0 {
             let position = self
                 .buffer
                 .rope()
                 .line_to_char(table.lines.start)
                 .saturating_sub(1);
             self.move_cursor(position, false, cx);
-        } else if row >= table.lines.end {
-            self.table_action(TableAction::InsertRow, cx);
-            if let Some(table) = self.table_at(self.buffer.rope().char_to_line(self.cursor)) {
+        } else {
+            let column = if next_row {
+                self.table_spans(&table)
+                    .get(cell.row, cell.column)
+                    .rect
+                    .left
+            } else {
+                0
+            };
+            let row = table.lines.end;
+            self.apply_table_action(
+                &table,
+                table.rect().bottom,
+                column,
+                TableAction::InsertRow,
+                cx,
+            );
+            if let Some(table) = self.table_at(row) {
                 self.select_cell(&table, row, column, true, cx);
             }
-        } else {
-            self.select_cell(&table, row, column, true, cx);
         }
         true
     }
@@ -875,16 +975,25 @@ impl Editor {
         let Some((table, cell)) = self.cell_at(self.cursor) else {
             return;
         };
+        self.apply_table_action(&table, cell.row, cell.column, action, cx);
+    }
+
+    fn apply_table_action(
+        &mut self,
+        table: &TableInfo,
+        row: usize,
+        column: usize,
+        action: TableAction,
+        cx: &mut Context<Self>,
+    ) {
         let snapshot = self.buffer.snapshot();
-        match table.edit(&snapshot, cell.row, cell.column, action) {
+        match table.edit(&snapshot, row, column, action) {
             Ok(edit) => {
                 let start = snapshot.rope.byte_to_char(edit.bytes.start);
                 let end = snapshot.rope.byte_to_char(edit.bytes.end);
                 let mut caret = start + edit.text[..edit.caret].chars().count();
                 if matches!(action, TableAction::DeleteRow) && table.lines.len() > 3 {
-                    caret = snapshot
-                        .rope
-                        .line_to_char(cell.row.min(table.lines.end - 2));
+                    caret = snapshot.rope.line_to_char(row.min(table.lines.end - 2));
                 }
                 if matches!(action, TableAction::Align(_)) {
                     caret = if self.cursor >= end {
@@ -904,19 +1013,19 @@ impl Editor {
                 self.replace_at(start..end, &edit.text, caret, cx);
                 if let Some(mut view) = view {
                     if self.buffer.snapshot().revision != snapshot.revision {
-                        view.remap_columns(table.alignments.len(), cell.column, action);
+                        view.remap_columns(table.alignments.len(), column, action);
                     }
                     self.table_views.insert(header, view);
                 }
                 if matches!(action, TableAction::Align(_)) {
-                    self.select_cell(&table, cell.row, cell.column, false, cx);
+                    self.select_cell(table, row, column, false, cx);
                 } else if matches!(action, TableAction::DeleteRow) {
-                    let row = cell.row.min(if table.lines.len() > 3 {
+                    let row = row.min(if table.lines.len() > 3 {
                         table.lines.end - 2
                     } else {
-                        cell.row
+                        row
                     });
-                    self.select_cell(&table, row, cell.column, false, cx);
+                    self.select_cell(table, row, column, false, cx);
                 } else {
                     self.cursor = self.rendered_caret(self.cursor);
                     self.anchor = self.cursor;
@@ -989,7 +1098,16 @@ impl Editor {
         let (base, _, projection) = self.project_cell(&cell);
         let source = rope.byte_slice(base..cell.slot.end).to_string();
         let local = bytes.start.saturating_sub(base)..bytes.end.saturating_sub(base);
-        let encoded = escape_cell_input(text);
+        // A literal typed into an empty cell must not make the caret disappear
+        // into a neighboring cell before the user can finish typing.
+        let encoded = if matches!(text, "<" | ">" | "^")
+            && bytes.start <= cell.bytes.start
+            && bytes.end >= cell.bytes.end
+        {
+            format!("\\{text}")
+        } else {
+            escape_cell_input(text)
+        };
         let (local, encoded) = projection.edit(&source, local, &encoded);
         let range = rope.byte_to_char(base + local.start)..rope.byte_to_char(base + local.end);
         Some((range, encoded))
@@ -1505,6 +1623,39 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[gpui::test]
+    fn tab_and_enter_skip_covered_slots_even_when_the_owner_is_on_the_right(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(theme::init);
+        let source = "| > | Title | C |\n| --- | --- | --- |\n| ^ | ^ | 1 |\n| a | b | 2 |\n";
+        let (editor, visual) = cx.add_window_view(|window, cx| {
+            let editor = Editor::with_contents(None, source, cx);
+            window.focus(&editor.focus, cx);
+            editor
+        });
+        visual.simulate_resize(size(px(900.), px(600.)));
+        for (key, target) in [
+            ("ctrl-home", (0, 1)),
+            ("tab", (0, 2)),
+            ("tab", (2, 2)),
+            ("shift-tab", (0, 2)),
+            ("shift-tab", (0, 1)),
+            ("enter", (3, 0)),
+        ] {
+            visual.simulate_keystrokes(key);
+            editor.read_with(visual, |e, _| {
+                assert_eq!(location(e, e.cursor), target, "{key}");
+                assert_eq!(e.buffer.rope().to_string(), source);
+            });
+        }
+        visual.simulate_input("^");
+        editor.read_with(visual, |e, _| {
+            assert!(e.buffer.rope().to_string().contains("| \\^ | b |"));
+            assert_eq!(location(e, e.cursor), (3, 0));
+        });
     }
 
     #[gpui::test]

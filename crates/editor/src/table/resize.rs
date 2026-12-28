@@ -21,6 +21,7 @@ struct Drag {
 #[derive(Default)]
 pub(crate) struct Resize {
     hover: Option<Edge>,
+    delay: Option<Task<()>>,
     drag: Option<Drag>,
 }
 
@@ -31,6 +32,7 @@ impl Resize {
 
     pub(crate) fn cancel_pointer(&mut self) {
         self.hover = None;
+        self.delay = None;
         self.drag = None;
     }
 }
@@ -75,9 +77,11 @@ impl Editor {
             Some(Edge {
                 header: table.lines.start,
                 end: table.lines.end,
-                column: *column,
+                column: item.merged.map_or(*column, |(rect, _)| rect.right),
                 columns: table.alignments.len(),
-                width: item.bounds.size.width,
+                width: item
+                    .merged
+                    .map_or(item.bounds.size.width, |(_, width)| width),
             })
         })
     }
@@ -94,8 +98,20 @@ impl Editor {
         let edge = position.and_then(|p| self.table_edge_at(p));
         if self.table_resize.hover != edge {
             self.table_resize.hover = edge;
+            self.table_resize.delay = None;
             if edge.is_some() {
                 self.table_interaction.clear_hover();
+                self.table_resize.delay = Some(cx.spawn(async move |editor, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    editor
+                        .update(cx, |editor, cx| {
+                            editor.table_resize.delay = None;
+                            cx.notify();
+                        })
+                        .ok();
+                }));
             }
             cx.notify();
         }
@@ -186,7 +202,11 @@ impl Editor {
         let edge = if let Some(drag) = self.table_resize.drag {
             window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
             drag.edge
-        } else if let Some(hover) = self.table_resize.hover {
+        } else if let Some(hover) = self
+            .table_resize
+            .hover
+            .filter(|_| self.table_resize.delay.is_none())
+        {
             hover
         } else {
             return;
@@ -194,7 +214,7 @@ impl Editor {
         for item in rows {
             if let Some((table, column)) = &item.table
                 && table.lines.start == edge.header
-                && *column == edge.column
+                && item.merged.map_or(*column, |(rect, _)| rect.right) == edge.column
             {
                 let line = Bounds::new(
                     point(item.bounds.right() - px(1.), item.bounds.top()),
@@ -229,6 +249,33 @@ mod tests {
 
     fn edge(bounds: Bounds<Pixels>) -> Point<Pixels> {
         point(bounds.right(), bounds.center().y)
+    }
+
+    #[gpui::test]
+    fn guide_waits_for_a_continuous_hover_but_drag_is_immediate(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        cx.update(theme::init);
+        let (editor, visual) = cx.add_window_view(|_, cx| {
+            Editor::with_contents(None, "| A | B |\n| --- | --- |\n| X | Y |\n", cx)
+        });
+        visual.simulate_resize(size(px(900.), px(600.)));
+        let first = editor.read_with(visual, |e, _| cell(e, 0, 0));
+        visual.simulate_mouse_move(edge(first), None, Default::default());
+        visual.executor().run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(150));
+        visual.simulate_mouse_move(first.center(), None, Default::default());
+        visual.simulate_mouse_move(edge(first), None, Default::default());
+        visual.executor().run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(100));
+        editor.read_with(visual, |e, _| assert!(e.table_resize.delay.is_some()));
+        visual.executor().advance_clock(Duration::from_millis(100));
+        editor.read_with(visual, |e, _| {
+            assert!(e.table_resize.hover.is_some());
+            assert!(e.table_resize.delay.is_none());
+        });
+        visual.simulate_mouse_move(first.center(), None, Default::default());
+        visual.simulate_mouse_down(edge(first), MouseButton::Left, Default::default());
+        editor.read_with(visual, |e, _| assert!(e.table_resize.is_dragging()));
     }
 
     #[gpui::test]

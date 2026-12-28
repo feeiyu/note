@@ -7,7 +7,12 @@ use language::Projection;
 use text::selection_endpoints;
 
 pub(super) enum SelectionDrag {
-    Text { clicks: usize, seed: Range<usize> },
+    Text {
+        clicks: usize,
+        seed: Range<usize>,
+        // Only syntax already visible at mouse-down may affect table layout.
+        table_reveal: Option<usize>,
+    },
     Column(column::ColumnDrag),
 }
 
@@ -17,7 +22,7 @@ pub(super) struct PendingSelectAll {
 }
 
 enum DeferredClipboard {
-    Paste(ClipboardItem),
+    Paste(ClipboardItem, Option<String>),
     PastePlainText(String),
     // A copy/cut changes the clipboard. Commands following it must observe
     // that write in order, rather than capturing the previous clipboard.
@@ -38,10 +43,10 @@ impl PendingSelectAll {
                 DeferredClipboard::Command(command)
             }
             (_, Command::Paste) => {
-                let Some(item) = cx.read_from_clipboard() else {
+                let Some((item, html)) = image_paste::read_clipboard(cx) else {
                     return;
                 };
-                DeferredClipboard::Paste(item)
+                DeferredClipboard::Paste(item, html)
             }
             (_, Command::PastePlainText) => {
                 let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
@@ -186,6 +191,7 @@ impl Editor {
         &mut self,
         hit: MouseHit,
         shift: bool,
+        table_reveal: Option<usize>,
         cx: &mut Context<Self>,
     ) {
         self.restore_host_endpoints();
@@ -197,6 +203,7 @@ impl Editor {
         self.selection_drag = Some(SelectionDrag::Text {
             clicks: 1,
             seed: anchor..anchor,
+            table_reveal,
         });
     }
 
@@ -270,7 +277,7 @@ impl Editor {
         for action in pending.clipboard {
             match action {
                 DeferredClipboard::Command(command) => self.execute(command, cx),
-                DeferredClipboard::Paste(item) => self.paste_clipboard(item, cx),
+                DeferredClipboard::Paste(item, html) => self.paste_with_html(item, html, cx),
                 DeferredClipboard::PastePlainText(text) => self.paste_text(&text, cx),
             }
         }
@@ -326,7 +333,11 @@ impl Editor {
         self.cursor = seed.end;
         self.adopt_host_selection();
         self.marked = None;
-        self.selection_drag = Some(SelectionDrag::Text { clicks, seed });
+        self.selection_drag = Some(SelectionDrag::Text {
+            clicks,
+            seed,
+            table_reveal: None,
+        });
         self.caret_reveal = None;
         self.request_analysis(false);
         cx.notify();
@@ -343,6 +354,19 @@ impl Editor {
         };
         if matches!(drag, SelectionDrag::Column(_)) {
             self.update_column_selection(position, true, cx);
+            cx.notify();
+        } else if self.table_interaction.cells.is_some() {
+            // Only the rectangle, not a text range across pipes, stays selected.
+            self.anchor = self.cursor;
+            self.adopt_host_selection();
+            if self.vim_enabled()
+                && let Some(cells) = self.table_interaction.cells.take()
+            {
+                self.install_cell_block(cells, self.cursor);
+            }
+            cx.notify();
+        } else if matches!(drag, SelectionDrag::Text { clicks: 1, .. }) {
+            // An ordinary click can now reveal the syntax under the caret.
             cx.notify();
         }
         self.selection_drag = None;
@@ -387,7 +411,7 @@ impl Editor {
             point.y = (bounds.bottom() - px(1.)).max(bounds.top());
         }
         let (clicks, seed) = match self.selection_drag.as_ref() {
-            Some(SelectionDrag::Text { clicks, seed }) => (*clicks, seed.clone()),
+            Some(SelectionDrag::Text { clicks, seed, .. }) => (*clicks, seed.clone()),
             Some(SelectionDrag::Column(_)) => {
                 self.update_column_selection(point, false, cx);
                 return;
@@ -395,9 +419,24 @@ impl Editor {
             None => return,
         };
         if clicks == 1 {
+            self.table_interaction.cells = None;
             if let Some(hit) = self.mouse_hit(point) {
                 self.restore_host_endpoints();
-                self.place_mouse_selection(hit, seed.start, None, cx);
+                if let Some(item) = self.hit_row(point)
+                    && let Some((table, column)) = &item.table
+                    && let Some(cells) =
+                        self.table_selection_from(seed.start, table, item.row, *column)
+                    && cells.rect != self.table_spans(table).get(item.row, *column).rect
+                {
+                    self.table_interaction.cells = Some(cells);
+                    // A rectangle ends in the hit cell, not one grapheme
+                    // before an exclusive text boundary. In Vim that extra
+                    // step can land in the padding or even on a pipe.
+                    self.anchor = seed.start;
+                    self.place_cursor(hit.caret, true, None, cx);
+                } else {
+                    self.place_mouse_selection(hit, seed.start, None, cx);
+                }
                 return;
             }
         } else if let Some(target) = self.multi_range(point, clicks) {

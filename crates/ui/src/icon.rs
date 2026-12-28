@@ -136,6 +136,8 @@ icons! {
     Settings => "settings",
     SlidersHorizontal => "sliders_horizontal",
     Table => "table",
+    MergeCells => "merge_cells",
+    SplitCells => "split_cells",
     Scissors => "scissors",
     Clipboard => "clipboard",
     SelectAll => "square_dashed",

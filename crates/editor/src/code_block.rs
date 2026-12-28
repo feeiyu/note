@@ -957,6 +957,7 @@ impl Editor {
             marker: None,
             section_number: None,
             table: None,
+            merged: None,
             diagram: None,
             image: None,
             toc: None,
