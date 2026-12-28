@@ -8,13 +8,12 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
 from package_release import (
-    TARGETS, check_version, dmg_tools, fetch_tool, macos_dmg, package, package_targets, release_channel,
-    release_notes, release_plan, validate_tag,
+    TARGETS, check_branch, check_version, dmg_tools, fetch_tool, macos_dmg, package, package_targets,
+    release_channel, release_notes, release_plan, validate_tag, verify_release,
 )
 
 
@@ -51,8 +50,8 @@ class ReleaseTests(unittest.TestCase):
         ], cwd=self.root, check=True, stdout=subprocess.DEVNULL)
 
     def init_repo(self):
-        self.git("init", "-q")
-        self.git("commit", "--allow-empty", "-m", "Commit", "-m", "Build-macOS: true\nBuild-Mode: native")
+        self.git("init", "-q", "-b", "main")
+        self.git("commit", "--allow-empty", "-m", "Commit", "-m", "Build-Mode: native")
 
     def plan_cli(self, *args):
         scripts = self.root / "scripts"
@@ -65,22 +64,101 @@ class ReleaseTests(unittest.TestCase):
         )
         return dict(line.split("=", 1) for line in output.splitlines())
 
+    def test_cut_preserves_patch_on_release_branch_and_advances_main(self):
+        self.init_repo()
+        self.manifest.write_text('[package]\nversion = "0.4.2"\n')
+        self.git("add", "crates/note/Cargo.toml")
+        self.git("commit", "-m", "Release tooling")
+        self.git("clone", "-q", "--bare", ".", "remote.git")
+        next_version = check_branch("v0.4.x", "remote.git", self.root)
+        self.assertEqual(next_version, "0.5.0")
+        self.manifest.write_text(f'[package]\nversion = "{next_version}"\n')
+        self.git("commit", "-am", "Start development")
+        self.git("push", "-q", "--atomic", "remote.git", "HEAD^:refs/heads/v0.4.x", "HEAD:refs/heads/main")
+        self.assertEqual(check_branch("v0.5.x", "remote.git", self.root), "0.6.0")
+        self.git("fetch", "-q", "remote.git", "refs/heads/v0.4.x:refs/heads/v0.4.x")
+        self.git("switch", "-q", "v0.4.x")
+        self.assertIn('version = "0.4.2"', self.manifest.read_text())
+        self.assertEqual(check_version("v0.4.3", "remote.git", self.root), "0.4.3")
+        with self.assertRaisesRegex(ValueError, "Check out main"):
+            check_branch("v0.4.x", "remote.git", self.root)
+        self.git("commit", "--allow-empty", "-m", "Unpushed")
+        with self.assertRaisesRegex(ValueError, "up-to-date"):
+            check_version("v0.4.3", "remote.git", self.root)
+
+    def test_cut_rejects_wrong_series_existing_branch_and_stale_main(self):
+        self.init_repo()
+        self.git("clone", "-q", "--bare", ".", "remote.git")
+        for branch in ("v0.2.x", "v0.01.x", "v0.1.0", "main"):
+            with self.subTest(branch=branch), self.assertRaises(ValueError):
+                check_branch(branch, "remote.git", self.root)
+        self.git("commit", "--allow-empty", "-m", "Unpushed")
+        with self.assertRaisesRegex(ValueError, "up-to-date"):
+            check_branch("v0.1.x", "remote.git", self.root)
+        self.git("push", "-q", "remote.git", "HEAD:refs/heads/main", "HEAD:refs/heads/v0.1.x")
+        with self.assertRaisesRegex(ValueError, "remote branch"):
+            check_branch("v0.1.x", "remote.git", self.root)
+        self.git("branch", "v0.1.x")
+        with self.assertRaisesRegex(ValueError, "Local branch"):
+            check_branch("v0.1.x", "remote.git", self.root)
+
     def test_version_order_and_preview_promotion(self):
         self.init_repo()
+        self.git("switch", "-qc", "v0.1.x")
         self.git("tag", "v0.1.9-pre")
         self.git("tag", "v1.0.0-rc.1")
-        self.git("tag", "-a", "v0.1.8", "-m", "Previous stable")
+        self.git("tag", "-a", "v0.0.8", "-m", "Previous stable")
         for tag in ("v0.1.9-pre", "v0.1.8", "v0.1.8-pre", "v0.1.7", "v0.1.09", "v0.2.0-rc"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 check_version(tag, ".", self.root)
-        for tag in ("v0.1.9", "v0.1.10-pre", "v0.2.0", "v1.0.0"):
+        for tag in ("v0.1.9", "v0.1.10-pre", "v0.1.10"):
             self.assertEqual(check_version(tag, ".", self.root), tag[1:].removesuffix("-pre"))
-        self.git("tag", "v0.1.10")
-        with self.assertRaises(ValueError):
-            check_version("v0.1.10-pre", ".", self.root)
-        self.manifest.write_text('[package]\nversion = "0.3.0"\n')
+        self.manifest.write_text('[package]\nversion = "0.1.11"\n')
         with self.assertRaisesRegex(ValueError, "downgrade"):
+            check_version("v0.1.10", ".", self.root)
+
+    def test_stable_hotfix_after_next_preview_and_no_return_to_preview(self):
+        self.init_repo()
+        self.git("switch", "-qc", "v0.1.x")
+        self.git("tag", "v0.1.0")
+        self.git("tag", "v0.2.0-pre")
+        self.assertEqual(check_version("v0.1.1", ".", self.root), "0.1.1")
+        for tag in ("v0.1.0", "v0.1.0-pre", "v0.1.1-pre"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                check_version(tag, ".", self.root)
+
+    def test_release_requires_matching_existing_branch_and_manifest(self):
+        self.init_repo()
+        self.git("branch", "v0.1.x")
+        with self.assertRaisesRegex(ValueError, "Check out v0.1.x"):
+            check_version("v0.1.0-pre", ".", self.root)
+        self.git("clone", "-q", "--bare", ".", "remote.git")
+        self.git("switch", "-qc", "v0.2.x")
+        with self.assertRaisesRegex(ValueError, "Missing remote"):
+            check_version("v0.2.0", "remote.git", self.root)
+        with self.assertRaisesRegex(ValueError, "does not match"):
             check_version("v0.2.0", ".", self.root)
+
+    def test_ci_allows_retry_on_release_history_but_not_main_or_preview_after_stable(self):
+        self.init_repo()
+        self.git("tag", "v0.1.0")
+        self.git("branch", "v0.1.x")
+        self.git("commit", "--allow-empty", "-m", "New feature")
+        self.git("update-ref", "refs/remotes/origin/v0.1.x", "v0.1.x")
+        with self.assertRaisesRegex(ValueError, "does not match release tag"):
+            verify_release("v0.1.0", self.root)
+        self.git("tag", "v0.1.0-pre")
+        with self.assertRaisesRegex(ValueError, "not on origin/v0.1.x"):
+            verify_release("v0.1.0-pre", self.root)
+        self.git("switch", "-q", "v0.1.x")
+        self.git("commit", "--allow-empty", "-m", "Fix")
+        self.git("update-ref", "refs/remotes/origin/v0.1.x", "HEAD")
+        self.git("switch", "-q", "--detach", "v0.1.0")
+        verify_release("v0.1.0", self.root)
+        self.git("tag", "v0.1.1-pre")
+        self.manifest.write_text('[package]\nversion = "0.1.1"\n')
+        with self.assertRaisesRegex(ValueError, "already Stable"):
+            verify_release("v0.1.1-pre", self.root)
 
     def test_platform_plan_for_both_channels(self):
         self.init_repo()
@@ -89,22 +167,19 @@ class ReleaseTests(unittest.TestCase):
         arm = "aarch64-apple-darwin"
         intel = "x86_64-apple-darwin"
         for tag, channel in (("v0.1.0", "stable"), ("v0.1.0-pre", "preview")):
-            for mac, mode in product(("false", "true"), ("cross", "native")):
-                with self.subTest(tag=tag, mac=mac, mode=mode):
-                    self.git("tag", "-a", tag, "-m", f"Note {tag}", "-m", f"Build-macOS: {mac}",
-                             "-m", f"Build-Mode: {mode}")
+            for mode in ("cross", "native"):
+                with self.subTest(tag=tag, mode=mode):
+                    self.git("tag", "-a", tag, "-m", f"Note {tag}", "-m", f"Build-Mode: {mode}")
                     packages = [{"os": "ubuntu-22.04", "target": linux},
-                                {"os": "windows-2022", "target": windows}]
+                                {"os": "windows-2022", "target": windows},
+                                {"os": "macos-15", "target": arm},
+                                {"os": "macos-15-intel", "target": intel}]
                     assets = [f"note-{tag}-{linux}.deb", f"note-{tag}-{linux}.rpm",
-                              f"note-{tag}-{windows}.zip"]
-                    if mac == "true":
-                        packages.extend([{"os": "macos-15", "target": arm},
-                                         {"os": "macos-15-intel", "target": intel}])
-                        assets.extend([f"note-{tag}-{arm}.dmg", f"note-{tag}-{intel}.dmg"])
-                    cross = [windows, arm, intel] if mac == "true" else [windows]
+                              f"note-{tag}-{windows}.zip", f"note-{tag}-{arm}.dmg",
+                              f"note-{tag}-{intel}.dmg"]
                     matrices = {
                         "native": packages if mode == "native" else packages[:1],
-                        "cross": [] if mode == "native" else cross,
+                        "cross": [] if mode == "native" else [windows, arm, intel],
                         "package": packages,
                     }
                     self.assertEqual(release_plan(tag, self.root), (channel, matrices, assets))
@@ -112,8 +187,6 @@ class ReleaseTests(unittest.TestCase):
 
                     # A manual build must produce the same packages without a Git tag.
                     args = ["--channel", channel]
-                    if mac == "true":
-                        args.append("--macos")
                     if mode == "native":
                         args.append("--native")
                     values = self.plan_cli(*args)
@@ -123,15 +196,15 @@ class ReleaseTests(unittest.TestCase):
                     for name, jobs in matrices.items():
                         self.assertEqual(json.loads(values[name]), jobs)
 
-    def test_legacy_tags_ignore_commit_message_and_default_to_no_mac(self):
+    def test_all_tags_include_both_macs_and_ignore_commit_message(self):
         self.init_repo()
         self.git("tag", "v0.1.0")
-        self.git("tag", "-a", "v0.1.0-pre", "-m", "Note v0.1.0-pre")
+        self.git("tag", "-a", "v0.1.0-pre", "-m", "Note v0.1.0-pre", "-m", "Build-macOS: false")
         for tag in ("v0.1.0", "v0.1.0-pre"):
             _, matrices, assets = release_plan(tag, self.root)
-            self.assertEqual(len(matrices["package"]), 2)
-            self.assertEqual(matrices["cross"], ["x86_64-pc-windows-msvc"])
-            self.assertFalse(any(asset.endswith(".dmg") for asset in assets))
+            self.assertEqual(len(matrices["package"]), 4)
+            self.assertEqual(len(matrices["cross"]), 3)
+            self.assertEqual(sum(asset.endswith(".dmg") for asset in assets), 2)
 
     def test_native_plan_outputs_empty_cross_list_for_ci(self):
         self.init_repo()
@@ -149,17 +222,14 @@ class ReleaseTests(unittest.TestCase):
                 self.plan_cli("--tag", "v0.1.0", *options)
             self.assertEqual(error.exception.returncode, 2)
 
-    def test_invalid_platform_options_fail_before_building(self):
+    def test_missing_tag_and_removed_platform_options_fail(self):
         self.init_repo()
         with self.assertRaisesRegex(ValueError, "Missing"):
             release_plan("v0.1.0", self.root)
-        for option in ("Build-macOS: yes", "Build-macOS:", "Build-macOS=true",
-                       "Build-macOS: true\nBuild-macOS: true",
-                       "Build-macOS: false\nBuild-macOS: true"):
-            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Build-macOS"):
-                self.git("tag", "-a", "v0.1.0", "-m", "Note", "-m", option)
-                release_plan("v0.1.0", self.root)
-            self.git("tag", "-d", "v0.1.0")
+        for option in ("--mac", "--macos"):
+            with self.subTest(option=option), self.assertRaises(subprocess.CalledProcessError) as error:
+                self.plan_cli("--channel", "preview", option)
+            self.assertEqual(error.exception.returncode, 2)
 
     def test_invalid_build_modes_fail_before_building(self):
         self.init_repo()
@@ -196,11 +266,11 @@ class ReleaseTests(unittest.TestCase):
                 f"## New Features\n\n- Add **multi-cursor** support. {links}\n\n"
                 f"## Bug Fixes\n\n- None.\n\n## Improvements\n\n- Speed up `Vim`. {links}")
         (directory / "v0.1.0-pre.md").write_text(body + "\n", encoding="utf-8")
-        with patch("package_release.subprocess.run") as git, patch(
-            "package_release.subprocess.check_output", return_value=""
-        ):
+        with patch("package_release.subprocess.run") as git:
             git.return_value.returncode = 0
-            self.assertEqual(release_notes("v0.1.0-pre", self.root), body)
+            notes = release_notes("v0.1.0-pre", self.root)
+            for section in body.split("</details>"):
+                self.assertIn(section.strip(), notes)
             self.assertEqual([call.args[0] for call in git.call_args_list], [
                 ["git", "merge-base", "--is-ancestor", sha, "HEAD"] for sha in (first, second)
             ])
@@ -223,12 +293,10 @@ class ReleaseTests(unittest.TestCase):
         directory.mkdir(parents=True)
         for tag, app in (("v0.1.0", "Note"), ("v0.1.0-pre", "Note Preview")):
             (directory / f"{tag}.md").write_text(body, encoding="utf-8")
-            self.assertEqual(release_notes(tag, self.root), body)
-            self.git("tag", "-a", tag, "-m", "Build-macOS: false")
-            self.assertEqual(release_notes(tag, self.root), body)
-            self.git("tag", "-d", tag)
-            self.git("tag", "-a", tag, "-m", "Build-macOS: true")
-            chinese, english = release_notes(tag, self.root).split("</details>")
+            notes = release_notes(tag, self.root)
+            self.git("tag", "-a", tag, "-m", f"Note {tag}")
+            self.assertEqual(release_notes(tag, self.root), notes)
+            chinese, english = notes.split("</details>")
             for section in (chinese, english):
                 self.assertEqual(section.count("sudo xattr"), 1)
                 self.assertIn(f'`sudo xattr -r -d com.apple.quarantine "/Applications/{app}.app"`',

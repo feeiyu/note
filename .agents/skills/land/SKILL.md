@@ -13,6 +13,8 @@ metadata:
 - State the scope, remote, and target. Ask about ambiguity or unrelated changes.
 - Verify the GitHub remote (currently origin, feeiyu/note); never publish through the local backlink.
 - Use the requested target, otherwise query the verified remote's default branch (currently main).
+- For `/land --target vA.B.x`, require that exact existing remote version branch. Inspect the entire outgoing range against it before merging: only intended fixes and their tests belong there. Never merge main or bring in unrelated development commits. If a fix is based on main, stop and ask to transplant just the fix onto the release branch instead.
+- If already on a version branch and no target was specified, confirm the target before landing. Do not merge a version branch back into main. Report any fix that still needs a separate `git cherry-pick -x` on main or another series; do not push to a second branch without explicit authorization.
 - Fetch and record the remote target SHA and source HEAD. Stop for unfinished Git operations or unresolved review concerns.
 - Record the current branch and choose the landing path before making commits. Do not create a temporary source/landing branch merely to switch back and merge it.
 - Operate only in this thread's attached worktree, not the original checkout without separate authorization.

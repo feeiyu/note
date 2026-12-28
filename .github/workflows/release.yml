@@ -11,10 +11,6 @@ on:
         options: [preview, stable]
         default: preview
         required: true
-      macos:
-        description: Include both macOS architectures (non-publishing runs only)
-        type: boolean
-        default: false
       native:
         description: Compile on each target OS (non-publishing runs only)
         type: boolean
@@ -61,7 +57,6 @@ jobs:
         id: release
         env:
           CHANNEL: ${{ inputs.channel }}
-          MACOS: ${{ inputs.macos }}
           NATIVE: ${{ inputs.native }}
         run: |
           if [[ "$PUBLISH" == true ]]; then
@@ -69,11 +64,10 @@ jobs:
               echo "::error::Publishing requires a version tag. Uncheck publish to build a branch."
               exit 1
             fi
-            test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+            python scripts/package_release.py verify-release --tag "$GITHUB_REF_NAME"
             args=(--tag "$GITHUB_REF_NAME")
           else
             args=(--channel "$CHANNEL")
-            if [[ "$MACOS" == true ]]; then args+=(--macos); fi
             if [[ "$NATIVE" == true ]]; then args+=(--native); fi
           fi
           python scripts/package_release.py plan "${args[@]}" | tee -a "$GITHUB_OUTPUT"

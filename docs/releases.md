@@ -4,15 +4,14 @@ The [release workflow](../.github/workflows/release.yml) follows Zed's
 [release pipeline](https://github.com/zed-industries/zed/blob/main/.github/workflows/release.yml):
 tag-triggered platform builds, separate packaging, artifact collection, then
 release upload. Linux builds natively on Ubuntu 22.04. By default Windows and
-any requested Macs [cross-compile on Linux](#cross-builds) and run native
+both Macs [cross-compile on Linux](#cross-builds) and run native
 verification before publication. Use `--native` to build on each target OS.
 
 ## Build packages without publishing
 
 In **Actions → Release → Run workflow**, select a trusted branch and leave
-`publish` unchecked. The defaults build Preview for Linux and Windows.
-Choose `stable` for the Stable channel, check `macos` to include both Macs,
-or check `native` to compile on each target OS instead of
+`publish` unchecked. The defaults build Preview for Linux, Windows and both Macs.
+Choose `stable` for the Stable channel or check `native` to compile on each target OS instead of
 [cross-compiling](#cross-builds).
 
 These runs use the version in `crates/note/Cargo.toml` (with `-pre` for Preview)
@@ -21,34 +20,59 @@ build, packaging and platform checks without requiring release notes, creating
 a tag or publishing a GitHub Release. Download the `release-<target>` artifacts
 from the run summary within seven days.
 
+## Cut a version branch
+
+Develop features on `main`. Both Preview and Stable ship from the tip of the
+same `vMAJOR.MINOR.x` branch. Cut it **before** the first Preview; do not wait
+for Stable. The [release-branch skill](../.agents/skills/release-branch/SKILL.md)
+pushes two refs atomically: the new branch at the original main commit and a
+commit on main advancing Note to the next minor version with patch zero. It
+creates no tag and publishes nothing. Only the Note entries in
+`crates/note/Cargo.toml` and `Cargo.lock` change on main.
+
+| Operation | Version branch | Main after the operation |
+| --- | --- | --- |
+| `/release-branch v0.4.x` (initial migration from `0.4.2`) | `v0.4.x` retains `0.4.2` | `0.5.0` |
+| `/release-branch v0.5.x` when the next features are ready | `v0.5.x` starts at `0.5.0` | `0.6.0` |
+| `/release v0.5.0-pre` | Preview from `v0.5.x` | `0.6.0` |
+| `/release v0.4.3` | Stable fix from `v0.4.x` | `0.6.0` |
+| `/release v0.5.1` | Stable from `v0.5.x` including its latest fixes | `0.6.0` |
+
+Before cutting, run `python3 scripts/package_release.py check-branch --branch v0.5.x --remote origin`
+with the intended series and verified remote. It requires up-to-date main,
+matching major/minor and no existing branch, and prints the next main version.
+For the initial migration, review everything since `v0.4.2` before cutting:
+include the release tooling, not new features.
+
+Base fixes on the affected branch and land with `/land --target v0.4.x`, for
+example. Transfer individual fixes with `git cherry-pick -x` and test them on
+the other affected branches, including main. Never merge a whole development
+or release branch across series.
+
 ## Publish
 
 Use the [release skill](../.agents/skills/release/SKILL.md) with an explicit
-tag: `/release <tag> [--mac] [--native]`. This **pushes the version commit and tag** and
-starts automatic publication. It never chooses a version for you.
+tag: `/release <tag> [--native]`. It selects the existing version branch,
+**pushes the version commit and tag** and starts automatic publication.
+It never chooses a version for you or creates a missing branch.
 
-| Example | Channel | Platforms | Compilation |
-| --- | --- | --- | --- |
-| `/release v0.4.1-pre` | Preview (prerelease, never Latest) | Linux, Windows | Linux hosts |
-| `/release v0.4.1-pre --mac` | Preview | Linux, Windows, both Macs | Linux hosts |
-| `/release v0.4.1 --native` | Stable | Linux, Windows | Native |
-| `/release v0.4.1 --mac --native` | Stable | Linux, Windows, both Macs | Native |
-
-Both flags work independently on either channel. Without `--mac`, neither
-macOS architecture is built. All runners are GitHub-hosted. `--native` does
+Both channels ship Linux, Windows, Apple Silicon and Intel Mac on GitHub-hosted
+runners. `--native` changes only the build hosts. It does
 not need the Microsoft cross-build authorization. The package names, channels
 and publication steps are identical.
 
 The tag must be `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-pre`, without
-leading zeros. Compare versions numerically across both channels, with Preview
-before Stable for the same number. The skill rejects existing tags and
-downgrades, including publishing a Preview after the same Stable. It allows
-major/minor jumps and a Stable release of the latest Preview's number.
+leading zeros. Compare patch numbers **within the series**, including tags
+from failed builds. Preview is a GitHub prerelease, never Latest. Stable can
+use the latest Preview's number or a higher patch. After the first Stable tag,
+the series accepts only higher Stable patches. A newer series does not block
+fixes on an older branch.
 
 ### Manual equivalent
 
 1. Check the [cross prerequisites](#cross-builds) unless using `--native`.
-   Start on a clean, up-to-date target branch. Verify the remote, fetch tags
+   Start on the clean, up-to-date `vMAJOR.MINOR.x` branch matching the tag.
+   Verify the remote, fetch tags
    and check that the requested tag is absent locally. Run
    `python3 scripts/package_release.py check-version --tag "$TAG" --remote origin`
    before editing, substituting the verified remote. This checks remote tags,
@@ -57,23 +81,24 @@ major/minor jumps and a Stable release of the latest Preview's number.
    `Cargo.lock` to that number, without `v` or `-pre`. Leave other crates alone.
    Prepare [release notes](#release-notes) for the exact tag, run the skill's
    checks, and commit the notes and any version changes.
-3. Recheck the remote branch and version. Create an annotated tag with a
-   `Build-macOS` and `Build-Mode` options and inspect the plan **before** pushing. For example,
-   with `TAG` set to the requested tag, on `main` with `origin` verified:
+3. Recheck the remote branch and version. Create an annotated tag and inspect
+   the plan **before** pushing. For example, with `TAG` set to `v0.5.0-pre`,
+   on `v0.5.x` with `origin` verified:
 
    ```sh
-   git tag -a "$TAG" -m "Note $TAG" -m "Build-macOS: false" -m "Build-Mode: cross"
+   git tag -a "$TAG" -m "Note $TAG" -m "Build-Mode: cross"
    python3 scripts/package_release.py plan --tag "$TAG"
-   git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG:refs/tags/$TAG"
+   git push --atomic origin HEAD:refs/heads/v0.5.x "refs/tags/$TAG:refs/tags/$TAG"
    ```
 
-`--mac` writes `Build-macOS: true`; `--native` writes `Build-Mode: native`.
-Missing options default to `false` and `cross`, respectively. Lightweight tags
-use both defaults; commit messages are ignored. Duplicate or invalid options
-fail validation. The plan divides targets between
+`--native` writes `Build-Mode: native`. Missing modes and lightweight tags
+default to `cross`; commit messages are ignored. Duplicate or invalid modes
+fail validation. On publishing runs CI checks that the tag commit belongs to
+the matching remote version branch and validates the series against other tags.
+The plan divides targets between
 [build_native.yaml](../.github/workflows/build_native.yaml) and
 [build_cross.yaml](../.github/workflows/build_cross.yaml). Linux always uses
-`build_native.yaml`. Windows and the requested Macs use `build_cross.yaml`
+`build_native.yaml`. Windows and both Macs use `build_cross.yaml`
 unless `--native` is set.
 
 Both build workflows only compile and upload `binary-<target>` artifacts.
@@ -86,7 +111,7 @@ verifies the DMG. Only `release-<target>` packages go to the publish job.
 All selected builds must succeed before publishing. The workflow creates a
 draft, uploads the packages and `SHA256SUMS`, then publishes the release.
 Upload failure leaves a draft, not a publicly visible partial release.
-Tags are immutable: to change platforms after publication, release a new version.
+Tags are immutable: to change a published package, release a new version.
 
 Only the publish job has `contents: write`. The built-in `GITHUB_TOKEN` is
 sufficient; no personal token or signing secrets are needed. Repository/organization
@@ -94,8 +119,9 @@ policy must allow Actions and release creation.
 
 Use **Re-run failed jobs** after a failure, or manually run the workflow on
 the existing tag with `publish` checked. Like a tag push, this takes the channel
-and build options from the tag, ignoring the other manual inputs. Publishing
-from a branch is rejected before compilation. Existing drafts can be resumed;
+and build mode from the tag, ignoring the other manual inputs. Publishing
+from a branch is rejected before compilation. Retry before a newer tag supersedes
+the failed one in the same series. Existing drafts can be resumed;
 published releases are deliberately not overwritten.
 
 ## Cross builds
@@ -206,7 +232,7 @@ and filesystem checks do not replace the native macOS verification in CI.
 Before tagging, write `docs/releases/<tag>.md` (including `-pre` for Preview).
 See [v0.3.3-pre](releases/v0.3.3-pre.md) for an example. `/release` prepares
 this file as part of the version commit. For a manual release, review the commits
-and diff since the last **published release in the same channel**. A Stable
+and diff since the highest **earlier published version in the same channel**. A Stable
 release should cover changes since the previous Stable, not just the last Preview.
 
 Use a single bilingual Markdown file. GitHub displays the same body to everyone:
@@ -240,8 +266,8 @@ Check the changelog before tagging, substituting the intended tag:
 python3 scripts/package_release.py notes --tag v0.3.3-pre
 ```
 
-Run the same command again after tagging to preview the exact GitHub Release
-body. For tags with `Build-macOS: true`, it adds [first-launch instructions](#first-launch-on-macos)
+The command previews the exact GitHub Release body even before tagging.
+It adds [first-launch instructions](#first-launch-on-macos)
 in both languages, using `Note.app` for Stable or `Note Preview.app` for Preview.
 Do not duplicate these instructions in the changelog.
 
@@ -357,8 +383,8 @@ Every filename includes the tag and Rust target triple.
 | --- | --- | --- |
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | `.deb` or `.rpm`; install with `sudo apt install ./<filename>.deb` or `sudo dnf install ./<filename>.rpm` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `.zip`; run `note.exe` or `note-preview.exe` |
-| macOS Apple Silicon (`--mac`) | `aarch64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
-| macOS Intel (`--mac`) | `x86_64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
+| macOS Intel | `x86_64-apple-darwin` | `.dmg`; drag `Note.app` or `Note Preview.app` to Applications |
 
 Linux builds use Ubuntu 22.04 (glibc 2.35); they are not static binaries or
 AppImages. Install system fonts, fontconfig/FreeType, XKB/X11/Wayland libraries,

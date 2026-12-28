@@ -23,8 +23,9 @@ COMMIT_LINK = re.compile(
     r"\[([0-9a-f]{7})\]\(https://github\.com/feeiyu/note/commit/([0-9a-f]{40})\)"
 )
 NUMBER = r"(?:0|[1-9][0-9]*)"
-VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
-TAG = re.compile(rf"v({VERSION})(-pre)?")
+SERIES = rf"{NUMBER}\.{NUMBER}"
+VERSION = rf"{SERIES}\.{NUMBER}"
+TAG = re.compile(rf"v(?P<series>{SERIES})\.(?P<patch>{NUMBER})(?P<preview>-pre)?")
 
 
 class Target(NamedTuple):
@@ -48,28 +49,94 @@ def note_version(root):
     return version
 
 
-def check_version(tag, remote, root=ROOT):
-    """Pre-tag check only: CI must also be able to rerun an existing tag."""
+def remote_refs(root, remote, *patterns):
+    output = subprocess.check_output(
+        ["git", "ls-remote", "--refs", "--", remote, *patterns], cwd=root, text=True
+    )
+    return {ref: sha for sha, ref in (line.split("\t", 1) for line in output.splitlines())}
+
+
+def require_remote_tip(root, branch, refs):
+    current = subprocess.check_output(["git", "branch", "--show-current"], cwd=root, text=True).strip()
+    if current != branch:
+        raise ValueError(f"Check out {branch} first")
+    tip = refs.get(f"refs/heads/{branch}")
+    if not tip:
+        raise ValueError(f"Missing remote branch {branch}")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    if head != tip:
+        raise ValueError(f"Expected up-to-date {branch} matching the remote tip")
+
+
+def check_branch(branch, remote, root=ROOT):
+    """Return the next main version without modifying the release base."""
+    major, minor, _ = note_version(root).split(".")
+    expected = f"v{major}.{minor}.x"
+    if branch != expected:
+        raise ValueError(f"Current Note version requires branch {expected}")
+    refs = remote_refs(root, remote, "refs/heads/main", f"refs/heads/{branch}")
+    require_remote_tip(root, "main", refs)
+    if subprocess.check_output(["git", "branch", "--list", branch], cwd=root):
+        raise ValueError(f"Local branch {branch} already exists")
+    if f"refs/heads/{branch}" in refs:
+        raise ValueError(f"Cannot recreate existing remote branch {branch}")
+    return f"{major}.{int(minor) + 1}.0"
+
+
+def parse_tag(tag):
     requested = TAG.fullmatch(tag)
     if not requested:
         raise ValueError("Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-pre")
+    return requested
 
-    def numbers(version):
-        return tuple(map(int, version.split(".")))
 
-    version = numbers(requested[1])
-    if version < numbers(note_version(root)):
-        raise ValueError(f"{tag} would downgrade the Note crate")
-    refs = subprocess.check_output(
-        ["git", "ls-remote", "--tags", "--refs", "--", remote], cwd=root, text=True
-    )
-    for line in refs.splitlines():
-        name = line.split("\t")[1].removeprefix("refs/tags/")
+def check_series(requested, tags):
+    """A series progresses from Preview to Stable, never back to Preview."""
+    patch = int(requested["patch"])
+    for name in tags:
         existing = TAG.fullmatch(name)
-        # For the same numeric version, only Preview -> Stable is allowed.
-        if existing and (version, not requested[2]) <= (numbers(existing[1]), not existing[2]):
-            raise ValueError(f"{tag} must be newer than remote tag {name}")
-    return requested[1]
+        if not existing or existing["series"] != requested["series"]:
+            continue
+        if requested["preview"] and not existing["preview"]:
+            raise ValueError(f"v{requested['series']}.x is already Stable ({name}); cannot publish Preview")
+        previous = int(existing["patch"])
+        promotion = existing["preview"] and not requested["preview"]
+        if patch < previous or (patch == previous and not promotion):
+            raise ValueError(f"{requested[0]} must be newer than remote tag {name}")
+
+
+def check_version(tag, remote, root=ROOT):
+    """Before tagging, require an existing release branch and a fresh tag."""
+    requested = parse_tag(tag)
+    branch = f"v{requested['series']}.x"
+    refs = remote_refs(root, remote, f"refs/heads/{branch}", f"refs/tags/v{requested['series']}.*")
+    require_remote_tip(root, branch, refs)
+    check_series(requested, (name.removeprefix("refs/tags/") for name in refs))
+    version = note_version(root)
+    series, patch = version.rsplit(".", 1)
+    if series != requested["series"]:
+        raise ValueError(f"Note version {version} does not match {branch}")
+    if int(requested["patch"]) < int(patch):
+        raise ValueError(f"{tag} would downgrade the Note crate")
+    return tag[1:].removesuffix("-pre")
+
+
+def verify_release(tag, root=ROOT):
+    """CI has a detached HEAD, full history, and the tag being published."""
+    validate_tag(tag, root)
+    requested = parse_tag(tag)
+    branch = f"v{requested['series']}.x"
+    commits = subprocess.check_output(
+        ["git", "rev-parse", f"refs/tags/{tag}^{{commit}}", "HEAD"], cwd=root, text=True
+    ).splitlines()
+    if commits[0] != commits[1]:
+        raise ValueError(f"HEAD does not match release tag {tag}")
+    # The branch may have advanced since the atomic push, e.g. on a retry.
+    if subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", f"refs/remotes/origin/{branch}"],
+                      cwd=root).returncode:
+        raise ValueError(f"Release commit for {tag} is not on origin/{branch}")
+    tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
+    check_series(requested, (name for name in tags.splitlines() if name != tag))
 
 
 def validate_tag(tag, root=ROOT):
@@ -84,42 +151,35 @@ def release_channel(tag, root=ROOT):
     return "preview" if tag.endswith("-pre") else "stable"
 
 
-def build_options(tag, root, *, allow_missing=False):
+def build_mode(tag, root):
     # A lightweight tag's contents are the commit message, not release options.
     contents = subprocess.check_output(
         ["git", "tag", "--list", tag, "--format=%(objecttype)%0a%(contents)"],
         cwd=root, text=True,
     )
     kind, _, message = contents.partition("\n")
-    # Before tagging, validate just the changelog with the default options.
-    if kind == "commit" or (allow_missing and not kind):
-        message = ""
-    elif kind != "tag":
+    if kind == "commit":
+        return "cross"
+    if kind != "tag":
         raise ValueError(f"Missing or invalid release tag: {tag}")
 
-    def option(name, default, alternative):
-        lines = [line.strip() for line in message.splitlines()
-                 if re.match(rf"\s*{name}\b", line, re.IGNORECASE)]
-        if not lines:
-            return default
-        if len(lines) != 1 or lines[0] not in (f"{name}: {default}", f"{name}: {alternative}"):
-            raise ValueError(f"Expected exactly one {name}: {default} or {name}: {alternative}")
-        return lines[0].split(": ")[1]
-
-    return option("Build-macOS", "false", "true") == "true", option("Build-Mode", "cross", "native")
+    lines = [line.strip() for line in message.splitlines()
+             if re.match(r"\s*Build-Mode\b", line, re.IGNORECASE)]
+    if not lines:
+        return "cross"
+    if len(lines) != 1 or lines[0] not in ("Build-Mode: cross", "Build-Mode: native"):
+        raise ValueError("Expected exactly one Build-Mode: cross or Build-Mode: native")
+    return lines[0].split(": ")[1]
 
 
 def release_plan(tag, root=ROOT):
     channel = release_channel(tag, root)
-    macos, mode = build_options(tag, root)
-    return channel, *build_plan(tag, macos, mode)
+    return channel, *build_plan(tag, build_mode(tag, root))
 
 
-def build_plan(tag, macos, mode):
+def build_plan(tag, mode):
     native, cross, packages, assets = [], [], [], []
     for target, spec in TARGETS.items():
-        if spec.platform == "macos" and not macos:
-            continue
         # Every binary is verified and packaged on its target OS, regardless of build host.
         job = {"target": target, "os": spec.runner}
         packages.append(job)
@@ -165,7 +225,7 @@ def note_entries(path, body, headings, empty):
 
 
 def release_notes(tag, root=ROOT):
-    """Validate the changelog and add first-launch help only for releases with DMGs."""
+    """Validate the changelog and add channel-specific macOS first-launch help."""
     channel = release_channel(tag, root)
     path = root / "docs/releases" / f"{tag}.md"
     body = path.read_text(encoding="utf-8").strip()
@@ -182,9 +242,6 @@ def release_notes(tag, root=ROOT):
     for sha in sorted(commits):
         if subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], cwd=root).returncode:
             raise ValueError(f"{path}: commit {sha} is not in the release history")
-    macos, _ = build_options(tag, root, allow_missing=True)
-    if not macos:
-        return body
     app, _, _ = channel_identity(channel)
     command = f'`sudo xattr -r -d com.apple.quarantine "/Applications/{app}.app"`'
     chinese += (
@@ -506,27 +563,33 @@ def package_targets(tag, target, *, build=False, root=ROOT):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=(
-        "check-version", "validate", "channel", "plan", "notes", "package",
+        "check-branch", "check-version", "verify-release", "validate", "channel", "plan", "notes", "package",
     ))
     source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--branch", help="Version branch to cut from main (vMAJOR.MINOR.x)")
     source.add_argument("--tag")
     source.add_argument("--channel", choices=("preview", "stable"), help="Plan without a Git tag")
-    parser.add_argument("--macos", action="store_true", help="Include both Macs with plan --channel")
     parser.add_argument("--native", action="store_true", help="Use native builds with plan --channel")
     parser.add_argument("--remote")
     parser.add_argument("--target", choices=[*TARGETS, "all"], help="Rust target or all (Linux host)")
     parser.add_argument("--build", action="store_true", help="Compile before packaging using the CI scripts")
     args = parser.parse_args()
+    if (args.branch is not None) != (args.command == "check-branch"):
+        parser.error("--branch is required and only valid with check-branch")
     if args.channel and args.command != "plan":
         parser.error("--channel is only valid with plan")
-    if (args.macos or args.native) and not args.channel:
-        parser.error("--macos and --native require plan --channel; tagged builds use the tag options")
+    if args.native and not args.channel:
+        parser.error("--native requires plan --channel; tagged builds use the tag mode")
     if args.build and args.command != "package":
         parser.error("--build is only valid with package")
-    if args.command == "check-version":
-        if not args.remote:
-            parser.error("check-version requires --remote")
+    if args.command in ("check-branch", "check-version") and not args.remote:
+        parser.error(f"{args.command} requires --remote")
+    if args.command == "check-branch":
+        print(check_branch(args.branch, args.remote))
+    elif args.command == "check-version":
         print(check_version(args.tag, args.remote))
+    elif args.command == "verify-release":
+        verify_release(args.tag)
     elif args.command == "validate":
         print(validate_tag(args.tag))
     elif args.command == "channel":
@@ -535,7 +598,7 @@ def main():
         if args.channel:
             channel = args.channel
             tag = f"v{note_version(ROOT)}" + ("-pre" if channel == "preview" else "")
-            matrices, assets = build_plan(tag, args.macos, "native" if args.native else "cross")
+            matrices, assets = build_plan(tag, "native" if args.native else "cross")
         else:
             tag = args.tag
             channel, matrices, assets = release_plan(tag)
