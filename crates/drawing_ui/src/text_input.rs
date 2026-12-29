@@ -41,6 +41,14 @@ pub(crate) struct TextEdit {
 }
 
 impl TextEdit {
+    pub(crate) fn composing(&self, cx: &App) -> bool {
+        self.marked.is_some()
+            || self
+                .markdown
+                .as_ref()
+                .is_some_and(|content| content.composing(cx))
+    }
+
     pub(crate) fn set_sticky_ink(&mut self, ink: Option<String>) {
         self.sticky_ink = ink;
         self.layout = None;

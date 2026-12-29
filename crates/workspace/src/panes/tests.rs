@@ -168,7 +168,7 @@ fn every_view_kind_can_move_to_a_pane(cx: &mut TestAppContext) {
             review_label: None,
             snapshot: text::Buffer::new(text::Rope::from_str(path)).snapshot(),
         };
-        w.open_comparison(None, input("a.md"), Some(input("b.md")), window, cx);
+        w.open_comparison(None, input("a.md"), input("b.md"), window, cx);
         let diff = w.active_menu_document().unwrap().clone();
         assert!(matches!(diff, DocumentView::Compare(_)));
         w.pane_action(&Split(Left), window, cx);
@@ -231,9 +231,11 @@ fn shared_load_save_as_and_disk_conflict(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().canonicalize().unwrap().join("loaded.md");
     let dest = path.with_file_name("renamed.md");
+    let history = || crate::local_history::Store::at(dir.path().join("History"));
     std::fs::write(&path, "original").unwrap();
     let (w, v) = cx.add_window_view(|window, cx| {
         let mut w = Workspace::new(vec![path.clone()], window, cx);
+        w.timeline = crate::timeline::Timeline::start(history(), cx);
         w.pane_action(&Split(Right), window, cx);
         assert_eq!(w.tabs.len(), 2);
         w.close_tab(0, window, cx);
@@ -254,6 +256,10 @@ fn shared_load_save_as_and_disk_conflict(cx: &mut TestAppContext) {
     });
     v.simulate_new_path_selection(|_| Some(dest.clone()));
     v.run_until_parked();
+    assert!(history().list(&path).unwrap().is_empty());
+    let saved = history().list(&dest).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(history().read(saved[0].id).unwrap(), "original!");
     w.read_with(v, |w, cx| {
         for t in &w.tabs {
             assert_eq!(t.requested_path.as_ref(), Some(&dest));

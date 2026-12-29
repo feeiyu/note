@@ -32,7 +32,8 @@ impl Viewport {
     }
     pub fn zoom_at(&mut self, p: Point<Pixels>, bounds: Bounds<Pixels>, factor: f64) {
         let scene = self.to_scene(p, bounds);
-        self.zoom = (self.zoom * factor).clamp(0.1, 8.);
+        // A fitted read-only overview can start below the editor's 10% floor.
+        self.zoom = (self.zoom * factor).clamp(self.zoom.min(0.1), 8.);
         let local = p - bounds.origin;
         self.offset = [
             f32::from(local.x) as f64 - scene[0] * self.zoom,

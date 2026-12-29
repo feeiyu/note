@@ -86,6 +86,7 @@ pub(super) enum DockDocument {
     Markdown,
     Compare,
     Drawing,
+    Text,
     Other,
 }
 
@@ -95,6 +96,8 @@ impl DockDocument {
             Some(DocumentView::Text(editor)) if editor.read(cx).is_markdown() => Self::Markdown,
             Some(DocumentView::Compare(_)) => Self::Compare,
             Some(DocumentView::Drawing(_)) => Self::Drawing,
+            Some(DocumentView::Snapshot(view)) if view.read(cx).has_outline() => Self::Compare,
+            Some(DocumentView::Text(_) | DocumentView::Snapshot(_)) => Self::Text,
             _ => Self::Other,
         }
     }
@@ -182,7 +185,8 @@ impl Panel {
     pub(super) fn available(self, kind: DockDocument) -> bool {
         match self {
             Self::Project | Self::Search => true,
-            Self::Outline | Self::Timeline => {
+            Self::Timeline => kind != DockDocument::Other,
+            Self::Outline => {
                 matches!(kind, DockDocument::Markdown | DockDocument::Compare)
             }
             Self::Comments => kind == DockDocument::Markdown,
@@ -558,10 +562,9 @@ impl Workspace {
                 DocumentView::Text(editor) => {
                     editor.update(cx, |editor, cx| editor.outline_panel(card_width, cx))
                 }
-                DocumentView::Compare(view) => {
-                    view.update(cx, |view, cx| view.outline_panel(card_width, cx))
-                }
-                _ => return None,
+                other => other
+                    .read_only_text(cx)?
+                    .update(cx, |view, cx| view.outline_panel(card_width, cx)),
             }),
             Panel::Comments => wrap_card(document?.text()?.update(cx, |editor, cx| {
                 editor.comments_panel(card_width, window, cx)
@@ -732,8 +735,10 @@ impl Workspace {
                         cx.listener(|workspace, _, window, cx| {
                             // Let the dock change decide where search input focus goes.
                             if workspace.project_search.has_focus(window, cx)
-                                || matches!(workspace.active_menu_document(),
-                                    Some(DocumentView::Compare(view)) if view.read(cx).focus.is_focused(window))
+                                || workspace
+                                    .active_menu_document()
+                                    .and_then(|doc| doc.read_only_text(cx))
+                                    .is_some_and(|view| view.read(cx).focus.is_focused(window))
                             {
                                 window.prevent_default();
                             }

@@ -144,13 +144,13 @@ impl Editor {
 
     /// Apply a backed-up revision as one undoable edit, retaining the disk
     /// baseline so the next save still checks for external modifications.
-    pub fn restore_markdown(&mut self, revision: u64, text: &str, cx: &mut Context<Self>) -> bool {
+    pub fn restore_history(&mut self, revision: u64, text: &str, cx: &mut Context<Self>) -> bool {
         if !self.path_operation_ready()
             || !self.can_edit_document()
             || self.external.pending.is_some()
             || self.marked.is_some()
             || self
-                .markdown_snapshot()
+                .history_snapshot()
                 .is_none_or(|s| s.revision != revision)
         {
             return false;

@@ -7,7 +7,7 @@ Note 是用 Rust 和 GPUI 构建的原生 Markdown 编辑器，不依赖 WebView
 
 - **Markdown 编辑** — 支持文本格式、任务列表、表格编辑和代码高亮。
 - **[智能体审查（Agent Review）](docs/agent-cli.md)** — Codex 或 Claude Code 逐条回复，每条评论下可单独查看对应的修改差异。
-- **[本地历史](docs/local-history.md)** — 记录文件保存时的版本和智能体每轮修改的快照，可查看差异或恢复历史版本。
+- **[本地历史](docs/local-history.md)** — 查看和恢复 Markdown、普通文本及白板的历史版本，也可回看智能体每轮修改的快照。
 - **Markdown 对比** — 在源码或渲染视图中对比文件、历史版本或智能体审查中的改动。
 - **[PDF 导出](docs/markdown-editing.md#导出为-pdf)** — 导出当前草稿，包含未保存的修改。
 - **[原生 Vim 模式](docs/vim.md)** — 支持普通、插入、可视模式和多光标编辑。

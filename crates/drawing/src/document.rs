@@ -64,7 +64,17 @@ impl Document {
         self.saved = u64::MAX;
     }
 
-    pub fn commit(&mut self, mut scene: Scene) -> Result<bool, Error> {
+    pub fn commit(&mut self, scene: Scene) -> Result<bool, Error> {
+        self.commit_scene(scene, false)
+    }
+
+    /// A history restore must be reversible even when the previous scene alone
+    /// exceeds the normal memory budget. The next edit applies the usual limit.
+    pub fn restore(&mut self, scene: Scene) -> Result<bool, Error> {
+        self.commit_scene(scene, true)
+    }
+
+    fn commit_scene(&mut self, mut scene: Scene, restore: bool) -> Result<bool, Error> {
         if scene == *self.current.scene {
             return Ok(false);
         }
@@ -107,7 +117,8 @@ impl Document {
         // Bounded full snapshots for scene history. No history entry per
         // pointer movement; callers commit the complete gesture exactly once.
         while self.undo.len() > 64
-            || self.undo.iter().map(snapshot_size).sum::<usize>() > 32 * 1024 * 1024
+            || (self.undo.len() > usize::from(restore)
+                && self.undo.iter().map(snapshot_size).sum::<usize>() > 32 * 1024 * 1024)
         {
             self.undo.pop_front();
         }
@@ -299,6 +310,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             [8, 1, 1]
         );
+    }
+
+    #[test]
+    fn restore_keeps_one_oversized_undo_step() {
+        let oversized = Scene {
+            source: "x".repeat(32 * 1024 * 1024 + 1),
+            ..Default::default()
+        };
+        let mut document = Document::new(oversized);
+        let original = document.snapshot();
+        assert!(document.restore(Scene::default()).unwrap());
+        document.undo();
+        assert!(Arc::ptr_eq(&original.scene, &document.snapshot().scene));
+        assert!(!document.is_dirty());
+        document.redo();
+        assert!(document.is_dirty());
+        document.commit(changed(&document, 12.)).unwrap();
+        assert_eq!(document.undo.len(), 1);
     }
 
     #[test]

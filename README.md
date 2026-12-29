@@ -7,7 +7,7 @@ Write directly in the rendered document, switch to Markdown source, or sketch on
 
 - **Markdown editing** — formatting, task lists, editable tables and syntax highlighting.
 - **[Agent Review](docs/agent-cli.md)** — review replies from Codex or Claude Code and inspect individual diffs directly from each comment.
-- **[Local History](docs/local-history.md)** — track saved file versions and each round of agent edits. View diffs or restore earlier versions.
+- **[Local History](docs/local-history.md)** — view and restore earlier versions of Markdown files, plain text files and whiteboards. Revisit snapshots of each round of agent edits.
 - **Markdown Diff** — compare files, Local History versions, or changes from Agent Review in source or rendered view.
 - **[PDF export](docs/markdown-editing.md#导出为-pdf)** — export the current draft, including unsaved edits.
 - **[Native Vim mode](docs/vim.md)** — use Normal, Insert and Visual modes with multiple cursors.

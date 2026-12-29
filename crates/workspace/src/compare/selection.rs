@@ -121,7 +121,7 @@ impl Selection {
     }
 }
 
-impl Compare {
+impl ReadOnlyText {
     pub(crate) fn supports(&self, command: Command) -> bool {
         !self.loading
             && match command {
@@ -158,7 +158,7 @@ impl Compare {
     fn selected_text(&self, tab: usize) -> String {
         let range = self.selection.range();
         if self.source
-            && self.split
+            && (self.split || self.single())
             && range.start == Position::default()
             && range.end.item == self.index.len
         {

@@ -31,7 +31,7 @@ impl Outline {
     }
 }
 
-impl OutlineHost for Compare {
+impl OutlineHost for ReadOnlyText {
     fn outline_tree(&mut self) -> &mut OutlineTree {
         &mut self.outline.sides[self.outline.side].tree
     }
@@ -62,7 +62,7 @@ impl OutlineHost for Compare {
     }
 }
 
-impl Compare {
+impl ReadOnlyText {
     pub(super) fn target_item(&self) -> Option<usize> {
         let side = self.outline.side;
         let Navigation::Heading(index) = self.navigation else {
@@ -91,7 +91,7 @@ impl Compare {
         let switch =
             ui::compact_icon_button("compare-outline-switch", icon, tooltip, false, &theme)
                 .invisible()
-                .when(!self.single, |el| {
+                .when(!self.single(), |el| {
                     el.group_hover("outline-card", |style| style.visible())
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {

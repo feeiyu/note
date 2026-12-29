@@ -1,4 +1,4 @@
-//! Local Markdown snapshots. All methods are blocking and belong on an I/O
+//! Local document snapshots. All methods are blocking and belong on an I/O
 //! worker. The channel lock covers read-modify-write across Note processes.
 //! Neither the document path nor any path from JSON is a write destination.
 use serde::{Deserialize, Serialize};
@@ -313,6 +313,9 @@ impl Store {
         source: Source,
         reference: Option<String>,
     ) -> io::Result<Option<VersionId>> {
+        if source == Source::Save && text.len() > SAVE_LIMIT && reference.is_none() {
+            return Ok(None);
+        }
         self.record_at(
             path,
             text,
@@ -322,6 +325,8 @@ impl Store {
         )
     }
 
+    // The workspace applies its automatic-save policy before queuing and
+    // supplies the original timestamp, independent of queue latency.
     pub(super) fn record_at(
         &self,
         path: &Path,
@@ -330,9 +335,6 @@ impl Store {
         reference: Option<String>,
         now: i64,
     ) -> io::Result<Option<VersionId>> {
-        if source == Source::Save && text.len() > SAVE_LIMIT && reference.is_none() {
-            return Ok(None);
-        }
         let path = identity(path)?;
         let (_lock, catalog) = self.lock()?;
         self.append(

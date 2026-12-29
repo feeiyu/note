@@ -84,7 +84,7 @@ impl Bar {
     }
 }
 
-impl Compare {
+impl ReadOnlyText {
     fn split_x(&self, ratio: f32, cx: &App) -> Pixels {
         let width = self.viewport.list_width.max(px(1.));
         let min = ui::scaled(180., cx).min(width / 2.);
@@ -345,7 +345,7 @@ impl Compare {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{click, input};
-    use super::Compare;
+    use super::ReadOnlyText;
     use gpui::{MouseButton, Pixels, Point, point, px, size};
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -375,7 +375,7 @@ mod tests {
             }
             input("列表.md", &source)
         });
-        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(tabs, window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| ReadOnlyText::new(tabs, window, cx));
         visual.simulate_resize(size(px(1100.), px(540.)));
         visual.run_until_parked();
         click(visual, "compare.split");

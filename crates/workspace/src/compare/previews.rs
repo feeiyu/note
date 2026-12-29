@@ -41,8 +41,8 @@ impl Previews {
     }
 }
 
-impl Compare {
-    fn poll_previews(&mut self, side: usize, cx: &mut Context<Compare>) {
+impl ReadOnlyText {
+    fn poll_previews(&mut self, side: usize, cx: &mut Context<ReadOnlyText>) {
         PreviewQueue::poll(
             self,
             cx,

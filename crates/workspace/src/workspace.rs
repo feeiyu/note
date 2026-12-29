@@ -2,6 +2,7 @@
 //! Text views share a document while keeping independent selection and viewport state.
 use super::*;
 use crate::commands::RecentKind;
+use crate::document_history::SavedContent;
 use crate::document_view::DocumentRef;
 use crate::image_view::ImageView;
 use crate::session::DocumentSnapshot;
@@ -398,7 +399,7 @@ impl Workspace {
                     }
                     DocumentSnapshot::Drawing(snapshot)
                 }
-                DocumentRef::Compare(_) => continue,
+                DocumentRef::Compare(_) | DocumentRef::Snapshot(_) => continue,
                 DocumentRef::Image(view) => {
                     DocumentSnapshot::file_reference(view.path(), Default::default())
                 }
@@ -574,14 +575,22 @@ impl Workspace {
         }
     }
 
-    fn remember_saved_path(&mut self, id: usize, path: PathBuf, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
-            && tab.requested_path.as_ref() != Some(&path)
-        {
-            let path = canonical_path(path);
-            if tab.requested_path.as_ref() == Some(&path) {
-                return;
-            }
+    fn document_saved(
+        &mut self,
+        id: usize,
+        path: PathBuf,
+        saved: SavedContent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        let path = if tab.requested_path.as_ref() == Some(&path) {
+            path
+        } else {
+            canonical_path(path)
+        };
+        if tab.requested_path.as_ref() != Some(&path) {
             let document = tab.document;
             for view in self.tabs.iter_mut().filter(|t| t.document == document) {
                 view.requested_path = Some(path.clone());
@@ -595,8 +604,9 @@ impl Workspace {
                 self.reveal_selected(cx);
             }
             self.file_loaded(id);
-            remember_path(&mut self.recent_files, path);
+            remember_path(&mut self.recent_files, path.clone());
         }
+        self.record_save(path, saved, cx);
     }
 
     pub(super) fn open_recent(
@@ -687,8 +697,10 @@ impl Workspace {
         }
         // Read-only views delegate workspace shortcuts to the host.
         let readonly_focused = self.active_menu_document().is_some_and(|document| {
-            matches!(document, DocumentView::Image(_) | DocumentView::Compare(_))
-                && document.read(cx).focus_handle().is_focused(window)
+            matches!(
+                document,
+                DocumentView::Image(_) | DocumentView::Compare(_) | DocumentView::Snapshot(_)
+            ) && document.read(cx).focus_handle().is_focused(window)
         });
         if (self.active != panes::EMPTY && !readonly_focused)
             || !(event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
@@ -993,16 +1005,12 @@ impl Workspace {
                     }
                     EditorEvent::Saved(snapshot) => {
                         if let Some(path) = editor.read(cx).path() {
-                            workspace.remember_saved_path(id, path.to_owned(), cx);
-                            if let Some(path) = workspace
-                                .tabs
-                                .iter()
-                                .find(|tab| tab.id == id)
-                                .and_then(|tab| tab.requested_path.clone())
-                                && DocumentKind::for_path(&path) == DocumentKind::Markdown
-                            {
-                                workspace.record_save(path, snapshot.clone(), cx);
-                            }
+                            workspace.document_saved(
+                                id,
+                                path.to_owned(),
+                                SavedContent::Text(snapshot.clone()),
+                                cx,
+                            );
                         }
                         // An untitled text tab can now enter the open-file scope.
                         if workspace.folders.roots.is_empty() {
@@ -1016,6 +1024,16 @@ impl Workspace {
         self.register_tab(&editor, DocumentView::Text, path, window, cx, events);
         if updates_search_scope {
             self.refresh_project_search(false, cx);
+        }
+    }
+
+    pub(super) fn invalidate_drawing_previews(&self, cx: &mut App) {
+        for tab in &self.tabs {
+            if let Some(editor) = tab.editor.text()
+                && editor.read(cx).is_markdown()
+            {
+                editor.update(cx, |editor, cx| editor.invalidate_drawing(None, cx));
+            }
         }
     }
 
@@ -1033,15 +1051,14 @@ impl Workspace {
                 move |workspace, drawing_entity, event, window, cx| match event {
                     drawing_ui::DrawingEvent::Close => workspace.close_tab(id, window, cx),
                     drawing_ui::DrawingEvent::FileLoaded => workspace.file_loaded(id),
-                    drawing_ui::DrawingEvent::Saved(path) => {
-                        workspace.remember_saved_path(id, path.clone(), cx);
-                        for tab in &workspace.tabs {
-                            if let Some(editor) = tab.editor.text()
-                                && editor.read(cx).is_markdown()
-                            {
-                                editor.update(cx, |editor, cx| editor.invalidate_drawing(None, cx));
-                            }
-                        }
+                    drawing_ui::DrawingEvent::Saved { path, bytes } => {
+                        workspace.document_saved(
+                            id,
+                            path.clone(),
+                            SavedContent::Bytes(bytes.clone()),
+                            cx,
+                        );
+                        workspace.invalidate_drawing_previews(cx);
                     }
                     drawing_ui::DrawingEvent::ExternalChange => {
                         if !drawing_entity.update(cx, |editor, _| editor.begin_external_prompt()) {
@@ -1194,7 +1211,9 @@ impl Workspace {
             match &tab.editor {
                 DocumentView::Text(e) => e.update(cx, |e, cx| e.retry_open(&path, cx)),
                 DocumentView::Drawing(e) => e.update(cx, drawing_ui::DrawingEditor::retry_open),
-                DocumentView::Compare(_) => unreachable!("comparison tabs have no file path"),
+                DocumentView::Compare(_) | DocumentView::Snapshot(_) => {
+                    unreachable!("history tabs have no file path")
+                }
                 DocumentView::Image(e) => e.update(cx, ImageView::retry_open),
             }
             self.activate(tab.id, window, cx);

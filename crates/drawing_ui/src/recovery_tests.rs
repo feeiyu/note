@@ -293,3 +293,33 @@ fn deferred_watch_read_and_invalid_external_scene_preserve_recoverable_content(
         assert!(e.is_dirty());
     });
 }
+
+#[gpui::test]
+fn history_restore_rechecks_pending_text_and_disk_baseline(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("guard.excalidraw");
+    load_fixture(&editor, visual, &path);
+    let clean =
+        visual.update(|window, cx| editor.read(cx).history_snapshot(true, window, cx).unwrap());
+    editor.update_in(visual, |e, window, cx| {
+        // An acknowledged external change can replace the note without changing the scene.
+        e.external.baseline = Some(Arc::new(vec![]));
+        assert!(!e.restore_history(clean, Scene::default(), window, cx));
+        assert!(!e.document.scene().elements.is_empty());
+        e.external.baseline = Some(Arc::new(std::fs::read(&path).unwrap()));
+    });
+    visual.simulate_keystrokes("t");
+    let position = drawing_origin(visual) + point(px(520.), px(400.));
+    visual.simulate_click(position, Default::default());
+    visual.simulate_input("first");
+    let before =
+        visual.update(|window, cx| editor.read(cx).history_snapshot(true, window, cx).unwrap());
+    visual.simulate_input(" second");
+    editor.update_in(visual, |e, window, cx| {
+        assert!(!e.restore_history(before, Scene::default(), window, cx));
+        let live = e.history_snapshot(false, window, cx).unwrap();
+        assert!(live.encode(&path).unwrap().contains("first second"));
+        assert!(e.text.is_some());
+    });
+}

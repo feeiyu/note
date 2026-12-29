@@ -525,11 +525,15 @@ impl Editor {
     /// An immutable copy of the current document, including unsaved edits.
     /// Do not expose the empty placeholder while the file is still opening.
     pub fn markdown_snapshot(&self) -> Option<text::Snapshot> {
-        (self.is_markdown()
-            && !self.loading
-            && self.pending_lines.is_none()
-            && self.embedded.is_none())
-        .then(|| self.buffer.snapshot())
+        self.is_markdown()
+            .then(|| self.history_snapshot())
+            .flatten()
+    }
+
+    /// Standalone plain text and Markdown share the same versioned buffer.
+    pub fn history_snapshot(&self) -> Option<text::Snapshot> {
+        (!self.loading && self.pending_lines.is_none() && self.embedded.is_none())
+            .then(|| self.buffer.snapshot())
     }
 
     pub fn is_source_mode(&self) -> bool {

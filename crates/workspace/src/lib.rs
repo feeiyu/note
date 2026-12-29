@@ -7,6 +7,7 @@ mod comments_tests;
 mod compare;
 mod divider;
 mod docks;
+mod document_history;
 mod document_view;
 mod export_pdf;
 mod file_icons;

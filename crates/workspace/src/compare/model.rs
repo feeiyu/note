@@ -127,53 +127,10 @@ fn align(lines: &[Vec<&str>; 2], mut pos: [usize; 2], end: [usize; 2]) -> Vec<[O
 
 impl Comparison {
     pub fn new(snapshots: [Snapshot; 2]) -> Self {
-        let [left, right] = snapshots.each_ref().map(language::document_rows);
-        let math = [left.formulae, right.formulae];
-        let mut doc = Self {
-            lines: [left.lines, right.lines],
-            outlines: [left.outline, right.outline],
-            ..Self::default()
-        };
+        let mut doc = Self::default();
         let mut folded = false;
         for (side, snapshot) in snapshots.iter().enumerate() {
-            for (row, line) in doc.lines[side].iter().enumerate() {
-                folded |= line.block.table.is_some();
-                let block = if let Some(formula) = math[side].at(row) {
-                    if formula.lines.start != row {
-                        continue;
-                    }
-                    let Some((source, _)) = formula.source(snapshot) else {
-                        continue;
-                    };
-                    Block {
-                        lines: formula.lines.clone(),
-                        preview: Preview::Formula(source.into_owned()),
-                    }
-                } else if line.block.closed_fence
-                    && let Some(range) = &line.block.fence_lines
-                    && range.start == row
-                    && let Some(diagram) = Diagram::from_lines(snapshot, range.clone())
-                {
-                    Block {
-                        lines: range.clone(),
-                        preview: Preview::Mermaid(diagram),
-                    }
-                } else if !line.code
-                    && !line.block.in_fence
-                    && !line.block.unverified
-                    && snapshot.rope.line(row).len_chars() <= language::ROW_CHARS
-                    && let Some(image) = line.block.image_embed(&line.text)
-                {
-                    Block {
-                        lines: row..row + 1,
-                        preview: Preview::Image(image),
-                    }
-                } else {
-                    continue;
-                };
-                folded |= block.lines.len() > 1;
-                doc.blocks[side].insert(row, block);
-            }
+            folded |= doc.load_markdown(side, snapshot);
         }
         // Only folding changes token boundaries. Images on individual lines
         // can share alignment and inline marks with the literal source.
@@ -184,6 +141,96 @@ impl Comparison {
         }
         doc.place_language_changes();
         doc
+    }
+
+    /// Single-document reads use only the unified renderer's right column.
+    /// No second parse, diff tokens, or hunk computation.
+    pub fn single(snapshot: &Snapshot, markdown: bool) -> Self {
+        let mut doc = Self::default();
+        let folded = if markdown {
+            doc.load_markdown(1, snapshot)
+        } else {
+            doc.lines[1] = snapshot
+                .rope
+                .lines()
+                .map(|line| {
+                    let mut text = line.to_string();
+                    if text.ends_with('\n') {
+                        text.pop();
+                        if text.ends_with('\r') {
+                            text.pop();
+                        }
+                    }
+                    RichLine {
+                        text,
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            false
+        };
+        let rows = |source| {
+            let mut pairs = Vec::new();
+            let mut row = 0;
+            while row < doc.lines[1].len() {
+                pairs.push(Pair {
+                    rows: [None, Some(row)],
+                    ..Default::default()
+                });
+                row = doc.row_end(1, row, source);
+            }
+            pairs
+        };
+        let raw = rows(true);
+        doc.rendered = folded.then(|| rows(false));
+        doc.raw = raw;
+        doc
+    }
+
+    fn load_markdown(&mut self, side: usize, snapshot: &Snapshot) -> bool {
+        let rows = language::document_rows(snapshot);
+        self.lines[side] = rows.lines;
+        self.outlines[side] = rows.outline;
+        let mut folded = false;
+        for (row, line) in self.lines[side].iter().enumerate() {
+            folded |= line.block.table.is_some();
+            let block = if let Some(formula) = rows.formulae.at(row) {
+                if formula.lines.start != row {
+                    continue;
+                }
+                let Some((source, _)) = formula.source(snapshot) else {
+                    continue;
+                };
+                Block {
+                    lines: formula.lines.clone(),
+                    preview: Preview::Formula(source.into_owned()),
+                }
+            } else if line.block.closed_fence
+                && let Some(range) = &line.block.fence_lines
+                && range.start == row
+                && let Some(diagram) = Diagram::from_lines(snapshot, range.clone())
+            {
+                Block {
+                    lines: range.clone(),
+                    preview: Preview::Mermaid(diagram),
+                }
+            } else if !line.code
+                && !line.block.in_fence
+                && !line.block.unverified
+                && snapshot.rope.line(row).len_chars() <= language::ROW_CHARS
+                && let Some(image) = line.block.image_embed(&line.text)
+            {
+                Block {
+                    lines: row..row + 1,
+                    preview: Preview::Image(image),
+                }
+            } else {
+                continue;
+            };
+            folded |= block.lines.len() > 1;
+            self.blocks[side].insert(row, block);
+        }
+        folded
     }
 
     // The editor displays the language at the bottom of a code block. Move the
@@ -454,6 +501,23 @@ mod tests {
 
     fn compare(old: &str, new: &str) -> Comparison {
         Comparison::new([old, new].map(|s| text::Buffer::new(text::Rope::from_str(s)).snapshot()))
+    }
+
+    #[test]
+    fn single_snapshot_has_no_changes_and_only_markdown_folds_tables() {
+        let snapshot = text::Buffer::new(text::Rope::from_str(
+            "| a | b |\r\n| --- | --- |\r\n| c | d |",
+        ))
+        .snapshot();
+        for markdown in [true, false] {
+            let doc = Comparison::single(&snapshot, markdown);
+            assert!(doc.lines[0].is_empty());
+            assert_eq!(doc.lines[1][0].text, "| a | b |");
+            assert_eq!(doc.pairs(true).len(), 3);
+            assert_eq!(doc.pairs(false).len(), if markdown { 2 } else { 3 });
+            assert!(doc.ranges(true).is_empty());
+            assert!(doc.ranges(false).is_empty());
+        }
     }
 
     #[test]

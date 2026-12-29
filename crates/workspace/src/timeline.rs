@@ -1,8 +1,10 @@
-//! The panel follows a live Markdown tab, including while inspecting its
-//! immutable comparisons. Queue jobs synchronously to preserve save/move order.
+//! The panel follows a live document, including while inspecting its
+//! immutable history. Queue jobs synchronously to preserve save/move order.
+mod comparison;
+
 use super::*;
-use crate::compare::Input;
-use crate::local_history::{self, Entry, Source, Store, VersionId};
+use crate::document_history::{Preview, SnapshotView};
+use crate::local_history::{Entry, Source, Store, VersionId};
 use gpui::prelude::*;
 use i18n::t;
 use std::io;
@@ -20,6 +22,7 @@ pub(super) struct Timeline {
     entries: Vec<Entry>,
     selected: Option<VersionId>,
     base: Option<VersionId>,
+    can_compare: bool,
     message: Option<&'static str>,
     scroll: ScrollHandle,
 }
@@ -117,47 +120,6 @@ enum Action {
 }
 
 impl Workspace {
-    fn timeline_owner(&self, cx: &App) -> Option<(usize, PathBuf, Entity<Editor>)> {
-        let (owner, origin) = match self.active_menu_document()? {
-            DocumentView::Compare(view) => {
-                let (id, path) = view.read(cx).history_origin()?;
-                (id, Some(path))
-            }
-            _ => (self.active, None),
-        };
-        let tab = self.tabs.iter().find(|tab| tab.id == owner)?;
-        let editor = tab.editor.text()?;
-        let path = tab.requested_path.as_ref()?;
-        // Failed opens leave a requested path on an untitled placeholder.
-        // A comparison must also never target a later Save As destination.
-        let document = editor.read(cx);
-        (document.path().is_some()
-            && origin.is_none_or(|source| source == path)
-            && document.is_markdown()
-            && DocumentKind::for_path(path) == DocumentKind::Markdown)
-            .then(|| (owner, path.clone(), editor.clone()))
-    }
-
-    pub(super) fn record_save(
-        &mut self,
-        path: PathBuf,
-        saved: text::Snapshot,
-        cx: &mut Context<Self>,
-    ) {
-        if saved.rope.len_bytes() <= local_history::SAVE_LIMIT {
-            // Queue latency must not change the save coalescing window.
-            let now = chrono::Utc::now().timestamp_millis();
-            self.write_history(
-                move |store| {
-                    store
-                        .record_at(&path, &saved.rope.to_string(), Source::Save, None, now)
-                        .map(|_| ())
-                },
-                cx,
-            );
-        }
-    }
-
     pub(super) fn move_history(&mut self, from: PathBuf, to: PathBuf, cx: &mut Context<Self>) {
         self.write_history(move |store| store.moved(&from, &to), cx);
     }
@@ -243,40 +205,13 @@ impl Workspace {
         if self.timeline.path.as_ref() != Some(&path) {
             return;
         }
-        let Some(snapshot) = editor.read(cx).markdown_snapshot() else {
-            self.show_transient_notice(i18n::Message::new("files.busy"), cx);
-            return;
-        };
-        if matches!(action, Action::Create) {
-            let target = path.clone();
-            let result = self.timeline.enqueue(move |store| {
-                store.record(&target, &snapshot.rope.to_string(), Source::Manual, None)
-            });
-            cx.spawn(async move |this, cx| {
-                let result = result.await;
-                this.update(cx, |this, cx| match result {
-                    Ok(id) if this.timeline.path.as_ref() == Some(&path) => {
-                        this.timeline.selected = id;
-                        this.timeline.scroll.set_offset(Default::default());
-                        this.load_timeline(cx);
-                    }
-                    Ok(_) => {}
-                    Err(err) => this.history_error(err, cx),
-                })
-                .ok();
-            })
-            .detach();
-            return;
-        }
-        let Some(id) = self.timeline.selected else {
-            return;
-        };
-        if matches!(action, Action::Base) {
+        let selected = self.timeline.selected;
+        if let (Action::Base, Some(id)) = (action, selected) {
             self.timeline.base = (self.timeline.base != Some(id)).then_some(id);
             cx.notify();
             return;
         }
-        if matches!(action, Action::Delete) {
+        if let (Action::Delete, Some(id)) = (action, selected) {
             let Some(entry) = self
                 .timeline
                 .entries
@@ -308,116 +243,66 @@ impl Workspace {
             .detach();
             return;
         }
-        let active = self.active;
-        if matches!(action, Action::Restore) {
-            let revision = snapshot.revision;
+
+        if !matches!(action, Action::Create | Action::Restore) {
+            let Some(id) = selected else { return };
+            if matches!(action, Action::View) {
+                self.view_snapshot(owner, path, id, window, cx);
+            } else if self.timeline.can_compare {
+                let base = match action {
+                    Action::CompareWith(base) => Some(base),
+                    _ => None,
+                };
+                self.compare_history(owner, path, id, base, window, cx);
+            }
+            return;
+        }
+        let snapshot = match editor.capture_history(matches!(action, Action::Restore), window, cx) {
+            Ok(snapshot) => snapshot,
+            Err(message) => return self.show_transient_notice(message, cx),
+        };
+        if matches!(action, Action::Create) {
             let target = path.clone();
             let result = self.timeline.enqueue(move |store| {
-                store.prepare_restore(&target, id, &snapshot.rope.to_string())
+                store.record(&target, &snapshot.encode(&target)?, Source::Manual, None)
             });
-            cx.spawn_in(window, async move |this, cx| {
+            cx.spawn(async move |this, cx| {
                 let result = result.await;
-                this.update_in(cx, |this, window, cx| {
-                    this.load_timeline(cx);
-                    match result {
-                        Ok(body) => {
-                            if this.active == active
-                                && this.timeline_owner(cx) == Some((owner, path, editor.clone()))
-                                && editor
-                                    .update(cx, |e, cx| e.restore_markdown(revision, &body, cx))
-                            {
-                                this.activate(owner, window, cx);
-                            } else {
-                                this.show_transient_notice(
-                                    i18n::Message::new("timeline.changed"),
-                                    cx,
-                                );
-                            }
-                        }
-                        Err(err) => this.history_error(err, cx),
+                this.update(cx, |this, cx| match result {
+                    Ok(id) if this.timeline.path.as_ref() == Some(&path) => {
+                        this.timeline.selected = id;
+                        this.timeline.scroll.set_offset(Default::default());
+                        this.load_timeline(cx);
                     }
+                    Ok(_) => {}
+                    Err(err) => this.history_error(err, cx),
                 })
                 .ok();
             })
             .detach();
             return;
         }
-        let view = matches!(action, Action::View);
-        let base = match action {
-            Action::CompareWith(base) => Some(base),
-            _ => None,
-        };
-        let left = base.unwrap_or(id);
-        let right = (view || base.is_some()).then_some(id);
-        let current = Input {
-            review_label: None,
-            path: path.clone(),
-            version: None,
-            unsaved: editor.read(cx).is_dirty(),
-            snapshot,
-        };
-        // Resolve by UUID before queuing I/O. Times are only display labels
-        // and two separate snapshots can have the same label and contents.
-        if let Some((tab, comparison, _)) =
-            self.comparison_tab([(&path, Some(left)), (&path, right)], cx)
-        {
-            comparison.update(cx, |comparison, cx| {
-                comparison.revisit_history(owner, current, cx)
-            });
-            self.activate(tab, window, cx);
-            if base.is_some() {
-                self.timeline.base = None;
-            }
-            return;
-        }
-        let time = |id| {
-            self.timeline
-                .entries
-                .iter()
-                .find(|entry| entry.id == id)
-                .map(|entry| stamp(entry.timestamp_ms))
-        };
-        let (Some(left_label), Some(right_label)) = (time(left), time(id)) else {
+        let Some(id) = selected else {
             return;
         };
+        let active = self.active;
         let target = path.clone();
         let result = self.timeline.enqueue(move |store| {
-            let history = |id, label| -> io::Result<Input> {
-                Ok(Input {
-                    review_label: None,
-                    path: target.clone(),
-                    version: Some((id, label)),
-                    unsaved: false,
-                    snapshot: text::Buffer::new(text::Rope::from_str(
-                        &store.read_for(&target, id)?,
-                    ))
-                    .snapshot(),
-                })
-            };
-            let left = history(left, left_label)?;
-            let right = if view {
-                None
-            } else if base.is_some() {
-                Some(history(id, right_label)?)
-            } else {
-                Some(current)
-            };
-            Ok((left, right))
+            let body = store.prepare_restore(&target, id, &snapshot.encode(&target)?)?;
+            snapshot.prepare(&target, body)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await;
             this.update_in(cx, |this, window, cx| {
-                if this.active != active
-                    || this.timeline.selected != Some(id)
-                    || this.timeline_owner(cx) != Some((owner, path, editor))
-                {
-                    return;
-                }
+                this.load_timeline(cx);
                 match result {
-                    Ok((left, right)) => {
-                        this.open_comparison(Some(owner), left, right, window, cx);
-                        if base.is_some() && this.timeline.base == base {
-                            this.timeline.base = None;
+                    Ok(restore) => {
+                        let unchanged = this.active == active
+                            && this.timeline_owner(cx) == Some((owner, path, editor.clone()));
+                        if unchanged && restore.apply(&editor, this, window, cx) {
+                            this.activate(owner, window, cx);
+                        } else {
+                            this.show_transient_notice(i18n::Message::new("timeline.changed"), cx);
                         }
                     }
                     Err(err) => this.history_error(err, cx),
@@ -428,12 +313,80 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn sync_timeline(&mut self, kind: docks::DockDocument, cx: &mut Context<Self>) {
-        let path = if self.docks.is_panel_visible(docks::Panel::Timeline, kind) {
-            self.timeline_owner(cx).map(|(_, path, _)| path)
-        } else {
-            None
+    fn view_snapshot(
+        &mut self,
+        owner: usize,
+        path: PathBuf,
+        version: VersionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self
+            .timeline
+            .entries
+            .iter()
+            .find(|entry| entry.id == version)
+        else {
+            return;
         };
+        if let Some((id, view)) = self.tabs.iter().find_map(|tab| {
+            let DocumentView::Snapshot(view) = &tab.editor else {
+                return None;
+            };
+            let snapshot = view.read(cx);
+            (snapshot.version == version && snapshot.path == path).then(|| (tab.id, view.clone()))
+        }) {
+            view.update(cx, |view, _| view.owner = owner);
+            self.activate(id, window, cx);
+            return;
+        }
+        let time = stamp(entry.timestamp_ms);
+        let active = self.active;
+        let target = path.clone();
+        let result = self
+            .timeline
+            .enqueue(move |store| Preview::decode(&target, store.read_for(&target, version)?));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = result.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.active != active
+                    || this.timeline.selected != Some(version)
+                    || !this
+                        .timeline_owner(cx)
+                        .is_some_and(|(tab, source, _)| tab == owner && source == path)
+                {
+                    return;
+                }
+                let preview = match result {
+                    Ok(preview) => preview,
+                    Err(error) => return this.history_error(error, cx),
+                };
+                let view =
+                    cx.new(|cx| SnapshotView::new(owner, path, version, time, preview, window, cx));
+                this.register_tab(
+                    &view,
+                    DocumentView::Snapshot,
+                    None,
+                    window,
+                    cx,
+                    |_, _, _| Subscription::new(|| {}),
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn sync_timeline(&mut self, kind: docks::DockDocument, cx: &mut Context<Self>) {
+        let owner = self
+            .docks
+            .is_panel_visible(docks::Panel::Timeline, kind)
+            .then(|| self.timeline_owner(cx))
+            .flatten();
+        self.timeline.can_compare = owner
+            .as_ref()
+            .is_some_and(|(_, path, editor)| editor.can_compare_history(path, cx));
+        let path = owner.map(|(_, path, _)| path);
         if self.timeline.path != path {
             self.timeline.menu = None;
             self.timeline.path = path;
@@ -514,6 +467,7 @@ impl Workspace {
                 .child(div().p_4().text_size(ui::u(12.)).child(t!(key)))
                 .into_any_element();
         }
+        let can_compare = state.can_compare;
         let rows = state.entries.iter().enumerate().filter_map(|(i, entry)| {
             let id = entry.id;
             let selected = state.selected == Some(id);
@@ -577,7 +531,7 @@ impl Workspace {
                         .text_size(ui::u(11.))
                         .child(ui::menu_label(time)),
                 )
-                // A second click must not take focus back from the new comparison.
+                // A second click must not take focus back from the new tab.
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_mouse_down(
                     MouseButton::Right,
@@ -597,12 +551,20 @@ impl Workspace {
                     }),
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    // The first click of a double-click already opens the diff.
+                    // The first click of a double-click already opened this version.
                     if event.click_count() > 1 && this.timeline.selected == Some(id) {
                         return;
                     }
                     this.timeline.selected = Some(id);
-                    this.timeline_action(Action::CompareCurrent, window, cx);
+                    this.timeline_action(
+                        if can_compare {
+                            Action::CompareCurrent
+                        } else {
+                            Action::View
+                        },
+                        window,
+                        cx,
+                    );
                     cx.notify();
                 }));
             Some(row)
@@ -666,6 +628,7 @@ impl Workspace {
             Some(id) if !base => ("timeline.pair", Action::CompareWith(id)),
             _ => ("timeline.current", Action::CompareCurrent),
         };
+        let can_compare = state.can_compare;
         let items = [
             (
                 "timeline-compare",
@@ -701,48 +664,54 @@ impl Workspace {
                 Action::Delete,
             ),
         ];
-        let count = items.len() - usize::from(protected);
+        let first = if can_compare { 0 } else { 2 };
+        let count = items.len() - first - usize::from(protected);
         let theme = theme::theme(cx);
-        let rows = items
-            .into_iter()
-            .enumerate()
-            .map(|(i, (key, icon, label, action))| {
-                let enabled = i < count;
-                div()
-                    .when(i == 3 || i == 4, |section| {
-                        section.child(
-                            div()
-                                .h(px(1.))
-                                .mx(ui::u(4.))
-                                .my(ui::u(4.))
-                                .bg(rgb(theme.border_variant)),
+        let rows =
+            items
+                .into_iter()
+                .skip(first)
+                .enumerate()
+                .map(|(i, (key, icon, label, action))| {
+                    let enabled = i < count;
+                    div()
+                        .when(
+                            matches!(action, Action::Restore | Action::Delete),
+                            |section| {
+                                section.child(
+                                    div()
+                                        .h(px(1.))
+                                        .mx(ui::u(4.))
+                                        .my(ui::u(4.))
+                                        .bg(rgb(theme.border_variant)),
+                                )
+                            },
                         )
-                    })
-                    .child(
-                        div()
-                            .id(key)
-                            .debug_selector(move || key.into())
-                            .h(ui::u(28.))
-                            .px(ui::u(8.))
-                            .rounded(ui::u(4.))
-                            .flex()
-                            .items_center()
-                            .gap(ui::u(8.))
-                            .child(
-                                icon.element(rgb(theme.muted).into())
-                                    .debug_selector(move || format!("{key}-{}", icon.path())),
-                            )
-                            .child(ui::menu_label(t!(label)))
-                            .when(!enabled, |el| el.text_color(rgb(theme.muted)))
-                            .when(enabled, |el| {
-                                el.map(ui::menu_item(&theme, menu.highlighted == Some(i)))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.run_timeline_item(action, window, cx);
-                                    }))
-                            }),
-                    )
-            });
+                        .child(
+                            div()
+                                .id(key)
+                                .debug_selector(move || key.into())
+                                .h(ui::u(28.))
+                                .px(ui::u(8.))
+                                .rounded(ui::u(4.))
+                                .flex()
+                                .items_center()
+                                .gap(ui::u(8.))
+                                .child(
+                                    icon.element(rgb(theme.muted).into())
+                                        .debug_selector(move || format!("{key}-{}", icon.path())),
+                                )
+                                .child(ui::menu_label(t!(label)))
+                                .when(!enabled, |el| el.text_color(rgb(theme.muted)))
+                                .when(enabled, |el| {
+                                    el.map(ui::menu_item(&theme, menu.highlighted == Some(i)))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.run_timeline_item(action, window, cx);
+                                        }))
+                                }),
+                        )
+                });
         let popup = div()
             .id("timeline-context-menu")
             .debug_selector(|| "timeline-context-menu".into())
@@ -774,7 +743,7 @@ impl Workspace {
                     "down" => menu.highlighted = Some(index.map_or(0, |i| (i + 1) % count)),
                     "enter" => {
                         if let Some(i) = index.filter(|i| *i < count) {
-                            this.run_timeline_item(items[i].3, window, cx);
+                            this.run_timeline_item(items[first + i].3, window, cx);
                         }
                     }
                     _ => return,

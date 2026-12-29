@@ -8,7 +8,7 @@ use std::ops::Range;
 
 pub(super) struct Layout {
     pub selection: selection::Selection,
-    pub owner: WeakEntity<Compare>,
+    pub owner: WeakEntity<ReadOnlyText>,
     pub widths: [Pixels; 2],
     pub markers: std::cell::RefCell<md::MarkerWidths>,
     pub tables: [std::cell::RefCell<std::collections::HashMap<usize, Vec<Pixels>>>; 2],

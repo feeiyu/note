@@ -2,6 +2,10 @@ use super::{Action, DocumentView, Source, Store, Timeline, Workspace, stamp, t};
 use gpui::{Entity, EntityInputHandler, MouseButton, TestAppContext, VisualTestContext};
 use std::fs;
 
+fn markdown_owner(w: &Workspace, cx: &gpui::App) -> Entity<editor::Editor> {
+    w.timeline_owner(cx).unwrap().2.text().unwrap().clone()
+}
+
 fn click(cx: &mut VisualTestContext, key: &'static str) {
     let pos = cx
         .debug_bounds(key)
@@ -154,7 +158,7 @@ fn single_and_double_click_open_one_comparison_with_the_saved_file(cx: &mut Test
 fn actual_save_snapshot_then_manual_compare_restore_and_undo(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (w, visual) = setup(cx, root.path());
-    let editor = w.read_with(visual, |w, cx| w.timeline_owner(cx).unwrap().2);
+    let editor = w.read_with(visual, markdown_owner);
     click(visual, "toggle-timeline");
     editor.update_in(visual, |e, window, cx| {
         e.save(cx);
@@ -206,7 +210,7 @@ fn two_history_versions_view_delete_and_save_as(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (w, visual) = setup(cx, root.path());
     click(visual, "timeline-create");
-    let editor = w.read_with(visual, |w, cx| w.timeline_owner(cx).unwrap().2);
+    let editor = w.read_with(visual, markdown_owner);
     editor.update_in(visual, |e, window, cx| {
         e.replace_text_in_range(None, "new ", window, cx)
     });
@@ -242,13 +246,13 @@ fn two_history_versions_view_delete_and_save_as(cx: &mut TestAppContext) {
     click(visual, "timeline-view");
     assert!(visual.debug_bounds("compare.split").is_none());
     w.read_with(visual, |w, cx| {
-        let DocumentView::Compare(view) = w.active_menu_document().unwrap() else {
+        let DocumentView::Snapshot(view) = w.active_menu_document().unwrap() else {
             panic!()
         };
         let view = view.read(cx);
-        assert!(view.single);
-        assert!(view.display_name().starts_with("note.md · "));
-        assert!(!view.display_name().contains("↔"));
+        assert!(view.title.starts_with("note.md · "));
+        assert!(!view.title.contains("↔"));
+        assert!(view.has_outline());
     });
     assert!(visual.debug_bounds("compare.source").is_none());
     assert!(visual.debug_bounds("compare-gutter-1-0").is_none());
@@ -298,7 +302,7 @@ fn racing_edit_or_failed_backup_aborts_restore(cx: &mut TestAppContext) {
     click(visual, "timeline-create");
     w.update_in(visual, |w, window, cx| {
         w.timeline_action(Action::Restore, window, cx);
-        w.timeline_owner(cx).unwrap().2.update(cx, |e, cx| {
+        markdown_owner(w, cx).update(cx, |e, cx| {
             e.replace_text_in_range(None, "new ", window, cx)
         });
     });
@@ -309,9 +313,7 @@ fn racing_edit_or_failed_backup_aborts_restore(cx: &mut TestAppContext) {
     click(visual, "timeline-restore");
     w.read_with(visual, |w, cx| {
         assert_eq!(
-            w.timeline_owner(cx)
-                .unwrap()
-                .2
+            markdown_owner(w, cx)
                 .read(cx)
                 .markdown_snapshot()
                 .unwrap()
@@ -328,7 +330,7 @@ fn failed_document_save_records_nothing_and_history_failure_cannot_block_saving(
 ) {
     let root = tempfile::tempdir().unwrap();
     let (w, visual) = setup(cx, root.path());
-    let editor = w.read_with(visual, |w, cx| w.timeline_owner(cx).unwrap().2);
+    let editor = w.read_with(visual, markdown_owner);
     let path = root.path().join("note.md");
     let history = root.path().join("History");
     editor.update_in(visual, |e, window, cx| {
@@ -448,7 +450,7 @@ fn revisiting_a_version_reuses_the_tab_and_refreshes_current_edits(cx: &mut Test
         assert_eq!(w.tabs.len(), 2);
         assert_eq!(w.active, compare);
         w.activate(w.tabs[0].id, window, cx);
-        w.timeline_owner(cx).unwrap().2.update(cx, |e, cx| {
+        markdown_owner(w, cx).update(cx, |e, cx| {
             e.replace_text_in_range(None, "draft ", window, cx)
         });
     });
@@ -548,4 +550,289 @@ fn reusing_history_after_reopening_the_document_targets_the_new_editor(cx: &mut 
         assert_eq!(w.tabs.len(), 2);
         assert_eq!(w.timeline_owner(cx).unwrap().0, owner);
     });
+}
+
+fn snapshot_menu(visual: &mut VisualTestContext, row: &'static str) {
+    let pos = visual.debug_bounds(row).unwrap().center();
+    visual.simulate_mouse_down(pos, MouseButton::Right, Default::default());
+    visual.simulate_mouse_up(pos, MouseButton::Right, Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("timeline-view").is_some());
+    assert!(visual.debug_bounds("timeline-compare").is_none());
+    assert!(visual.debug_bounds("timeline-base").is_none());
+}
+
+#[gpui::test]
+fn drawing_save_manual_preview_restore_undo_and_delete(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (w, visual) = setup(cx, root.path());
+    let store = Store::at(root.path().join("History"));
+    let path = root.path().join("board.excalidraw");
+    click(visual, "toggle-timeline");
+    w.update_in(visual, |w, window, cx| w.add_drawing(None, window, cx));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("timeline-create").is_none());
+    visual.simulate_keystrokes("ctrl-s");
+    visual.simulate_new_path_selection(|_| Some(path.clone()));
+    visual.run_until_parked();
+    let path = path.canonicalize().unwrap();
+    let saved = store.list(&path).unwrap()[0].clone();
+    assert_eq!(saved.source, Source::Save);
+    let disk = fs::read_to_string(&path).unwrap();
+    assert_eq!(store.read(saved.id).unwrap(), disk);
+    let editor = w.read_with(visual, |w, _| w.active_drawing().unwrap().clone());
+    visual.simulate_keystrokes("ctrl-shift-t");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("timeline-entry-0").is_some());
+    visual.simulate_keystrokes("t");
+    let pos = visual.debug_bounds("drawing-surface").unwrap().center();
+    visual.simulate_click(pos, Default::default());
+    visual.simulate_input("draft");
+    click(visual, "timeline-create");
+    let manual = store.list(&path).unwrap()[0].clone();
+    assert_eq!(manual.source, Source::Manual);
+    let draft = store.read(manual.id).unwrap();
+    assert!(draft.contains("draft"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), disk);
+
+    click(visual, "timeline-entry-0");
+    assert!(visual.debug_bounds("drawing-snapshot").is_some());
+    assert!(visual.debug_bounds("drawing-surface").is_none());
+    visual.simulate_keystrokes("ctrl-s ctrl-z ctrl-+");
+    visual.simulate_keystrokes("ctrl-shift-t");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("timeline-card").is_some());
+    assert!(visual.debug_bounds("timeline-create").is_some());
+    snapshot_menu(visual, "timeline-entry-0");
+    click(visual, "timeline-view");
+    w.read_with(visual, |w, cx| {
+        assert_eq!(w.tabs.len(), 3);
+        let view = w.active_menu_document().unwrap();
+        assert!(matches!(view, DocumentView::Snapshot(_)));
+        assert!(view.read(cx).path().is_none());
+        assert!(!view.read(cx).is_dirty());
+        assert_eq!(w.timeline.path.as_ref(), Some(&path));
+    });
+    assert_eq!(store.list(&path).unwrap().len(), 2);
+    snapshot_menu(visual, "timeline-entry-1");
+    click(visual, "timeline-restore");
+    assert!(visual.debug_bounds("drawing-surface").is_some());
+    let count = |v: &mut VisualTestContext| {
+        editor.read_with(v, |e, _| e.draft_for_embed(&path).unwrap().elements.len())
+    };
+    assert_eq!(count(visual), 0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), disk);
+    let backup = store.list(&path).unwrap()[0].clone();
+    assert_eq!(backup.source, Source::BeforeRestore);
+    assert!(store.read(backup.id).unwrap().contains("draft"));
+    visual.simulate_keystrokes("ctrl-z");
+    assert_eq!(count(visual), 1);
+    visual.simulate_keystrokes("ctrl-shift-z");
+    assert_eq!(count(visual), 0);
+    snapshot_menu(visual, "timeline-entry-1");
+    click(visual, "timeline-delete");
+    visual.simulate_prompt_answer(t!("files.delete"));
+    visual.run_until_parked();
+    assert!(store.read(manual.id).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), disk);
+}
+
+#[gpui::test]
+fn obsidian_history_restores_only_canvas_and_save_as_is_independent(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (w, visual) = setup(cx, root.path());
+    let path = root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("board.excalidraw.md");
+    let store = Store::at(root.path().join("History"));
+    let limits = drawing::Limits::default();
+    let old_scene = drawing::excalidraw::decode(
+        include_bytes!("../../../../tests/fixtures/drawings/basic.excalidraw"),
+        limits,
+    )
+    .unwrap();
+    let note = |scene: &drawing::Scene, body: &str| {
+        String::from_utf8(
+            drawing::file_format::encode(&path, scene, &Default::default(), limits).unwrap(),
+        )
+        .unwrap()
+        .replace("# Excalidraw Data", &format!("{body}\n\n# Excalidraw Data"))
+    };
+    store
+        .record(&path, &note(&old_scene, "old note"), Source::Manual, None)
+        .unwrap();
+    let current = note(&drawing::Scene::default(), "current note");
+    fs::write(&path, &current).unwrap();
+    w.update_in(visual, |w, window, cx| {
+        w.open_path(path.clone(), window, cx)
+    });
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-shift-t");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("timeline-card").is_some());
+    assert!(visual.debug_bounds("timeline-create").is_some());
+    snapshot_menu(visual, "timeline-entry-0");
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), current);
+    assert_eq!(
+        store.read(store.list(&path).unwrap()[0].id).unwrap(),
+        current
+    );
+    visual.simulate_keystrokes("ctrl-s");
+    visual.run_until_parked();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("current note") && !saved.contains("old note"));
+    assert_eq!(
+        drawing::persistence::read(&path, limits)
+            .unwrap()
+            .elements
+            .len(),
+        old_scene.elements.len()
+    );
+    assert_eq!(store.read(store.list(&path).unwrap()[0].id).unwrap(), saved);
+    click(visual, "timeline-entry-0");
+    w.update_in(visual, |w, window, cx| {
+        w.activate(w.tabs[1].id, window, cx);
+        w.active_drawing()
+            .unwrap()
+            .update(cx, |e, cx| e.save(true, window, cx));
+    });
+    let copy = root.path().join("copy.excalidraw");
+    visual.simulate_new_path_selection(|_| Some(copy.clone()));
+    visual.run_until_parked();
+    assert_eq!(store.list(&path).unwrap().len(), 3);
+    assert_eq!(store.list(&copy.canonicalize().unwrap()).unwrap().len(), 1);
+    w.update_in(visual, |w, window, cx| w.activate(w.tabs[2].id, window, cx));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("timeline-create").is_none());
+}
+
+#[gpui::test]
+fn drawing_invalid_version_or_failed_backup_keeps_live_scene(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (w, visual) = setup(cx, root.path());
+    let history = root.path().join("History");
+    let store = Store::at(history.clone());
+    let path = root.path().canonicalize().unwrap().join("safe.excalidraw");
+    let disk = include_str!("../../../../tests/fixtures/drawings/basic.excalidraw");
+    fs::write(&path, disk).unwrap();
+    let empty = drawing::file_format::encode(
+        &path,
+        &drawing::Scene::default(),
+        &Default::default(),
+        drawing::Limits::default(),
+    )
+    .unwrap();
+    let valid = store
+        .record(
+            &path,
+            std::str::from_utf8(&empty).unwrap(),
+            Source::Manual,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    store.record(&path, "broken", Source::Manual, None).unwrap();
+    w.update_in(visual, |w, window, cx| {
+        w.open_path(path.clone(), window, cx)
+    });
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-shift-t");
+    visual.run_until_parked();
+    click(visual, "timeline-entry-0");
+    assert!(visual.debug_bounds("drawing-snapshot").is_none());
+    snapshot_menu(visual, "timeline-entry-0");
+    click(visual, "timeline-restore");
+    w.read_with(visual, |w, cx| {
+        assert!(!w.active_drawing().unwrap().read(cx).is_dirty())
+    });
+    fs::rename(&history, root.path().join("offline")).unwrap();
+    fs::write(&history, "blocked").unwrap();
+    w.update_in(visual, |w, window, cx| {
+        w.timeline.selected = Some(valid);
+        w.timeline_action(Action::Restore, window, cx)
+    });
+    visual.run_until_parked();
+    w.read_with(visual, |w, cx| {
+        assert!(!w.active_drawing().unwrap().read(cx).is_dirty())
+    });
+    assert_eq!(fs::read_to_string(path).unwrap(), disk);
+}
+
+#[gpui::test]
+fn all_plain_text_extensions_share_history_and_literal_preview(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (w, visual) = setup(cx, root.path());
+    let store = Store::at(root.path().join("History"));
+    for name in ["app.js", "notes.txt", "other.custom"] {
+        let path = root.path().canonicalize().unwrap().join(name);
+        let original = "# plain **text**\r\n\tconst x = '中文';\r\n";
+        fs::write(&path, original).unwrap();
+        w.update_in(visual, |w, window, cx| {
+            w.open_path(path.clone(), window, cx)
+        });
+        visual.run_until_parked();
+        let editor = w.read_with(visual, |w, cx| {
+            let editor = w.active_menu_document().unwrap().text().unwrap();
+            assert!(!editor.read(cx).is_markdown());
+            assert!(editor.read(cx).markdown_snapshot().is_none());
+            assert!(!w.timeline.can_compare);
+            assert_eq!(w.timeline.path.as_ref(), Some(&path));
+            editor.clone()
+        });
+        editor.update_in(visual, |editor, window, cx| {
+            editor.save(cx);
+            editor.replace_text_in_range(None, "draft ", window, cx);
+        });
+        visual.run_until_parked();
+        let saved = store.list(&path).unwrap()[0].clone();
+        assert_eq!(saved.source, Source::Save);
+        assert_eq!(store.read(saved.id).unwrap(), original);
+        click(visual, "timeline-create");
+        let draft = format!("draft {original}");
+        let manual = store.list(&path).unwrap()[0].clone();
+        assert_eq!(manual.source, Source::Manual);
+        assert_eq!(store.read(manual.id).unwrap(), draft);
+        click(visual, "timeline-entry-1");
+        assert!(visual.debug_bounds("text-snapshot").is_some());
+        assert!(visual.debug_bounds("compare-view").is_none());
+        assert!(visual.debug_bounds("compare-gutter-1-0").is_some());
+        assert!(visual.debug_bounds("compare.split").is_none());
+        visual.simulate_keystrokes("ctrl-/ ctrl-a ctrl-c ctrl-s");
+        visual.run_until_parked();
+        assert_eq!(
+            visual.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+            original
+        );
+        w.read_with(visual, |w, cx| {
+            let DocumentView::Snapshot(view) = w.active_menu_document().unwrap() else {
+                panic!()
+            };
+            assert!(!view.read(cx).has_outline());
+            assert_eq!(view.read(cx).version, saved.id);
+            assert_eq!(w.timeline_owner(cx).unwrap().2.text(), Some(&editor));
+        });
+        snapshot_menu(visual, "timeline-entry-1");
+        click(visual, "timeline-restore");
+        let live = |visual: &mut VisualTestContext| {
+            editor.read_with(visual, |e, _| {
+                e.history_snapshot().unwrap().rope.to_string()
+            })
+        };
+        assert_eq!(live(visual), original);
+        let backup = store.list(&path).unwrap()[0].clone();
+        assert_eq!(backup.source, Source::BeforeRestore);
+        assert_eq!(store.read(backup.id).unwrap(), draft);
+        visual.simulate_keystrokes("ctrl-z");
+        assert_eq!(live(visual), draft);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        snapshot_menu(visual, "timeline-entry-1");
+        click(visual, "timeline-delete");
+        visual.simulate_prompt_answer(t!("files.delete"));
+        visual.run_until_parked();
+        assert!(store.read(manual.id).is_err());
+    }
 }

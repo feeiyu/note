@@ -92,8 +92,8 @@ impl Operation {
         }
     }
 
-    fn run(&self) -> Result<Option<PathBuf>, i18n::Message> {
-        (|| -> std::io::Result<Option<PathBuf>> {
+    fn run(&self) -> Result<Option<(PathBuf, Vec<u8>)>, i18n::Message> {
+        (|| -> std::io::Result<Option<(PathBuf, Vec<u8>)>> {
             match self {
                 Self::File(path) => {
                     std::fs::OpenOptions::new()
@@ -150,7 +150,7 @@ fn whiteboard_stem(time: chrono::NaiveDateTime) -> String {
     format!("Drawing {}", time.format("%Y-%m-%d %H-%M-%S"))
 }
 
-fn create_whiteboard(parent: &Path, stem: &str) -> std::io::Result<PathBuf> {
+fn create_whiteboard(parent: &Path, stem: &str) -> std::io::Result<(PathBuf, Vec<u8>)> {
     let scene = drawing::Scene::default();
     let limits = drawing::Limits::default();
     for index in 1.. {
@@ -166,7 +166,7 @@ fn create_whiteboard(parent: &Path, stem: &str) -> std::io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
         match drawing::persistence::save_checked(&scene, &path, limits, None) {
-            Ok(_) => return Ok(path),
+            Ok(bytes) => return Ok((path, bytes)),
             Err(drawing::Error::Conflict { .. }) => continue,
             Err(error) => return Err(std::io::Error::other(error)),
         }
@@ -865,7 +865,16 @@ impl Workspace {
                     workspace.folders.editing = None;
                     workspace.folders.error = None;
                     // Once the unique filename is known, open it like any new file.
-                    let operation = created.map_or(operation, Operation::File);
+                    let operation = created.map_or(operation, |(path, bytes)| {
+                        workspace.record_save(
+                            path.clone(),
+                            crate::document_history::SavedContent::Bytes(std::sync::Arc::new(
+                                bytes,
+                            )),
+                            cx,
+                        );
+                        Operation::File(path)
+                    });
                     match &operation {
                         Operation::Move(from, to) => {
                             workspace.move_history(from.clone(), to.clone(), cx);
@@ -1578,8 +1587,12 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let file = folder.join("note.md");
         std::fs::write(&file, "note").unwrap();
+        let history = tempfile::tempdir().unwrap();
+        let store = || crate::local_history::Store::at(history.path().to_owned());
         let (workspace, visual) = cx.add_window_view(|window, cx| {
-            Workspace::new(vec![root.clone(), file.clone()], window, cx)
+            let mut workspace = Workspace::new(vec![root.clone(), file.clone()], window, cx);
+            workspace.timeline = crate::timeline::Timeline::start(store(), cx);
+            workspace
         });
         visual.run_until_parked();
 
@@ -1641,6 +1654,13 @@ mod tests {
             drawing::persistence::read(&drawing, drawing::Limits::default()).unwrap(),
             drawing::Scene::default()
         );
+        let entries = store().list(&drawing).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source, crate::local_history::Source::Save);
+        assert_eq!(
+            store().read(entries[0].id).unwrap(),
+            std::fs::read_to_string(&drawing).unwrap()
+        );
         assert!(visual.debug_bounds("drawing-surface").is_some());
         visual.update(|window, _| window.remove_window());
     }
@@ -1654,10 +1674,10 @@ mod tests {
             .unwrap();
         let stem = whiteboard_stem(time);
         assert_eq!(stem, "Drawing 2026-11-22 16-04-05");
-        let first = create_whiteboard(dir.path(), &stem).unwrap();
+        let first = create_whiteboard(dir.path(), &stem).unwrap().0;
         assert_eq!(first, dir.path().join(format!("{stem}{WHITEBOARD_SUFFIX}")));
         let original = std::fs::read(&first).unwrap();
-        let second = create_whiteboard(dir.path(), &stem).unwrap();
+        let second = create_whiteboard(dir.path(), &stem).unwrap().0;
         assert_eq!(
             second,
             dir.path().join(format!("{stem} (2){WHITEBOARD_SUFFIX}"))
@@ -1670,7 +1690,7 @@ mod tests {
         cx.update(theme::init);
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let drawing = create_whiteboard(&root, "aa").unwrap();
+        let drawing = create_whiteboard(&root, "aa").unwrap().0;
         let (workspace, visual) = cx.add_window_view(|window, cx| {
             Workspace::new(vec![drawing.clone(), root.clone()], window, cx)
         });
@@ -1709,7 +1729,9 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let folder = root.join("01 TODO");
         std::fs::create_dir(&folder).unwrap();
-        let drawing = create_whiteboard(&folder, "Drawing 2026-11-22 21:34:12").unwrap();
+        let drawing = create_whiteboard(&folder, "Drawing 2026-11-22 21:34:12")
+            .unwrap()
+            .0;
         let (_, visual) = cx.add_window_view(|window, cx| {
             Workspace::new(vec![drawing.clone(), root.clone()], window, cx)
         });

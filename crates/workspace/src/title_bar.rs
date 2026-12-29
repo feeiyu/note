@@ -300,13 +300,15 @@ impl Workspace {
             .debug_selector(move || format!("file-tab-{id}"))
             .relative()
             .max_w(ui::u(match editor {
-                DocumentRef::Compare(view) if !view.single && view.history_origin().is_some() => {
-                    480.
-                }
-                DocumentRef::Compare(_) => 380.,
+                DocumentRef::Compare(view) if view.history_origin().is_some() => 480.,
+                DocumentRef::Compare(_) | DocumentRef::Snapshot(_) => 380.,
                 _ => TAB_MAX_WIDTH,
             }))
             .map(|tab| match editor {
+                DocumentRef::Snapshot(view) => {
+                    let title = view.tooltip();
+                    tab.tooltip(move |_, cx| ui::text_tooltip(title.clone(), cx))
+                }
                 DocumentRef::Compare(view) => {
                     let title = view.tab_tooltip();
                     tab.tooltip(move |_, cx| ui::text_tooltip(title.clone(), cx))
@@ -387,7 +389,7 @@ impl Workspace {
                     .truncate()
                     .text_size(ui::u(12.))
                     .map(|label| match editor {
-                        DocumentRef::Compare(view) if !view.single => {
+                        DocumentRef::Compare(view) => {
                             if let Some((file, suffix)) = view.review_title() {
                                 return label
                                     .flex()

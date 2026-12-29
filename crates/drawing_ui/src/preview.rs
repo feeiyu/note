@@ -39,6 +39,25 @@ impl PreviewSource {
         }
     }
 
+    /// A standalone read-only canvas can pan independently of the paint clip.
+    pub fn fit(&self, bounds: Bounds<Pixels>) -> Viewport {
+        let mut view = self.preview().placement(bounds).0;
+        if view.zoom > 8. {
+            view.zoom_at(bounds.center(), bounds, 1.);
+        }
+        view
+    }
+
+    pub fn paint_canvas(
+        &self,
+        bounds: Bounds<Pixels>,
+        view: Viewport,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.preview().paint_view(bounds, view, bounds, window, cx);
+    }
+
     pub fn frame_preview(&self, id: &str) -> Option<Preview> {
         let index = self
             .scene
@@ -105,8 +124,19 @@ impl Preview {
     }
 
     pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        render::register_fonts(cx);
         let (view, clip) = self.placement(bounds);
+        self.paint_view(bounds, view, clip, window, cx);
+    }
+
+    fn paint_view(
+        &self,
+        bounds: Bounds<Pixels>,
+        view: Viewport,
+        clip: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        render::register_fonts(cx);
         let source = &self.source;
         let frame_id = self.frame().map(|frame| frame.id.as_str());
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {

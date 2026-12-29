@@ -40,14 +40,14 @@ use drawing::{Document, Element, ElementKind, Geometry, Limits, Scene, Style, Te
 use gpui::{prelude::*, *};
 use interaction::{Gesture, Tool};
 pub use preview::{Preview, PreviewSource};
-pub use recovery::RecoverySnapshot;
+pub use recovery::{HistorySnapshot, RecoverySnapshot};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 use text_input::TextEdit;
-use viewport::Viewport;
+pub use viewport::Viewport;
 
 actions!(drawing, [EditElementLink]);
 
@@ -72,7 +72,10 @@ pub enum DrawingEvent {
     New,
     Cycle(isize),
     Open,
-    Saved(PathBuf),
+    Saved {
+        path: PathBuf,
+        bytes: std::sync::Arc<Vec<u8>>,
+    },
     ExternalChange,
     ShowProperties,
 }
@@ -536,10 +539,10 @@ impl DrawingEditor {
                             this.document.mark_saved(&snapshot);
                             this.container =
                                 drawing::file_format::Container::from_source(&path, bytes.clone());
-                            this.external.baseline = Some(bytes);
+                            this.external.baseline = Some(bytes.clone());
                             this.external.pending = None;
                             this.error = None;
-                            cx.emit(DrawingEvent::Saved(path));
+                            cx.emit(DrawingEvent::Saved { path, bytes });
                         }
                         Err(error) => {
                             this.error = Some(error.to_string());

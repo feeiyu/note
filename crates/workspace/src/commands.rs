@@ -584,7 +584,9 @@ impl Command {
             Pane(action) => workspace.pane_action_enabled(*action, cx),
             TogglePinTab => document.is_some(),
             Edit(command, canvas) => {
-                matches!(document, Some(DocumentView::Compare(view)) if view.read(cx).supports(*command))
+                document
+                    .and_then(|doc| doc.read_only_text(cx))
+                    .is_some_and(|view| view.read(cx).supports(*command))
                     || text().is_some_and(|editor| editor.supports_command(*command))
                     || (canvas.is_some()
                         && document
@@ -762,10 +764,11 @@ impl Workspace {
                         });
                     }
                 }
-                Some(DocumentView::Compare(view)) => {
-                    view.update(cx, |view, cx| view.execute(text, cx))
+                other => {
+                    if let Some(view) = other.and_then(|doc| doc.read_only_text(cx)) {
+                        view.update(cx, |view, cx| view.execute(text, cx))
+                    }
                 }
-                Some(DocumentView::Image(_)) | None => {}
             },
             Search(replace) | SearchMatch(replace) => {
                 if let Some(editor) = self.active_menu_document().and_then(DocumentView::text) {

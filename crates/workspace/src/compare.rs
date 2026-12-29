@@ -1,5 +1,5 @@
-//! A comparison owns immutable inputs. No editor, save handler or session
-//! entry is created for either side.
+//! Shared read-only text layout for standalone snapshots and comparisons.
+//! Only pairs compute a diff or expose comparison commands.
 mod model;
 mod outline;
 mod previews;
@@ -119,12 +119,11 @@ impl Source {
 
 impl Workspace {
     // Match by the two resources, not tab text or current left/right order.
-    // A single read-only snapshot uses the same version on both sides.
     pub(super) fn comparison_tab(
         &self,
         sides: [Side<'_>; 2],
         cx: &App,
-    ) -> Option<(usize, Entity<Compare>, bool)> {
+    ) -> Option<(usize, Entity<ReadOnlyText>, bool)> {
         self.tabs.iter().find_map(|tab| {
             let DocumentView::Compare(view) = &tab.editor else {
                 return None;
@@ -145,13 +144,10 @@ impl Workspace {
         &mut self,
         owner: Option<usize>,
         left: Input,
-        right: Option<Input>,
+        right: Input,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Equal inputs in unified layout render one read-only Markdown document.
-        let single = right.is_none();
-        let right = right.unwrap_or_else(|| left.clone());
         let mut inputs = [left, right];
         // Recheck after I/O: another request may have opened or swapped the tab.
         if let Some((id, view, reversed)) =
@@ -171,10 +167,8 @@ impl Workspace {
             return;
         }
         let view = cx.new(|cx| {
-            let mut view = Compare::new(inputs, window, cx);
+            let mut view = ReadOnlyText::new(inputs, window, cx);
             view.history_owner = owner;
-            view.single = single;
-            view.split &= !single;
             view
         });
         self.register_tab(&view, DocumentView::Compare, None, window, cx, |_, _, _| {
@@ -266,7 +260,7 @@ impl Workspace {
                 )
             });
         let view = cx.new(|cx| {
-            let mut view = Compare::new(inputs, window, cx);
+            let mut view = ReadOnlyText::new(inputs, window, cx);
             view.review = Some(review);
             view
         });
@@ -347,7 +341,7 @@ impl Workspace {
                 .await;
             workspace
                 .update_in(cx, |this, window, cx| match result {
-                    Ok([left, right]) => this.open_comparison(None, left, Some(right), window, cx),
+                    Ok([left, right]) => this.open_comparison(None, left, right, window, cx),
                     Err(error) => {
                         drop(window.prompt(
                             PromptLevel::Warning,
@@ -372,14 +366,36 @@ enum Navigation {
     RevealChange,
 }
 
-pub(super) struct Compare {
+/// Snapshots reuse the read-only text layout, selection and media caches.
+#[derive(Clone)]
+enum Inputs {
+    Pair([Input; 2]),
+    Single { input: Input, markdown: bool },
+}
+
+impl Inputs {
+    fn each_ref(&self) -> [&Input; 2] {
+        match self {
+            Self::Pair(pair) => pair.each_ref(),
+            Self::Single { input, .. } => [input, input],
+        }
+    }
+}
+
+impl std::ops::Index<usize> for Inputs {
+    type Output = Input;
+    fn index(&self, index: usize) -> &Input {
+        self.each_ref()[index]
+    }
+}
+
+pub(super) struct ReadOnlyText {
     pub(super) focus: FocusHandle,
     review: Option<ReviewTab>,
     history_owner: Option<usize>,
-    pub(super) single: bool,
     viewport: viewport::Viewport,
     outline: outline::Outline,
-    inputs: [Input; 2],
+    inputs: Inputs,
     loading: bool,
     navigation: Navigation,
     generation: usize,
@@ -394,15 +410,47 @@ pub(super) struct Compare {
     typography: settings::Typography,
 }
 
-impl Compare {
+impl ReadOnlyText {
     fn new(inputs: [Input; 2], window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::create(Inputs::Pair(inputs), window, cx)
+    }
+
+    pub(super) fn snapshot(
+        path: PathBuf,
+        snapshot: text::Snapshot,
+        markdown: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = Input {
+            path,
+            snapshot,
+            unsaved: false,
+            version: None,
+            review_label: None,
+        };
+        Self::create(Inputs::Single { input, markdown }, window, cx)
+    }
+
+    fn single(&self) -> bool {
+        matches!(self.inputs, Inputs::Single { .. })
+    }
+
+    fn create(inputs: Inputs, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let split = matches!(inputs, Inputs::Pair(_)) && window.viewport_size().width >= px(860.);
+        let source = matches!(
+            inputs,
+            Inputs::Single {
+                markdown: false,
+                ..
+            }
+        );
         let mut view = Self {
             focus,
             review: None,
             history_owner: None,
-            single: false,
             viewport: viewport::Viewport::new(window.viewport_size().width),
             outline: Default::default(),
             inputs,
@@ -415,8 +463,8 @@ impl Compare {
             index: Rc::default(),
             list: ListState::new(0, ListAlignment::Top, px(160.)),
             current: 0,
-            split: window.viewport_size().width >= px(860.),
-            source: false,
+            split,
+            source,
             typography: settings::get(cx).resolved_typography(&theme::theme(cx)),
         };
         cx.on_release(|this, cx| this.previews.clear(cx)).detach();
@@ -444,7 +492,9 @@ impl Compare {
         self.history_owner = Some(owner);
         // Historical sides are immutable, including after the source file
         // has been closed and reopened under a new editor tab ID.
-        if let Some(side) = self.inputs.iter().position(|input| input.version.is_none()) {
+        if let Inputs::Pair(inputs) = &self.inputs
+            && let Some(side) = inputs.iter().position(|input| input.version.is_none())
+        {
             let mut updates = [None, None];
             updates[side] = Some(current);
             self.refresh(updates, cx);
@@ -453,7 +503,10 @@ impl Compare {
 
     fn refresh(&mut self, updates: [Option<Input>; 2], cx: &mut Context<Self>) {
         let mut changed = false;
-        for (side, update) in self.inputs.iter_mut().zip(updates) {
+        let Inputs::Pair(inputs) = &mut self.inputs else {
+            return;
+        };
+        for (side, update) in inputs.iter_mut().zip(updates) {
             if let Some(update) = update {
                 changed |= !side.snapshot.rope.is_instance(&update.snapshot.rope);
                 *side = update;
@@ -472,7 +525,7 @@ impl Compare {
 
     fn compute(&mut self, cx: &mut Context<Self>) {
         cx.notify();
-        let snapshots = self.inputs.each_ref().map(|input| input.snapshot.clone());
+        let inputs = self.inputs.clone();
         self.generation += 1;
         let generation = self.generation;
         self.selection.clear();
@@ -481,7 +534,14 @@ impl Compare {
         cx.spawn(async move |view, cx| {
             let diff = cx
                 .background_executor()
-                .spawn(async move { Comparison::new(snapshots) })
+                .spawn(async move {
+                    match inputs {
+                        Inputs::Single { input, markdown } => {
+                            Comparison::single(&input.snapshot, markdown)
+                        }
+                        Inputs::Pair(pair) => Comparison::new(pair.map(|input| input.snapshot)),
+                    }
+                })
                 .await;
             view.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -599,10 +659,9 @@ impl Compare {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let suffix = match (self.single, input.version.as_ref()) {
-                (true, Some((_, time))) => format!(" · {time}"),
-                (_, Some((_, time))) => format!("({time})"),
-                (_, None) if self.history_owner.is_some() && input.unsaved => {
+            let suffix = match input.version.as_ref() {
+                Some((_, time)) => format!("({time})"),
+                None if self.history_owner.is_some() && input.unsaved => {
                     format!("({})", t!("compare.unsaved"))
                 }
                 _ => String::new(),
@@ -634,11 +693,7 @@ impl Compare {
         }
 
         let [left, right] = self.names();
-        if self.single {
-            left
-        } else {
-            format!("{left} ↔ {right}")
-        }
+        format!("{left} ↔ {right}")
     }
 
     pub(super) fn tab_tooltip(&self) -> String {
@@ -660,9 +715,6 @@ impl Compare {
             }
             path
         });
-        if self.single {
-            return paths[0].clone();
-        }
         format!(
             "{}  {}\n{}  {}",
             t!("compare.old"),
@@ -722,7 +774,10 @@ impl Compare {
             .child(
                 button("compare-swap", Icon::Swap, t!("compare.swap"), false, false).on_click(
                     cx.listener(|this, _, _, cx| {
-                        this.inputs.swap(0, 1);
+                        let Inputs::Pair(inputs) = &mut this.inputs else {
+                            return;
+                        };
+                        inputs.swap(0, 1);
                         this.outline.swap();
                         this.compute(cx)
                     }),
@@ -758,7 +813,7 @@ impl Compare {
     }
 }
 
-impl Render for Compare {
+impl Render for ReadOnlyText {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let typography = settings::get(cx).resolved_typography(&theme);
@@ -768,7 +823,16 @@ impl Render for Compare {
         }
         let ready = !self.loading;
         let mut root = div()
-            .debug_selector(|| "compare-view".into())
+            .debug_selector({
+                let single = self.single();
+                move || {
+                    if single {
+                        "text-snapshot".into()
+                    } else {
+                        "compare-view".into()
+                    }
+                }
+            })
             .size_full()
             .relative()
             .flex()
@@ -803,7 +867,14 @@ impl Render for Compare {
                     "/" | "slash"
                         if (key.modifiers.control || key.modifiers.platform)
                             && !key.modifiers.alt
-                            && !key.modifiers.shift =>
+                            && !key.modifiers.shift
+                            && !matches!(
+                                this.inputs,
+                                Inputs::Single {
+                                    markdown: false,
+                                    ..
+                                }
+                            ) =>
                     {
                         this.set_layout(this.split, !this.source, cx);
                     }
@@ -823,7 +894,7 @@ impl Render for Compare {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .when(!self.single, |el| el.child(self.toolbar(ready, cx)));
+            .when(!self.single(), |el| el.child(self.toolbar(ready, cx)));
         if ready {
             let diff = self.diff.clone();
             let index = self.index.clone();
@@ -836,7 +907,7 @@ impl Render for Compare {
                 tables: Default::default(),
                 snapshots: self.inputs.each_ref().map(|i| i.snapshot.clone()),
                 split: self.split,
-                single: self.single,
+                single: self.single(),
                 source: self.source,
                 current: self.current,
                 theme,
@@ -875,7 +946,7 @@ impl Render for Compare {
 
 #[cfg(test)]
 mod tests {
-    use super::{Compare, Workspace};
+    use super::{ReadOnlyText, Workspace};
     use gpui::{TestAppContext, VisualTestContext};
 
     pub(super) fn input(path: impl Into<std::path::PathBuf>, text: &str) -> super::Input {
@@ -919,7 +990,7 @@ mod tests {
         assert_eq!(right.snapshot.rope, "# Unsaved");
 
         let inputs = pair(Some(input("draft.md", "# Edited").snapshot));
-        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| ReadOnlyText::new(inputs, window, cx));
         visual.run_until_parked();
         click(visual, "compare.split");
         view.read_with(visual, |v, _| {
@@ -1211,7 +1282,7 @@ mod tests {
         cx.update(theme::init);
         let sources = ["**中文**初稿\n第二行\n", "**中文**修订\n第二行\n"];
         let tabs = sources.map(|text| input("稿件.md", text));
-        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(tabs, window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| ReadOnlyText::new(tabs, window, cx));
         visual.run_until_parked();
         click(visual, "compare.split");
         let (start, end) = view.read_with(visual, |v, _| {
@@ -1250,7 +1321,8 @@ mod tests {
         for side in 0..2 {
             let mut inputs = [input("旧.md", ""), input("新.md", "")];
             inputs[side] = input("示例.md", source);
-            let (view, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+            let (view, visual) =
+                cx.add_window_view(|window, cx| ReadOnlyText::new(inputs, window, cx));
             visual.run_until_parked();
             for mode in ["compare.split", "compare.unified"] {
                 click(visual, mode);
@@ -1282,7 +1354,7 @@ mod tests {
         cx.update(theme::init);
         let inputs = ["rust", "c++"]
             .map(|lang| input("示例.md", &format!("```{lang}\nstruct Demo {{}}\n```")));
-        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| ReadOnlyText::new(inputs, window, cx));
         visual.run_until_parked();
         for mode in ["compare.split", "compare.unified"] {
             click(visual, mode);
@@ -1311,7 +1383,7 @@ mod tests {
         cx.update(theme::init);
         let text = "| 名称 | 版本 |\n| --- | --- |\n| 甲 | **乙** | 隐藏 |\n| 丁 |\n| 戊 | 己 |";
         let inputs = ["原稿.md", "修订.md"].map(|name| input(name, text));
-        let (_, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+        let (_, visual) = cx.add_window_view(|window, cx| ReadOnlyText::new(inputs, window, cx));
         visual.run_until_parked();
         for mode in ["compare.split", "compare.unified"] {
             click(visual, mode);
@@ -1330,7 +1402,7 @@ mod tests {
         let inputs = ["原稿", "修订"].map(|name| input(format!("{name}.md"), &format!(
                 "- **Python** {name}指南\n\n| 名称 | 版本 | 平台 |\n| --- | --- | --- |\n| Linux | **24** {name} | x86 |"
             )));
-        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(inputs, window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| ReadOnlyText::new(inputs, window, cx));
         visual.run_until_parked();
         let select = |visual: &mut VisualTestContext, side, line: &str, word: &str, click_count| {
             let position = view.read_with(visual, |v, _| {
@@ -1388,7 +1460,7 @@ mod tests {
             let source = format!("参数 $x^{n}$\n\n![图](plot-{n}.svg)\n\n$$\ny = x^{n}\n$$\n");
             input(folder.join("公式.md"), &source)
         });
-        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(tabs, window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| ReadOnlyText::new(tabs, window, cx));
         visual.run_until_parked();
         for mode in ["compare.split", "compare.unified"] {
             click(visual, mode);
@@ -1438,7 +1510,7 @@ mod tests {
             let source = format!("```mermaid\nflowchart LR\nA[开始] --> B[{label}]\n```\n\n说明");
             input("图.md", &source)
         });
-        let (view, visual) = cx.add_window_view(|window, cx| Compare::new(tabs, window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| ReadOnlyText::new(tabs, window, cx));
         visual.run_until_parked();
         for mode in ["compare.split", "compare.unified"] {
             click(visual, mode);
