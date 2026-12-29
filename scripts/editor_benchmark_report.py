@@ -3,6 +3,7 @@
 The JSON preserves raw samples, including slow and incorrect frames.
 --check exits nonzero for incomplete runs, geometry/source errors, a slow first
 view/semantic index, or operations exceeding the CPU budget at p95.
+Exit 3 is reserved for a correct run exceeding only the performance budget.
 These checks do not certify GPU presentation latency or every Markdown feature.
 """
 import argparse
@@ -16,10 +17,10 @@ def percentile(values, fraction):
     return ordered[max(0, math.ceil(len(ordered) * fraction) - 1)]
 
 
-def evaluate(report, cpu_ms=16.7, ready_ms=1000):
+def correctness_failures(report):
     failures = []
     samples = report["samples"]
-    if not report.get("completed") or len(samples) != report.get("expected_samples"):
+    if not report.get("completed") or not samples or len(samples) != report.get("expected_samples"):
         failures.append("incomplete benchmark or wrong sample count")
     if report["failures"]:
         failures.append(f'correctness/timeout failures: {report["failures"]}')
@@ -29,6 +30,12 @@ def evaluate(report, cpu_ms=16.7, ready_ms=1000):
         failures.append("first visible frame has incorrect block geometry")
     if report["final_bytes"] != report["fixture_bytes"]:
         failures.append("edit workload did not restore original byte length")
+    return failures
+
+
+def evaluate(report, cpu_ms=16.7, ready_ms=1000):
+    failures = correctness_failures(report)
+    samples = report["samples"]
     for key in ("first_visible_ms", "initial_semantic_ms"):
         if report.get(key) is None or report[key] > ready_ms:
             failures.append(f"{key} exceeds {ready_ms}ms")
@@ -73,7 +80,7 @@ def main():
     for failure in failures:
         print(f"- {failure}")
     if args.check and failures:
-        raise SystemExit(1)
+        raise SystemExit(1 if correctness_failures(report) else 3)
 
 
 if __name__ == "__main__":

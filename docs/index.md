@@ -32,7 +32,7 @@
 | 代码结构 / Source layout | [架构和 crate 职责](architecture.md) |
 | 审阅通信 / Review IPC | [AI 审阅与单实例 IPC](review-ipc.md) |
 | 初始设计 / Original proposal | [Markdown 双文件对比与审阅修改记录](markdown-compare.md) |
-| 大文件 / Large files | [性能模型与实测](performance.md) · [编辑器基准](editor-benchmark.md) |
+| 性能 / Performance | [统一基准入口与瓶颈分析](benchmarks.md) · [性能模型与实测](performance.md) · [编辑器基准](editor-benchmark.md) |
 | 验证 / Validation | [测试与实机诊断](testing.md) · [Markdown 渲染回归](markdown-compatibility.md) |
 
 历史记录与专项核查：[Markdown 重构验证](markdown-refactor-validation.md)、

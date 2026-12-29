@@ -1,4 +1,4 @@
-//! Measure the real workspace subtree without changing its layout or forcing cached views dirty.
+//! Measure a real view subtree without changing its layout or forcing cached views dirty.
 use gpui::*;
 use profiling::tracing::{self, Event, Metadata, Subscriber, span};
 use serde::Serialize;
@@ -50,9 +50,9 @@ impl Subscriber for Probe {
     fn event(&self, _: &Event<'_>) {}
 }
 
-pub struct BenchRoot(pub Entity<workspace::Workspace>, pub Probe);
+pub struct BenchRoot<T: Render>(pub Entity<T>, pub Probe);
 
-impl Render for BenchRoot {
+impl<T: Render> Render for BenchRoot<T> {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         TimedElement(self.0.clone().into_any_element(), self.1.clone())
     }
@@ -135,7 +135,7 @@ impl Probe {
     pub fn collect(&self) -> Vec<Frame> {
         let mut timings = self.0.lock().unwrap();
         let Timings { draws, phases, .. } = &mut *timings;
-        assert_eq!(draws.len(), phases.len(), "lost a workspace frame");
+        assert_eq!(draws.len(), phases.len(), "lost a benchmark frame");
         draws
             .drain(..)
             .zip(phases.drain(..))

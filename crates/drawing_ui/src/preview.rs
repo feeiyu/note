@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 pub struct PreviewSource {
     scene: Arc<Scene>,
     bounds: Geometry,
-    text: Rc<RefCell<rotated_text::Cache>>,
+    paint_cache: Rc<RefCell<render::Cache>>,
     images: images::Cache,
     markdown: markdown::Cache,
     path: Option<PathBuf>,
@@ -17,7 +17,7 @@ impl PreviewSource {
         Self {
             bounds: scene_bounds(&scene),
             scene,
-            text: Default::default(),
+            paint_cache: Default::default(),
             images: Default::default(),
             markdown: Default::default(),
             path,
@@ -147,7 +147,8 @@ impl Preview {
             let painter =
                 render::ScenePainter::new(&source.scene, source.path.as_deref(), view, bounds, cx);
             source.images.begin_frame(&source.scene, view, bounds, cx);
-            let mut text = source.text.borrow_mut();
+            let mut cache = source.paint_cache.borrow_mut();
+            cache.overview.begin_frame();
             for element in source
                 .scene
                 .elements
@@ -158,7 +159,7 @@ impl Preview {
                     element,
                     &source.images,
                     &source.markdown,
-                    &mut text,
+                    &mut cache,
                     window,
                     cx,
                 );

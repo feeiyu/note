@@ -1,5 +1,8 @@
 # 大文件编辑器 benchmark
 
+通过[统一入口](benchmarks.md)运行：`cargo bench --locked -p benchmarks -- editor native`。
+下文保留各驱动的独立复现方式和性能指标定义。
+
 ## 验收口径
 
 “100MiB 能打开”不是“100MiB 所有操作都流畅且渲染正确”。本基准分别记录：

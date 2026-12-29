@@ -428,6 +428,12 @@ fn add_stroke_paths(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Cache {
+    pub text: rotated_text::Cache,
+    pub overview: overview::Cache,
+}
+
 /// Canvas and Markdown previews paint the same content with the same clipping
 /// and binding relationships. A frame-only preview filters before painting.
 pub(crate) struct ScenePainter<'a> {
@@ -466,7 +472,7 @@ impl<'a> ScenePainter<'a> {
         element: &Element,
         images: &images::Cache,
         markdown: &markdown::Cache,
-        text: &mut rotated_text::Cache,
+        cache: &mut Cache,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -489,6 +495,13 @@ impl<'a> ScenePainter<'a> {
                 frame::paint(element, self.view, self.bounds, window, cx);
                 return false;
             }
+            if opacity == 1.
+                && cache
+                    .overview
+                    .paint(element, self.view, self.bounds, window)
+            {
+                return false;
+            }
             let is_markdown = markdown.paint(
                 element,
                 markdown::PaintContext {
@@ -506,7 +519,7 @@ impl<'a> ScenePainter<'a> {
             } else if matches!(element.kind, ElementKind::Image(_)) {
                 images.paint(element, self.view, self.bounds, window, cx);
             } else if matches!(element.kind, ElementKind::Text(_)) && element.angle != 0. {
-                text.paint(element, self.view, self.bounds, window);
+                cache.text.paint(element, self.view, self.bounds, window);
             } else {
                 paint_element(
                     element,
@@ -518,7 +531,14 @@ impl<'a> ScenePainter<'a> {
                 );
             }
             if matches!(element.kind, ElementKind::StickyNote { .. }) {
-                super::sticky_note::paint_footer(element, self.view, self.bounds, text, window, cx);
+                super::sticky_note::paint_footer(
+                    element,
+                    self.view,
+                    self.bounds,
+                    &mut cache.text,
+                    window,
+                    cx,
+                );
             }
             false
         };
@@ -557,6 +577,7 @@ impl DrawingEditor {
     pub(crate) fn paint(
         &mut self,
         canvas_hovered: bool,
+        selection: Option<&selection::SelectionFrame>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -588,6 +609,7 @@ impl DrawingEditor {
                 .or_else(|| self.text.as_ref().and_then(TextEdit::preview_scene))
                 .unwrap_or(self.document.scene());
             let mut painter = ScenePainter::new(scene, self.path.as_deref(), view, bounds, cx);
+            self.paint_cache.overview.begin_frame();
             if let Some(Gesture::Pointer(pointer::Stroke::Eraser { pending, .. })) = &self.gesture {
                 painter.pending_erasure = Some(pending);
             }
@@ -596,7 +618,16 @@ impl DrawingEditor {
             self.images
                 .begin_frame(&self.document.snapshot().scene, view, bounds, cx);
             let mut markdown_visible = HashSet::new();
-            for (index, element) in scene.elements.iter().enumerate() {
+            // Insert the temporary shape in paint order without materializing
+            // a second scene. Frame clipping and opacity use the normal painter.
+            let draft = self.box_preview(scene);
+            let (below, above) = scene.elements.split_at(
+                draft
+                    .as_ref()
+                    .map_or(scene.elements.len(), |(index, _)| *index),
+            );
+            let draft = draft.as_ref().map(|(_, element)| element);
+            for (index, element) in below.iter().chain(draft).chain(above).enumerate() {
                 if self
                     .text
                     .as_ref()
@@ -621,7 +652,7 @@ impl DrawingEditor {
                     element,
                     &self.images,
                     &self.markdown,
-                    &mut self.rotated_text,
+                    &mut self.paint_cache,
                     window,
                     cx,
                 ) {
@@ -667,9 +698,7 @@ impl DrawingEditor {
             {
                 frame::paint_drag_highlight(frame, view, bounds, window);
             }
-            if self.show_selection_controls()
-                && let Some(frame) = self.selection_frame()
-            {
+            if let Some(frame) = selection {
                 let theme = theme::theme(cx);
                 let palette = toolbar::Palette::for_theme(&theme);
                 let rotating = matches!(self.gesture, Some(Gesture::Rotate { .. }));

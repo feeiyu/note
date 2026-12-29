@@ -479,6 +479,19 @@ pub fn hit_with_interior(
             rotate_point(point, center(element), -element.angle),
         );
     }
+    // Canvas hover tests front-to-back. Reject distant basic shapes before
+    // allocating their contours; paths and markers can extend beyond the box.
+    if element.angle == 0. && element.is_shape() {
+        let g = &element.geometry;
+        let reach = tolerance + element.style.stroke_width / 2.;
+        if point[0] < g.x - reach
+            || point[0] > g.x + g.width + reach
+            || point[1] < g.y - reach
+            || point[1] > g.y + g.height + reach
+        {
+            return false;
+        }
+    }
     let vertices = outline(element);
     if matches!(element.kind, ElementKind::FreeDraw(_)) {
         if !crate::color::is_transparent(&element.style.background_color) {
@@ -682,9 +695,14 @@ mod tests {
         );
         assert!(!hit(&e, [60., 60.], 2.));
         assert!(hit(&e, [110., 60.], 2.));
+        // The fast rejection box must include both half the stroke and tolerance.
+        assert!(hit(&e, [113., 60.], 2.));
+        assert!(!hit(&e, [113.1, 60.], 2.));
         e.style.background_color = "#ffffff".into();
         assert!(hit(&e, [60., 60.], 2.));
         assert!(!hit(&e, [10., 20.], 2.));
+        e.angle = std::f64::consts::FRAC_PI_2;
+        assert!(hit(&e, [60., 110.], 0.));
     }
     #[test]
     fn negative_endpoint_bounds_and_transform() {

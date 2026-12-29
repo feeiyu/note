@@ -17,6 +17,7 @@ mod lasso_visual;
 mod lasso_work;
 mod links;
 pub mod markdown;
+mod overview;
 mod pointer;
 mod preview;
 mod properties;
@@ -120,7 +121,7 @@ pub struct DrawingEditor {
     markdown: markdown::Cache,
     // Keep a preview's renderer alive while its viewer is open, even offscreen.
     markdown_preview_inspector: Option<std::rc::Rc<dyn markdown::MarkdownContent>>,
-    rotated_text: rotated_text::Cache,
+    paint_cache: render::Cache,
     images: images::Cache,
     property_input: Entity<property_input::PropertyInput>,
     popup: Option<Popup>,
@@ -265,7 +266,7 @@ impl DrawingEditor {
             sticky_carets: HashMap::new(),
             markdown: Default::default(),
             markdown_preview_inspector: None,
-            rotated_text: Default::default(),
+            paint_cache: Default::default(),
             images: Default::default(),
             property_input,
             popup: None,
@@ -354,6 +355,13 @@ impl DrawingEditor {
     pub fn is_dirty(&self) -> bool {
         self.document.is_dirty()
             || self.external.pending.is_some()
+            || matches!(
+                self.gesture,
+                Some(Gesture::CreateBox {
+                    geometry: Some(_),
+                    ..
+                })
+            )
             || self
                 .text
                 .as_ref()
@@ -690,12 +698,20 @@ impl Render for DrawingEditor {
                                 canvas(
                                     move |bounds, window, cx| {
                                         let editor = controls_entity.read(cx);
+                                        // One snapshot for the hitboxes, painted borders and
+                                        // cursor. No geometry survives beyond this frame.
+                                        let selection = editor.visible_selection_frame();
                                         (
                                             window.insert_hitbox(bounds, HitboxBehavior::Normal),
-                                            editor.selection_hitboxes(bounds, window),
+                                            editor.selection_hitboxes(
+                                                selection.as_ref(),
+                                                bounds,
+                                                window,
+                                            ),
+                                            selection,
                                         )
                                     },
-                                    move |bounds, (hitbox, controls), window, cx| {
+                                    move |bounds, (hitbox, controls, selection), window, cx| {
                                         let canvas_hovered = hitbox.is_hovered(window);
                                         entity.update(cx, |this, cx| {
                                             if this
@@ -712,7 +728,12 @@ impl Render for DrawingEditor {
                                                     cx,
                                                 );
                                             }
-                                            this.paint(canvas_hovered, window, cx);
+                                            this.paint(
+                                                canvas_hovered,
+                                                selection.as_ref(),
+                                                window,
+                                                cx,
+                                            );
                                             let pointer = window.mouse_position();
                                             let cursor = if canvas_hovered
                                                 && this.picker.is_none()
@@ -726,7 +747,7 @@ impl Render for DrawingEditor {
                                             {
                                                 CursorStyle::PointingHand
                                             } else {
-                                                this.canvas_cursor(pointer)
+                                                this.cursor_for_frame(pointer, selection.as_ref())
                                             };
                                             window.set_cursor_style(cursor, &hitbox);
                                         });

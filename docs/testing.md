@@ -1,5 +1,7 @@
 # 测试分层与 Python 用例迁移
 
+性能测试独立运行，见[统一基准入口](benchmarks.md)。`cargo bench --locked -p benchmarks -- --list` 列出当前平台的场景，不启动测量。
+
 ## 默认运行方式
 
 ```sh

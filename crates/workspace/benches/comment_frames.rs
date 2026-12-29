@@ -1,7 +1,7 @@
 //! Headless CPU frame benchmark for a Markdown workspace with review threads.
 #[path = "comment_frames/fixture.rs"]
 mod fixture;
-#[path = "comment_frames/timing.rs"]
+#[path = "shared/timing.rs"]
 mod timing;
 
 use fixture::Fixture;

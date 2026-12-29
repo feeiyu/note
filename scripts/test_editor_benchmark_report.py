@@ -1,5 +1,5 @@
 import unittest
-from editor_benchmark_report import evaluate, percentile
+from editor_benchmark_report import correctness_failures, evaluate, percentile
 
 
 class ReportTest(unittest.TestCase):
@@ -22,10 +22,12 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(evaluate(report)[1], [])
         report["samples"][0]["semantic_errors"] = 1
         self.assertTrue(evaluate(report)[1])
+        self.assertTrue(correctness_failures(report))
         report["samples"][0]["semantic_errors"] = 0
         for sample in report["samples"][-6:]:
             sample["surface_cpu_ms"] = 40
         self.assertTrue(evaluate(report)[1])
+        self.assertFalse(correctness_failures(report))
         report["completed"] = False
         report["failures"] = {"incorrect_block_geometry_frame": 1}
         report["initial_semantic_ms"] = 20000

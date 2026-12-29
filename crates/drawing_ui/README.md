@@ -89,6 +89,7 @@ creating an `editor` → `drawing_ui` → `editor` dependency cycle.
 | `render` | Scene painting, text measurement/reflow, viewport culling |
 | `rotated_text` | Bounded per-editor cache of local-font outlines, drawn with GPUI paths |
 | `images` | Visible raster and static SVG preparation off-thread; separate 16-million-pixel budgets for shared sources and zoom-dependent display textures |
+| `overview` | Bounded, device-pixel shape sprites shared by matching elements in a zoomed-out view; other elements retain their vector paths |
 | `text_input` | Multiline editing, UTF-16 platform boundary, composition, caret and local history |
 | `viewport` | Scene/screen conversion and pointer-anchored zoom |
 | `preview` | Read-only fitting preview sharing the native shape/text painters |
@@ -181,8 +182,12 @@ creating an `editor` → `drawing_ui` → `editor` dependency cycle.
   drawing is guarded by the workspace.
 - Scene history is bounded to 64 snapshots and approximately 32 MiB of retained
   undo content. This is a basic full-snapshot implementation, not large-scene
-  incremental history. Viewport/selection gestures do not clone the scene;
-  content drag previews still do. Visible text is shaped when painted.
+  incremental history. Viewport/selection gestures do not clone the scene.
+  Rectangle, diamond, ellipse, sticky note, frame and embed creation keep only
+  the draft bounds and identity while dragging. Preview and release use the
+  same frame ownership and stacking rule. Only release materializes a scene.
+  Connected paths and edits to existing objects still use scene previews.
+  Visible text is shaped when painted.
   Resource limits are not frame-rate guarantees.
 
 ## Editing boundaries
@@ -229,6 +234,15 @@ Independent text retains explicit line breaks. The native text-edit overlay is
 horizontal; committed rotated labels are drawn from local font outlines using
 usvg and GPUI paths (8 cached entries). Color glyphs without outlines remain a
 verification boundary. No GPU/image data is stored in the scene.
+
+Below 100% zoom the canvas and previews can reuse the same rasterized ink for
+unrotated, solid, non-sketch rectangles, ellipses and diamonds up to 32 device
+pixels including padding. The key includes style, geometry, device scale and
+position within the pixel (eighths); moving by whole device pixels does not
+change the key. The cache holds at most 512 sprites (2 MiB of CPU pixels).
+Uncached shapes beyond the limit and faded frame/eraser previews use the
+vector painter. Hit testing and edits always use the original scene geometry.
+
 Properties read the actual selection, including bound labels. A mixed value never
 masquerades as a tool default. With no selection, controls configure the active
 creation tool without dirtying the scene or adding history. A committed property

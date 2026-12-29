@@ -1,6 +1,5 @@
-//! GPUI doesn't expose a production canvas readback. Replay the scene into
-//! just the device pixel under the cursor, before any selection UI, tool
-//! chrome, or the picker's own live preview. No window screenshots.
+//! Software ink replay for the pixel under the cursor and small overview
+//! sprites. Both use the canvas paths, before any selection UI or chrome.
 use super::*;
 use chrono::Datelike;
 use drawing::{frames, geometry, relations};
@@ -10,6 +9,31 @@ struct Sample {
     pixel: sk::Pixmap,
     point: geometry::Point,
     scale: f64,
+}
+
+pub(super) fn rasterize(
+    element: &Element,
+    scale: f64,
+    offset: [f64; 2],
+    width: u32,
+    height: u32,
+) -> Option<RenderImage> {
+    // `point` is the scene position of the first device pixel's center.
+    let mut sample = Sample {
+        pixel: sk::Pixmap::new(width, height)?,
+        point: [
+            element.geometry.x + (0.5 - offset[0]) / scale,
+            element.geometry.y + (0.5 - offset[1]) / scale,
+        ],
+        scale,
+    };
+    render::shape_ink(element, None, |ink, color| sample.shape(ink, color, 1.));
+    // GPUI consumes straight-alpha BGRA, not premultiplied RGBA.
+    let image = image::RgbaImage::from_fn(width, height, |x, y| {
+        let p = sample.pixel.pixels()[(y * width + x) as usize].demultiply();
+        image::Rgba([p.blue(), p.green(), p.red(), p.alpha()])
+    });
+    Some(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
 impl Sample {
@@ -163,7 +187,7 @@ impl DrawingEditor {
                 }
                 ElementKind::Text(_) => {
                     if geometry::contains(&rect, point) {
-                        sample.text(e, opacity, &mut self.rotated_text, window);
+                        sample.text(e, opacity, &mut self.paint_cache.text, window);
                     }
                 }
                 ElementKind::Frame { .. } | ElementKind::MagicFrame { .. } => {
@@ -191,7 +215,7 @@ impl DrawingEditor {
                         && let Some(label) =
                             sticky_note::footer(e, chrono::Local::now().year(), window)
                     {
-                        sample.text(&label, opacity, &mut self.rotated_text, window);
+                        sample.text(&label, opacity, &mut self.paint_cache.text, window);
                     }
                 }
             }

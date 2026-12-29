@@ -54,6 +54,31 @@ fn encloses(frame: &Geometry, bounds: &Geometry) -> bool {
         && geometry::contains(frame, [bounds.x + bounds.width, bounds.y + bounds.height])
 }
 
+fn contains_center(frame: &Element, bounds: &Geometry) -> bool {
+    geometry::contains(
+        &frame.geometry,
+        [bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.],
+    )
+}
+
+/// A fresh, independent shape belongs to the topmost frame under its center.
+/// Put it above the other children, immediately before the frame, in both
+/// the painted preview and the committed layer stack.
+pub fn place_new(scene: &Scene, element: &mut Element) -> usize {
+    if !element.is_frame() {
+        let bounds = geometry::bounds(element);
+        if let Some(index) = scene
+            .elements
+            .iter()
+            .rposition(|e| e.is_frame() && contains_center(e, &bounds))
+        {
+            element.attributes.frame_id = Some(scene.elements[index].id.clone());
+            return index;
+        }
+    }
+    scene.elements.len()
+}
+
 pub fn set_members(scene: &mut Scene, elements: &Selection, frame: Option<&str>) {
     let assignments = elements
         .iter()
@@ -137,11 +162,10 @@ pub fn reconcile(before: &Scene, scene: &mut Scene) {
             })
         }) {
             let bounds = geometry::union(unit.iter().copied()).unwrap();
-            let center = [bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.];
             frames
                 .iter()
                 .copied()
-                .find(|frame| geometry::contains(&frame.geometry, center) && keep(frame))
+                .find(|frame| contains_center(frame, &bounds) && keep(frame))
                 .or_else(|| owner.filter(|frame| keep(frame)))
         } else if owner.is_none() {
             resized.iter().copied().find(|frame| {

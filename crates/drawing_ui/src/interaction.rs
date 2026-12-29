@@ -185,7 +185,12 @@ pub(crate) enum Gesture {
         id: String,
         points: Vec<[f64; 2]>,
     },
-    Create {
+    CreateBox {
+        start: [f64; 2],
+        id: String,
+        geometry: Option<Geometry>,
+    },
+    CreatePath {
         start: [f64; 2],
         id: String,
         start_binding: Option<drawing::PointBinding>,
@@ -384,6 +389,37 @@ impl DrawingEditor {
         element
     }
 
+    /// Independent shapes cannot have incoming bindings or labels yet. Draw
+    /// just this element at its final layer, without copying the document.
+    pub(crate) fn box_preview(&self, scene: &Scene) -> Option<(usize, Element)> {
+        let Gesture::CreateBox {
+            id,
+            geometry: Some(geometry),
+            ..
+        } = self.gesture.as_ref()?
+        else {
+            return None;
+        };
+        let mut element = if self.tool == Tool::Frame {
+            frames::new(id.clone(), geometry.clone())
+        } else {
+            let kind = match self.tool {
+                Tool::Rectangle => ElementKind::Rectangle,
+                Tool::Ellipse => ElementKind::Ellipse,
+                Tool::Diamond => ElementKind::Diamond,
+                Tool::StickyNote => ElementKind::sticky_note(geometry.height.max(75.)),
+                Tool::Embeddable => ElementKind::Embeddable,
+                _ => return None,
+            };
+            self.new_styled_element(id.clone(), geometry.clone(), kind)
+        };
+        if self.tool == Tool::StickyNote {
+            super::sticky_note::prepare(&mut element);
+        }
+        let index = frames::place_new(scene, &mut element);
+        Some((index, element))
+    }
+
     fn path_scene(&self, draft: &PathDraft) -> Option<Scene> {
         let points = draft.vertices();
         if points.len() < 2 {
@@ -467,7 +503,16 @@ impl DrawingEditor {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn canvas_cursor(&self, position: Point<Pixels>) -> CursorStyle {
+        self.cursor_for_frame(position, self.visible_selection_frame().as_ref())
+    }
+
+    pub(crate) fn cursor_for_frame(
+        &self,
+        position: Point<Pixels>,
+        frame: Option<&SelectionFrame>,
+    ) -> CursorStyle {
         if !self.editable() {
             return CursorStyle::Arrow;
         }
@@ -493,12 +538,9 @@ impl DrawingEditor {
         if self.space_pan || self.tool == Tool::Hand {
             return pan_cursor(false);
         }
-        if self.show_selection_controls()
-            && let Some(frame) = self.selection_frame()
-            && let Some(control) = frame.hit(
-                self.viewport.to_scene(position, self.bounds),
-                self.viewport.zoom,
-            )
+        let point = self.viewport.to_scene(position, self.bounds);
+        if let Some(frame) = frame
+            && let Some(control) = frame.hit(point, self.viewport.zoom)
         {
             return control.cursor(frame.angle);
         }
@@ -508,14 +550,9 @@ impl DrawingEditor {
         if self.tool != Tool::Select {
             return CursorStyle::Crosshair;
         }
-        let point = self.viewport.to_scene(position, self.bounds);
-        if let Some(frame) = self.selection_frame()
-            && let Some(control) = frame.hit(point, self.viewport.zoom)
-        {
-            return control.cursor(frame.angle);
-        }
         if self.gesture.is_none()
-            && (self.selection_hit(point, true).is_some() || self.multi_selection_contains(point))
+            && (frame.is_some_and(|frame| frame.contains_multiple(point))
+                || self.selection_hit(point, true).is_some())
         {
             // Use the same cursor when hovering a movable element as when dragging it.
             CursorStyle::Crosshair
@@ -551,7 +588,8 @@ impl DrawingEditor {
         if matches!(
             self.gesture,
             Some(
-                Gesture::Create { .. }
+                Gesture::CreateBox { .. }
+                    | Gesture::CreatePath { .. }
                     | Gesture::Path(_)
                     | Gesture::Endpoint { .. }
                     | Gesture::Marquee { .. }
@@ -871,7 +909,7 @@ impl DrawingEditor {
                 points: vec![point],
             });
             self.update_freehand(point, true);
-        } else {
+        } else if matches!(self.tool, Tool::Line | Tool::Arrow) {
             // The initial press owns the start binding. Later modifier changes
             // belong to the moving tip, including during click-created paths.
             let start_binding = if self.tool == Tool::Arrow {
@@ -886,10 +924,16 @@ impl DrawingEditor {
             } else {
                 None
             };
-            self.gesture = Some(Gesture::Create {
+            self.gesture = Some(Gesture::CreatePath {
                 start: point,
                 id: new_id(),
                 start_binding,
+            });
+        } else {
+            self.gesture = Some(Gesture::CreateBox {
+                start: point,
+                id: new_id(),
+                geometry: None,
             });
         }
         cx.notify();
@@ -978,6 +1022,31 @@ impl DrawingEditor {
             return;
         };
         match gesture {
+            Gesture::CreateBox {
+                start, geometry, ..
+            } => {
+                let mut bounds = rectangle(*start, point);
+                if event.modifiers.shift {
+                    let side = bounds.width.max(bounds.height);
+                    bounds = rectangle(
+                        *start,
+                        [
+                            start[0] + (point[0] - start[0]).signum() * side,
+                            start[1] + (point[1] - start[1]).signum() * side,
+                        ],
+                    );
+                }
+                let extent = if matches!(self.tool, Tool::Frame | Tool::Embeddable) {
+                    bounds.width.min(bounds.height)
+                } else {
+                    bounds.width.hypot(bounds.height)
+                };
+                bounds.width = bounds.width.max(1.);
+                bounds.height = bounds.height.max(1.);
+                *geometry = (extent >= 2. / self.viewport.zoom).then_some(bounds);
+                cx.notify();
+                return;
+            }
             Gesture::Pan { start, offset } => {
                 self.viewport.offset = [
                     offset[0] + f32::from(event.position.x - start.x) as f64,
@@ -1077,72 +1146,29 @@ impl DrawingEditor {
             | Gesture::Lasso { .. }
             | Gesture::TextSelection { .. }
             | Gesture::Marquee { .. }
+            | Gesture::CreateBox { .. }
             | Gesture::DrawToShape(_)
             | Gesture::FreeDraw { .. }
             | Gesture::Path(_) => {
                 unreachable!()
             }
-            Gesture::Create {
+            Gesture::CreatePath {
                 start,
                 id,
                 start_binding,
             } => {
-                let point = if matches!(self.tool, Tool::Line | Tool::Arrow) {
-                    path_tip(*start, point, event.modifiers)
-                } else {
-                    point
-                };
-                let mut geometry = rectangle(*start, point);
-                if event.modifiers.shift && !matches!(self.tool, Tool::Line | Tool::Arrow) {
-                    let side = geometry.width.max(geometry.height);
-                    geometry = rectangle(
-                        *start,
-                        [
-                            start[0] + (point[0] - start[0]).signum() * side,
-                            start[1] + (point[1] - start[1]).signum() * side,
-                        ],
-                    );
-                }
-                let extent = if matches!(self.tool, Tool::Frame | Tool::Embeddable) {
-                    geometry.width.min(geometry.height)
-                } else {
-                    geometry.width.hypot(geometry.height)
-                };
-                if extent < 2. / self.viewport.zoom {
+                let point = path_tip(*start, point, event.modifiers);
+                if drawing::linear::distance(*start, point) < 2. / self.viewport.zoom {
                     self.preview = None;
                     cx.notify();
                     return;
                 }
-                let element = if matches!(self.tool, Tool::Line | Tool::Arrow) {
-                    self.new_path(
-                        id.clone(),
-                        &[*start, point],
-                        event.modifiers,
-                        start_binding.clone(),
-                    )
-                } else {
-                    let kind = match self.tool {
-                        Tool::Rectangle => ElementKind::Rectangle,
-                        Tool::Ellipse => ElementKind::Ellipse,
-                        Tool::Diamond => ElementKind::Diamond,
-                        Tool::StickyNote => ElementKind::sticky_note(geometry.height.max(75.)),
-                        Tool::Frame => ElementKind::Frame { name: None },
-                        Tool::Embeddable => ElementKind::Embeddable,
-                        _ => return,
-                    };
-                    geometry.width = geometry.width.max(1.);
-                    geometry.height = geometry.height.max(1.);
-                    let mut element = if self.tool == Tool::Frame {
-                        frames::new(id.clone(), geometry)
-                    } else {
-                        self.new_styled_element(id.clone(), geometry, kind)
-                    };
-                    if self.tool == Tool::StickyNote {
-                        super::sticky_note::prepare(&mut element);
-                    }
-                    element
-                };
-                scene.elements.push(element);
+                scene.elements.push(self.new_path(
+                    id.clone(),
+                    &[*start, point],
+                    event.modifiers,
+                    start_binding.clone(),
+                ));
             }
             Gesture::Move { start, .. } => {
                 if let Some((id, _)) = &self.crop_edit {
@@ -1356,12 +1382,11 @@ impl DrawingEditor {
             return;
         }
         let moving = matches!(self.gesture, Some(Gesture::Move { .. }));
-        if moving && event.button != MouseButton::Left {
+        let creating_box = matches!(self.gesture, Some(Gesture::CreateBox { .. }));
+        if (moving || creating_box) && event.button != MouseButton::Left {
             return;
         }
         let copying = matches!(self.gesture, Some(Gesture::Move { copy: Some(_), .. }));
-        let creating_box = matches!(self.tool, Tool::Frame | Tool::Embeddable)
-            && matches!(self.gesture, Some(Gesture::Create { .. }));
         if self.resizing_sticky() || copying || creating_box {
             // Flush the release position even if its final move was not observed.
             self.pending_resize = None;
@@ -1425,7 +1450,7 @@ impl DrawingEditor {
         if self.preview.is_none()
             && matches!(self.tool, Tool::Line | Tool::Arrow)
             && (self.tool == Tool::Line || self.arrow_type != drawing::ArrowType::Elbow)
-            && let Some(Gesture::Create {
+            && let Some(Gesture::CreatePath {
                 start,
                 id,
                 start_binding,
@@ -1442,64 +1467,45 @@ impl DrawingEditor {
             return;
         }
         let embed = self.tool == Tool::Embeddable;
-        if embed
-            && self.preview.is_none()
-            && let Some(Gesture::Create { start, id, .. }) = &self.gesture
+        let sticky = self.tool == Tool::StickyNote;
+        if let Some(Gesture::CreateBox {
+            start, geometry, ..
+        }) = &mut self.gesture
+            && geometry.is_none()
         {
-            let element = self.new_styled_element(
-                id.clone(),
-                embeddable::default_geometry(*start),
-                ElementKind::Embeddable,
-            );
-            let mut scene = self.document.scene().clone();
-            scene.elements.push(element);
-            self.preview = Some(self.prepare_scene(scene));
-        }
-        if self.tool == Tool::StickyNote
-            && self.preview.is_none()
-            && let Some(Gesture::Create { start, id, .. }) = &self.gesture
-        {
-            let mut element = self.new_styled_element(
-                id.clone(),
-                Geometry {
+            *geometry = match self.tool {
+                Tool::Embeddable => Some(embeddable::default_geometry(*start)),
+                Tool::StickyNote => Some(Geometry {
                     x: start[0],
                     y: start[1],
                     width: 250.,
                     height: 250.,
-                },
-                ElementKind::sticky_note(250.),
-            );
-            super::sticky_note::prepare(&mut element);
-            let mut scene = self.document.scene().clone();
-            scene.elements.push(element);
-            self.preview = Some(self.prepare_scene(scene));
+                }),
+                _ => None,
+            };
         }
-        let sticky = self.tool == Tool::StickyNote;
-        let created = if let Some(Gesture::Create { id, .. }) = &self.gesture {
-            if self.tool == Tool::Frame
-                && let Some(scene) = &mut self.preview
-            {
-                frames::capture(scene, id);
-            }
-            self.set_selection(HashSet::from([id.clone()]));
-            true
-        } else {
-            false
-        };
+        let (scene, created) =
+            if let Some((index, mut element)) = self.box_preview(self.document.scene()) {
+                if sticky {
+                    element.metadata.created =
+                        Some(chrono::Utc::now().timestamp_millis().max(0) as u64);
+                }
+                let id = element.id.clone();
+                let mut scene = self.document.scene().clone();
+                scene.elements.insert(index, element);
+                if self.tool == Tool::Frame {
+                    frames::capture(&mut scene, &id);
+                }
+                self.set_selection(HashSet::from([id]));
+                (Some(scene), true)
+            } else if let Some(Gesture::CreatePath { id, .. }) = &self.gesture {
+                self.set_selection(HashSet::from([id.clone()]));
+                (self.preview.take(), true)
+            } else {
+                (self.preview.take(), false)
+            };
         self.gesture = None;
-        if sticky
-            && created
-            && let Some(scene) = &mut self.preview
-        {
-            for note in scene
-                .elements
-                .iter_mut()
-                .filter(|e| self.selected.contains(&e.id))
-            {
-                note.metadata.created = Some(chrono::Utc::now().timestamp_millis().max(0) as u64);
-            }
-        }
-        if let Some(scene) = self.preview.take()
+        if let Some(scene) = scene
             && self.commit_prepared(scene, cx)
             && created
         {

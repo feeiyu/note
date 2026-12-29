@@ -87,7 +87,7 @@ fn alignment_panel_moves_groups_as_units(cx: &mut TestAppContext) {
         scene.elements[2].angle = std::f64::consts::FRAC_PI_4;
         e.selected = scene.elements.iter().map(|e| e.id.clone()).collect();
         e.document = Document::new(scene.clone());
-        assert_eq!(e.arrangement_count(), 2);
+        assert_eq!(e.arrangement_units().count(), 2);
         cx.notify();
         scene
     });
@@ -103,6 +103,28 @@ fn alignment_panel_moves_groups_as_units(cx: &mut TestAppContext) {
     });
     visual.simulate_keystrokes("ctrl-z");
     editor.read_with(visual, |e, _| assert_eq!(e.document.scene(), &original));
+}
+
+#[gpui::test]
+fn offscreen_members_contribute_to_bounds_but_not_painted_paths(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    editor.update(visual, |e, _| {
+        let scene = layout_scene();
+        e.selected = scene.elements.iter().map(|e| e.id.clone()).collect();
+        e.document = Document::new(scene);
+        let frame = e.selection_frame().unwrap();
+        assert_eq!(frame.bounds.width, 380.);
+        let visible = drawing::Geometry {
+            x: 0.,
+            y: 0.,
+            width: 497.,
+            height: 400.,
+        };
+        // The second shape starts at 500 but its padded selection border is visible.
+        let paths = frame.border_paths(1., &visible, false);
+        assert_eq!(paths.selection.iter().filter(|p| p.len() == 5).count(), 2);
+        assert!(frame.contains_multiple([720., 480.]));
+    });
 }
 
 #[gpui::test]

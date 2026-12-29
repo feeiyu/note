@@ -109,7 +109,7 @@ impl DrawingEditor {
         let point = self.viewport.to_scene(position, self.bounds);
         let (point, arrow_type) = match &self.gesture {
             None if self.tool == Tool::Arrow => (point, self.arrow_type),
-            Some(Gesture::Create { start, .. }) if self.tool == Tool::Arrow => (
+            Some(Gesture::CreatePath { start, .. }) if self.tool == Tool::Arrow => (
                 interaction::path_tip(*start, point, modifiers),
                 self.arrow_type,
             ),

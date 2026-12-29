@@ -27,6 +27,17 @@ impl<T: PartialEq> Value<T> {
     }
 }
 
+impl Value<String> {
+    fn include_color(&mut self, color: &str) {
+        // Repeated canonical colors need neither parsing nor another String.
+        if matches!(self, Self::Mixed) || matches!(self, Self::Common(current) if current == color)
+        {
+            return;
+        }
+        self.include(normalize_hex(color).unwrap_or_else(|| color.to_owned()));
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Property {
     Stroke,
@@ -566,24 +577,17 @@ impl DrawingEditor {
             }
             // A selected container supplies the displayed color. Its bound
             // label joins a stroke change but doesn't determine the swatch.
-            if !element
+            if (!element
                 .container_id()
                 .is_some_and(|id| stroke_selection.contains(id))
-                || self.text.is_some()
+                || self.text.is_some())
+                && accepts(Property::Stroke)
             {
-                include!(
-                    stroke,
-                    Stroke,
-                    normalize_hex(&element.style.stroke_color)
-                        .unwrap_or_else(|| element.style.stroke_color.clone())
-                );
+                result.stroke.include_color(&element.style.stroke_color);
             }
-            include!(
-                fill,
-                Fill,
-                normalize_hex(&element.style.background_color)
-                    .unwrap_or_else(|| element.style.background_color.clone())
-            );
+            if accepts(Property::Fill) {
+                result.fill.include_color(&element.style.background_color);
+            }
             include!(width, Width, element.style.stroke_width);
             include!(fill_style, FillStyle, element.style.fill_style);
             include!(stroke_style, StrokeStyle, element.style.stroke_style);
@@ -629,7 +633,7 @@ impl DrawingEditor {
                 include(element);
             }
         }
-        if !self.selection_all(can_open_polygon) {
+        if result.polygon.available() && !self.selection_all(can_open_polygon) {
             result.polygon = Value::Unavailable;
         }
         result

@@ -149,6 +149,10 @@ fn border(bounds: &Geometry, angle: f64, padding: f64) -> [[f64; 2]; 5] {
 }
 
 impl SelectionFrame {
+    pub fn contains_multiple(&self, point: [f64; 2]) -> bool {
+        self.root.is_none() && geometry::contains(&self.bounds, point)
+    }
+
     pub fn center(&self) -> [f64; 2] {
         [
             self.bounds.x + self.bounds.width / 2.,
@@ -235,6 +239,13 @@ impl SelectionFrame {
             return paths;
         }
         for member in &self.member_borders {
+            // Keep the complete transform frame, but don't tessellate individual
+            // outlines outside the clip. Rotated bounds are local, not world AABBs.
+            if member.angle == 0.
+                && !geometry::overlaps(&member.bounds, visible, (member.padding + 1.) / zoom)
+            {
+                continue;
+            }
             let border = border(&member.bounds, member.angle, member.padding / zoom);
             if member.grouped {
                 dash_border(&mut paths.groups, &border, visible, 8. / zoom, 4. / zoom);
@@ -429,32 +440,27 @@ impl DrawingEditor {
         self.text.is_none() && self.picker.is_none()
     }
 
-    /// A group or a container with its label is one layout unit.
-    fn arrangement_units(&self) -> Vec<(HashSet<String>, Geometry)> {
-        let scene = self.document.scene();
-        let mut seen = HashSet::new();
-        let mut units = Vec::new();
-        for element in &scene.elements {
-            if !self.selected.contains(&element.id) || seen.contains(&element.id) {
-                continue;
-            }
-            let ids = relations::selection(scene, &HashSet::from([element.id.clone()]));
-            seen.extend(ids.iter().cloned());
-            if let Some(bounds) =
-                geometry::union(scene.elements.iter().filter(|e| ids.contains(&e.id)))
-            {
-                units.push((ids, bounds));
-            }
+    pub(crate) fn visible_selection_frame(&self) -> Option<SelectionFrame> {
+        if self.show_selection_controls() {
+            self.selection_frame()
+        } else {
+            None
         }
-        units
     }
 
-    pub(crate) fn arrangement_count(&self) -> usize {
-        self.arrangement_units().len()
+    /// A group or a container with its label is one layout unit.
+    pub(crate) fn arrangement_units(&self) -> impl Iterator<Item = &[Element]> {
+        let scene = self.document.scene();
+        relations::selection_units(scene)
+            .map(|range| &scene.elements[range])
+            .filter(|unit| unit.iter().any(|e| self.selected.contains(&e.id)))
     }
 
     pub(crate) fn arrange_selection(&self, scene: &mut Scene, action: &str) {
-        let mut units = self.arrangement_units();
+        let mut units: Vec<_> = self
+            .arrangement_units()
+            .filter_map(|unit| Some((unit, geometry::union(unit.iter())?)))
+            .collect();
         let distribute = action.starts_with("distribute-");
         if units.len() < if distribute { 3 } else { 2 } {
             return;
@@ -479,7 +485,7 @@ impl DrawingEditor {
             units.sort_by(|(_, a), (_, b)| start(a).total_cmp(&start(b)));
         }
         let mut next = min;
-        for (ids, bounds) in units {
+        for (unit, bounds) in units {
             let target = match action {
                 "align-left" | "align-top" => min,
                 "align-center" | "align-middle" => (min + max - size(&bounds)) / 2.,
@@ -488,6 +494,7 @@ impl DrawingEditor {
             };
             let delta = target - start(&bounds);
             if delta.abs() > 1e-9 {
+                let ids = unit.iter().map(|e| e.id.clone()).collect();
                 relations::transform_roots(
                     scene,
                     &ids,
@@ -502,14 +509,8 @@ impl DrawingEditor {
     }
 
     pub(crate) fn multi_selection_contains(&self, point: [f64; 2]) -> bool {
-        self.selection_frame().is_some_and(|frame| {
-            let b = &frame.bounds;
-            frame.root.is_none()
-                && point[0] >= b.x
-                && point[0] <= b.x + b.width
-                && point[1] >= b.y
-                && point[1] <= b.y + b.height
-        })
+        self.selection_frame()
+            .is_some_and(|frame| frame.contains_multiple(point))
     }
 
     pub(crate) fn set_selection(&mut self, mut selected: HashSet<String>) {
@@ -565,18 +566,15 @@ impl DrawingEditor {
 
     pub(crate) fn selection_hitboxes(
         &self,
+        frame: Option<&SelectionFrame>,
         bounds: Bounds<Pixels>,
         window: &mut Window,
     ) -> Vec<(Hitbox, CursorStyle)> {
-        if !self.tool.is_selection()
-            || !self.show_selection_controls()
-            || self.space_pan
-            || self.gesture.is_some()
-            || !self.editable()
+        if !self.tool.is_selection() || self.space_pan || self.gesture.is_some() || !self.editable()
         {
             return Vec::new();
         }
-        let Some(frame) = self.selection_frame() else {
+        let Some(frame) = frame else {
             return Vec::new();
         };
         frame
@@ -631,6 +629,9 @@ impl DrawingEditor {
             .text
             .as_ref()
             .and_then(|edit| edit.element.container_id());
+        if selected.is_empty() && editing_owner.is_none() {
+            return None;
+        }
         let roots = scene.elements.iter().filter(|e| {
             (selected.contains(&e.id) || editing_owner == Some(e.id.as_str()))
                 && e.container_id().is_none()

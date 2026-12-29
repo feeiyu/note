@@ -11,6 +11,11 @@ from editor_benchmark_report import percentile
 STAGES = ("build_us", "layout_us", "prepaint_us", "paint_us", "other_us")
 
 
+def validate_frame(frame):
+    if sum(frame[k] for k in STAGES) != frame["total_us"]:
+        raise ValueError("stage times do not sum to the recorded draw")
+
+
 def summarize(report):
     if report["mode"] != "headless-workspace-cpu" or report["schema"] not in (1, 2):
         raise ValueError("not a comment_frames report")
@@ -37,8 +42,7 @@ def summarize(report):
             raise ValueError(f"no draw for {op}")
         for key, group in [("input_frames", operations[op]), ("followup_frames", "followup")]:
             for frame in sample[key]:
-                if sum(frame[k] for k in STAGES) != frame["total_us"]:
-                    raise ValueError("stage times do not sum to the recorded draw")
+                validate_frame(frame)
                 groups[group].append(frame)
     if counts != expected:
         raise ValueError("incomplete workload")

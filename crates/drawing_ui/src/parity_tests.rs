@@ -65,6 +65,30 @@ fn multi_click(visual: &mut VisualTestContext, position: Point<Pixels>, clicks: 
 }
 
 #[gpui::test]
+fn arrangement_units_keep_labels_and_outer_groups_together(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    editor.update(visual, |e, _| {
+        let mut scene = scene_with_label(ElementKind::Rectangle);
+        let mut sibling = node(ElementKind::Ellipse);
+        sibling.id = "sibling".into();
+        sibling.geometry.x += 300.;
+        scene.elements.push(sibling);
+        e.document = Document::new(scene.clone());
+        e.set_selection(HashSet::from(["label".into(), "sibling".into()]));
+        assert_eq!(
+            e.arrangement_units().map(<[_]>::len).collect::<Vec<_>>(),
+            [2, 1]
+        );
+        relations::group(&mut scene, &e.selected, "outer".into());
+        e.document = Document::new(scene);
+        assert_eq!(
+            e.arrangement_units().map(<[_]>::len).collect::<Vec<_>>(),
+            [3]
+        );
+    });
+}
+
+#[gpui::test]
 fn rectangles_default_to_round_and_can_still_be_sharp(cx: &mut TestAppContext) {
     let (editor, visual) = open(cx);
     visual.simulate_keystrokes("r");
@@ -307,7 +331,10 @@ fn canvas_cursor_tracks_tools_hover_controls_and_pan_without_changing_scene(
         }
         e.space_pan = true;
         assert_eq!(e.canvas_cursor(inside), pan_ready);
-        assert!(e.selection_hitboxes(e.bounds, window).is_empty());
+        assert!(
+            e.selection_hitboxes(e.visible_selection_frame().as_ref(), e.bounds, window)
+                .is_empty()
+        );
         e.gesture = Some(Gesture::Pan {
             start: inside,
             offset: [0., 0.],

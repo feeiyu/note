@@ -4,7 +4,7 @@ use crate::{
     Document, Gesture, Scene, Viewport,
     properties::{Change, Property},
 };
-use drawing::{Element, Geometry, Text, TextAlign, relations};
+use drawing::{Element, Geometry, Text, TextAlign, frames, relations};
 use gpui::MouseMoveEvent;
 use std::collections::HashSet;
 
@@ -155,6 +155,111 @@ fn invalid_text_retains_draft_and_viewport_restore_uses_one_policy(cx: &mut Test
             e.restore_recovery(state, cx);
             assert_eq!(e.viewport, expected);
         }
+    });
+}
+
+#[gpui::test]
+fn shape_creation_previews_one_element_at_its_commit_layer(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    let mut original = graph();
+    for id in ["back", "front"] {
+        original.elements.push(frames::new(
+            id.into(),
+            Geometry {
+                x: 500.,
+                y: 300.,
+                width: 160.,
+                height: 140.,
+            },
+        ));
+    }
+    let mut cover = original.elements[0].clone();
+    cover.id = "cover".into();
+    original.elements.push(cover);
+    editor.update(visual, |e, _| e.document = Document::new(original.clone()));
+    let start = point(px(492.), px(312.));
+    let end = start + point(px(160.), px(100.));
+    for tool in ["r", "d", "o"] {
+        visual.simulate_keystrokes(tool);
+        visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        let (expected, created_id) = editor.update_in(visual, |e, window, _| {
+            assert!(e.preview.is_none(), "creation must not materialize a scene");
+            assert!(!e.document.can_undo() && e.is_dirty());
+            assert_eq!(
+                *e.recovery_snapshot(window).unwrap().contents.unwrap(),
+                original
+            );
+            let (index, draft) = e.box_preview(e.document.scene()).unwrap();
+            assert_eq!(draft.frame_id(), Some("front"));
+            assert_eq!(original.elements[index].id, "front");
+            let mut expected = original.clone();
+            expected.elements.insert(index, draft.clone());
+            let created_id = draft.id.clone();
+            // Compare with the full reconciliation rule for overlapping frames.
+            let mut reference = original.clone();
+            let mut unplaced = draft;
+            unplaced.attributes.frame_id = None;
+            reference.elements.push(unplaced);
+            frames::reconcile(&original, &mut reference);
+            assert_eq!(expected, reference);
+            (expected, created_id)
+        });
+        visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.document.scene(), &expected);
+            assert_eq!(e.selected, HashSet::from([created_id]));
+            assert!(e.gesture.is_none());
+        });
+        visual.simulate_keystrokes("ctrl-z");
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.document.scene(), &original);
+            assert!(!e.document.can_undo() && !e.is_dirty());
+        });
+    }
+}
+
+#[gpui::test]
+fn shape_creation_cancels_and_uses_final_release_position(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    let start = point(px(480.), px(300.));
+    let end = start + point(px(100.), px(65.));
+    visual.simulate_keystrokes("r");
+    visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(
+        start + point(px(1.), px(0.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    editor.read_with(visual, |e, _| {
+        assert!(e.box_preview(e.document.scene()).is_none() && !e.is_dirty());
+    });
+    visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    visual.simulate_keystrokes("escape");
+    visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    editor.read_with(visual, |e, _| {
+        assert!(e.document.scene().elements.is_empty());
+        assert!(!e.document.can_undo() && !e.is_dirty());
+    });
+    visual.simulate_keystrokes("r");
+    visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    let id = editor.read_with(visual, |e, _| {
+        e.box_preview(e.document.scene()).unwrap().1.id
+    });
+    visual.simulate_mouse_up(
+        end + point(px(20.), px(0.)),
+        MouseButton::Left,
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    editor.read_with(visual, |e, _| {
+        let shape = &e.document.scene().elements[0];
+        assert_eq!(shape.id, id);
+        assert_eq!((shape.geometry.width, shape.geometry.height), (120., 120.));
     });
 }
 

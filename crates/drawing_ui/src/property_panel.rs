@@ -897,7 +897,9 @@ impl DrawingEditor {
                     .child(self.action_control("forward", i18n::t!("drawing.forward"), cx))
                     .child(self.action_control("front", i18n::t!("drawing.front"), cx)),
             ));
-            if self.arrangement_count() > 1 {
+            // Only the command itself needs every unit's geometry.
+            let units = self.arrangement_units().take(3).count();
+            if units > 1 {
                 let mut alignment = div().flex().flex_col().gap(u(8.));
                 for buttons in [
                     [
@@ -921,7 +923,8 @@ impl DrawingEditor {
                 ] {
                     let mut row = div().flex().gap(u(8.));
                     for (key, label) in buttons {
-                        row = row.child(self.action_control(key, label, cx));
+                        let enabled = units >= 3 || !key.starts_with("distribute-");
+                        row = row.child(self.action_button(key, label, enabled, cx));
                     }
                     alignment = alignment.child(row);
                 }
@@ -1512,13 +1515,18 @@ impl DrawingEditor {
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.action_button(key, label, true, cx)
+    }
+
+    fn action_button(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let palette = Palette::for_theme(&theme::theme(cx));
-        let enabled = match key {
-            "distribute-horizontal" | "distribute-vertical" => {
-                self.editable() && self.arrangement_count() >= 3
-            }
-            _ => self.editable(),
-        };
+        let enabled = enabled && self.editable();
         control(format!("drawing-{key}"), label, false, cx)
             .when(!enabled, |el| el.opacity(0.35).cursor(CursorStyle::Arrow))
             .child(

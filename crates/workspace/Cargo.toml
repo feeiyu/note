@@ -62,3 +62,8 @@ gpui_platform.workspace = true
 name = "comment_frames"
 harness = false
 required-features = ["benchmarks"]
+
+[[bench]]
+name = "whiteboard"
+harness = false
+required-features = ["benchmarks"]
