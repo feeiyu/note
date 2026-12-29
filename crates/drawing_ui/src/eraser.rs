@@ -71,11 +71,12 @@ pub(super) struct Sweep {
 impl Sweep {
     pub(super) fn new(scene: Arc<Scene>, visible: Geometry, zoom: f64) -> Self {
         let frames = frames::index(&scene);
+        let locked = relations::locked_units(&scene);
         let mut candidates = Vec::new();
         for unit in relations::selection_units(&scene) {
             for index in unit.clone() {
                 let element = &scene.elements[index];
-                if element.attributes.locked {
+                if locked.contains(element.id.as_str()) {
                     continue;
                 }
                 let frame = element
@@ -176,11 +177,12 @@ impl Sweep {
 pub(super) fn click(scene: &Scene, point: Point, zoom: f64) -> relations::Selection {
     let frames = frames::index(scene);
     let labels = relations::label_index(scene);
+    let locked = relations::locked_units(scene);
     scene
         .elements
         .iter()
         .filter(|e| {
-            if e.attributes.locked
+            if locked.contains(e.id.as_str())
                 || e.container_id().is_some()
                 || e.frame_id()
                     .and_then(|id| frames.get(id))

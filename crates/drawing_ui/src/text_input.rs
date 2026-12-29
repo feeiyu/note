@@ -61,7 +61,7 @@ impl TextEdit {
             text.text = markdown.source();
             text.wrapped_text = None;
         }
-        let empty = text.text.trim().is_empty();
+        let empty = text.text.is_empty();
         if let Some(id) = &text.container_id
             && let Some(note) = scene.elements.iter_mut().find(|e| &e.id == id)
             && let ElementKind::StickyNote {
@@ -98,7 +98,7 @@ impl TextEdit {
             self.markdown.is_some(),
             window,
         );
-        drawing::relations::sync(&mut scene);
+        drawing::relations::sync_after(source, &mut scene);
         drawing::frames::reconcile(source, &mut scene);
         scene
     }
@@ -170,7 +170,7 @@ impl TextEdit {
         let markdown = self.markdown.as_ref().map(|content| content.source());
         let value = markdown.as_deref().unwrap_or(&current.text);
         let Some(original) = &self.original else {
-            return !value.trim().is_empty()
+            return !value.is_empty()
                 || sticky_note::owner(&self.element, source)
                     .and_then(sticky_note::empty_font)
                     .is_some_and(|font| sticky_note::label_font(current) != font);
@@ -227,9 +227,6 @@ impl TextEdit {
     }
     fn replace(&mut self, range: Range<usize>, value: &str) -> bool {
         let value = Text::normalize_input(value);
-        if self.value().len() - range.len() + value.len() > Limits::default().text_bytes {
-            return false;
-        }
         let before = self.composition.is_none().then(|| self.state());
         if let ElementKind::Text(text) = &mut self.element.kind {
             text.text.replace_range(range.clone(), &value);
@@ -509,6 +506,9 @@ impl DrawingEditor {
         double_click: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) {
+        if drawing::relations::locked_units(self.document.scene()).contains(target.id.as_str()) {
+            return;
+        }
         let container = if target.is_text_container() {
             Some(target.clone())
         } else {

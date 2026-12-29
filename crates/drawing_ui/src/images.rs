@@ -7,8 +7,12 @@ use std::{
     sync::{Arc, Weak},
 };
 
+const CACHE_PIXELS: usize = 16_000_000;
+const MAX_DISPLAY_SIDE: u32 = 2048;
+
 #[derive(Clone, PartialEq)]
 struct Key {
+    max_side: u32,
     width: f64,
     height: f64,
     angle: f64,
@@ -26,6 +30,9 @@ struct State {
     scene: Weak<Scene>,
     sources: HashMap<String, Source>,
     entries: HashMap<String, Rendered>,
+    last_used: HashMap<String, u64>,
+    clock: u64,
+    display_limit: u32,
     running: bool,
     app: Option<AsyncApp>,
 }
@@ -38,6 +45,7 @@ struct Source {
     // element moves or its display parameters change.
     resource: Arc<serde_json::Value>,
     decoded: Option<Decoded>,
+    last_used: u64,
 }
 
 impl State {
@@ -46,22 +54,6 @@ impl State {
             return Vec::new();
         }
         self.scene = Arc::downgrade(scene);
-        self.sources.retain(|id, _| scene.files.contains_key(id));
-        for (id, resource) in &scene.files {
-            if self
-                .sources
-                .get(id)
-                .is_none_or(|source| source.resource.as_ref() != resource)
-            {
-                self.sources.insert(
-                    id.clone(),
-                    Source {
-                        resource: Arc::new(resource.clone()),
-                        decoded: None,
-                    },
-                );
-            }
-        }
         let images: HashMap<_, _> = scene
             .elements
             .iter()
@@ -70,6 +62,30 @@ impl State {
                 _ => None,
             })
             .collect();
+        let referenced: HashSet<_> = images.values().copied().collect();
+        self.sources
+            .retain(|id, _| referenced.contains(id.as_str()) && scene.files.contains_key(id));
+        for id in referenced {
+            let Some(resource) = scene.files.get(id) else {
+                continue;
+            };
+            if self
+                .sources
+                .get(id)
+                .is_none_or(|source| source.resource.as_ref() != resource)
+            {
+                self.sources.insert(
+                    id.to_owned(),
+                    Source {
+                        resource: Arc::new(resource.clone()),
+                        decoded: None,
+                        last_used: 0,
+                    },
+                );
+            }
+        }
+        self.last_used
+            .retain(|id, _| images.contains_key(id.as_str()));
         let mut retired = Vec::new();
         self.entries.retain(|id, (_, resource, image)| {
             let valid = images
@@ -82,6 +98,37 @@ impl State {
             valid
         });
         retired
+    }
+
+    // Bound shared source pixels separately from per-element display rasters.
+    fn trim(&mut self) -> Vec<Arc<RenderImage>> {
+        let decoded = self
+            .sources
+            .iter()
+            .filter_map(|(id, source)| {
+                let image = source.decoded.as_ref()?.as_ref().ok()?;
+                Some((source.last_used, id.clone(), image.as_raw().len() / 4))
+            })
+            .collect();
+        for id in evictions(decoded) {
+            self.sources.get_mut(&id).unwrap().decoded = None;
+        }
+        let rendered = self
+            .entries
+            .iter()
+            .filter_map(|(id, (_, _, image))| {
+                let pixels = image.as_ref()?.as_bytes(0)?.len() / 4;
+                Some((
+                    self.last_used.get(id).copied().unwrap_or_default(),
+                    id.clone(),
+                    pixels,
+                ))
+            })
+            .collect();
+        evictions(rendered)
+            .into_iter()
+            .filter_map(|id| self.entries.remove(&id)?.2)
+            .collect()
     }
 
     fn finish(
@@ -109,6 +156,33 @@ impl State {
         self.entries
             .insert(id, (key, resource, image))
             .and_then(|(_, _, old)| old)
+    }
+}
+
+fn evictions(mut entries: Vec<(u64, String, usize)>) -> Vec<String> {
+    let mut total: usize = entries.iter().map(|e| e.2).sum();
+    let mut result = Vec::new();
+    if total > CACHE_PIXELS {
+        entries.sort_unstable_by_key(|e| e.0);
+        for (_, id, pixels) in entries {
+            result.push(id);
+            total -= pixels;
+            if total <= CACHE_PIXELS {
+                break;
+            }
+        }
+    }
+    result
+}
+
+fn viewport(view: Viewport, bounds: Bounds<Pixels>) -> Geometry {
+    let top = view.to_scene(bounds.origin, bounds);
+    let bottom = view.to_scene(bounds.bottom_right(), bounds);
+    Geometry {
+        x: top[0],
+        y: top[1],
+        width: bottom[0] - top[0],
+        height: bottom[1] - top[1],
     }
 }
 
@@ -158,10 +232,34 @@ impl Cache {
         Some(pixel.map(|v| v.round() as u8))
     }
 
-    pub fn begin_frame(&self, scene: &Arc<Scene>, cx: &mut App) {
+    pub fn begin_frame(
+        &self,
+        scene: &Arc<Scene>,
+        view: Viewport,
+        bounds: Bounds<Pixels>,
+        cx: &mut App,
+    ) {
         let mut state = self.0.borrow_mut();
         state.app = Some(cx.to_async());
         let retired = state.sync(scene);
+        // Don't evict and recreate visible textures in a loop. Share the
+        // display budget between images currently on screen.
+        let visible = viewport(view, bounds);
+        let count = if !state.sources.is_empty() {
+            scene
+                .elements
+                .iter()
+                .filter(|e| {
+                    matches!(e.kind, ElementKind::Image(_))
+                        && drawing::geometry::overlaps(&visible, &drawing::geometry::bounds(e), 0.)
+                })
+                .count()
+        } else {
+            0
+        };
+        state.display_limit = MAX_DISPLAY_SIDE
+            .min(((CACHE_PIXELS / count.max(1)) as f64).sqrt() as u32)
+            .max(1);
         if !retired.is_empty() {
             cx.refresh_windows();
         }
@@ -181,10 +279,34 @@ impl Cache {
         let ElementKind::Image(image) = &element.kind else {
             return;
         };
-        let Some(file_id) = &image.file_id else {
+        let rect = drawing::geometry::bounds(element);
+        if !drawing::geometry::overlaps(&rect, &viewport(view, bounds), 0.) {
             return;
+        }
+        let destination = Bounds::new(
+            view.to_screen([rect.x, rect.y], bounds),
+            size(
+                px((rect.width * view.zoom) as f32),
+                px((rect.height * view.zoom) as f32),
+            ),
+        );
+        let placeholder = |window: &mut Window| {
+            window.paint_quad(
+                fill(destination, rgba(0xffddddff))
+                    .border_widths(px(1.))
+                    .border_color(rgb(0xcc3333)),
+            );
         };
+        let Some(file_id) = &image.file_id else {
+            return placeholder(window);
+        };
+        let mut state = self.0.borrow_mut();
+        let screen_side =
+            rect.width.max(rect.height) * view.zoom * f64::from(window.scale_factor());
         let key = Key {
+            max_side: (screen_side.ceil().clamp(1., MAX_DISPLAY_SIDE as f64) as u32)
+                .next_power_of_two()
+                .min(state.display_limit),
             width: element.geometry.width,
             height: element.geometry.height,
             angle: element.angle,
@@ -193,23 +315,23 @@ impl Cache {
             crop: image.crop.clone(),
             roundness: element.style.roundness,
         };
-        let mut state = self.0.borrow_mut();
-        let Some(source) = state.sources.get(file_id) else {
-            return;
+        state.clock += 1;
+        let now = state.clock;
+        state.last_used.insert(element.id.clone(), now);
+        let Some(source) = state.sources.get_mut(file_id) else {
+            return placeholder(window);
         };
-        if let Some((_, _, image)) = state
-            .entries
-            .get(&element.id)
-            .filter(|(k, resource, _)| *k == key && Arc::ptr_eq(resource, &source.resource))
+        source.last_used = now;
+        let source = &state.sources[file_id];
+        if let Some((cached, _, image)) =
+            state.entries.get(&element.id).filter(|(k, resource, _)| {
+                // A Markdown document can show the same scene at two zoom
+                // levels. Keep drawing the existing texture during upgrades.
+                let mut requested = key.clone();
+                requested.max_side = k.max_side;
+                *k == requested && Arc::ptr_eq(resource, &source.resource)
+            })
         {
-            let rect = drawing::geometry::bounds(element);
-            let destination = Bounds::new(
-                view.to_screen([rect.x, rect.y], bounds),
-                size(
-                    px((rect.width * view.zoom) as f32),
-                    px((rect.height * view.zoom) as f32),
-                ),
-            );
             if let Some(image) = image {
                 window
                     .paint_image(
@@ -223,13 +345,13 @@ impl Cache {
                     .ok();
             } else {
                 // Corrupt payloads must not become invisible selectable objects.
-                window.paint_quad(
-                    fill(destination, rgba(0xffddddff))
-                        .border_widths(px(1.))
-                        .border_color(rgb(0xcc3333)),
-                );
+                placeholder(window);
             }
-        } else if !state.running {
+            if cached.max_side >= key.max_side && cached.max_side <= state.display_limit {
+                return;
+            }
+        }
+        if !state.running {
             let resource = source.resource.clone();
             let decoded = source.decoded.clone();
             state.running = true;
@@ -248,6 +370,9 @@ impl Cache {
                     if let Some(old) = state.finish(id, &file_id, key, resource, decoded, image) {
                         cx.drop_image(old, None);
                     }
+                    for old in state.trim() {
+                        cx.drop_image(old, None);
+                    }
                     cx.refresh_windows();
                 });
             })
@@ -261,12 +386,22 @@ fn prepare(
     resource: &serde_json::Value,
     decoded: Option<Decoded>,
 ) -> (Decoded, Option<Arc<RenderImage>>) {
-    let decoded = decoded.unwrap_or_else(|| {
-        drawing::images::ImageData::from_resource(resource)
-            .and_then(|image| image.decode())
-            .map(|image| Arc::new(image.into_rgba8()))
-            .map_err(|_| ())
-    });
+    let svg = resource["mimeType"] == "image/svg+xml";
+    let decoded = decoded
+        .filter(|result| {
+            !svg || !result
+                .as_ref()
+                .is_ok_and(|image| image.width().max(image.height()) < key.max_side)
+        })
+        .unwrap_or_else(|| {
+            if svg {
+                return svg_raster(resource, key.max_side).map(Arc::new).ok_or(());
+            }
+            drawing::images::ImageData::from_resource(resource)
+                .and_then(|image| image.decode())
+                .map(|image| Arc::new(image.into_rgba8()))
+                .map_err(|_| ())
+        });
     let image = decoded
         .as_ref()
         .ok()
@@ -279,12 +414,15 @@ fn raster(key: &Key, source: &image::RgbaImage) -> Option<RenderImage> {
     let (sin, cos) = key.angle.sin_cos();
     let width = key.width * cos.abs() + key.height * sin.abs();
     let height = key.width * sin.abs() + key.height * cos.abs();
-    let pixels = f64::from(source.width()) * f64::from(source.height());
-    let scale = (1024. / width.max(height))
-        .min((pixels / (width * height)).sqrt())
-        .min(1.);
-    let w = (width * scale).ceil().max(1.) as u32;
-    let h = (height * scale).ceil().max(1.) as u32;
+    // Only pixels inside the crop contribute to its natural resolution.
+    let fraction = key.crop.as_ref().map_or(1., |crop| {
+        (crop.width / crop.natural_width) * (crop.height / crop.natural_height)
+    });
+    let pixels = f64::from(source.width()) * f64::from(source.height()) * fraction;
+    let scale =
+        (f64::from(key.max_side) / width.max(height)).min((pixels / (width * height)).sqrt());
+    let w = (width * scale).ceil().clamp(1., f64::from(key.max_side)) as u32;
+    let h = (height * scale).ceil().clamp(1., f64::from(key.max_side)) as u32;
     let mut output = image::RgbaImage::new(w, h);
     for (x, y, pixel) in output.enumerate_pixels_mut() {
         let dx = (f64::from(x) + 0.5) / f64::from(w) * width - width / 2.;
@@ -326,6 +464,54 @@ fn raster(key: &Key, source: &image::RgbaImage) -> Option<RenderImage> {
         }
     }
     Some(RenderImage::new(vec![image::Frame::new(output)]))
+}
+
+/// Static SVG only. Parse plain XML (no compressed input or DTD), reject
+/// external and nested images, and bound the output before allocating.
+fn svg_raster(resource: &serde_json::Value, side: u32) -> Option<image::RgbaImage> {
+    let bytes = drawing::images::svg_bytes(resource).ok()?;
+    let doc = usvg::roxmltree::Document::parse_with_options(
+        std::str::from_utf8(&bytes).ok()?,
+        usvg::roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 50_000,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let options = usvg::Options {
+        fontdb: rotated_text::fonts().clone(),
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_xmltree(&doc, &options).ok()?;
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let scale = side as f32 / width.max(height);
+    if !scale.is_finite() {
+        return None;
+    }
+    let dimension = |n: f32| (n * scale).ceil().clamp(1., side as f32) as u32;
+    let (w, h) = (dimension(width), dimension(height));
+    let mut raster = resvg::tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut raster.as_mut(),
+    );
+    let mut bytes = raster.take();
+    for p in bytes.as_chunks_mut::<4>().0 {
+        let a = u32::from(p[3]);
+        for channel in &mut p[..3] {
+            *channel = (u32::from(*channel) * 255 + a / 2)
+                .checked_div(a)
+                .unwrap_or(0)
+                .min(255) as u8;
+        }
+    }
+    image::RgbaImage::from_raw(w, h, bytes)
 }
 
 impl DrawingEditor {
@@ -398,7 +584,7 @@ impl DrawingEditor {
                             return Err("Expected a regular image file".to_owned());
                         }
                         let mut bytes = Vec::new();
-                        file.take(Limits::default().file_bytes as u64 + 1)
+                        file.take(drawing::images::MAX_IMAGE_BYTES as u64 + 1)
                             .read_to_end(&mut bytes)
                             .map_err(|e| e.to_string())?;
                         Ok(bytes)
@@ -487,6 +673,63 @@ mod tests {
     }
 
     #[test]
+    fn inline_svg_is_static_bounded_and_rerasterized_at_higher_zoom() {
+        let source = serde_json::json!({
+            "mimeType":"image/svg+xml",
+            "dataURL":concat!("data:image/svg+xml;charset=utf-8,",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='5'>",
+            "<rect width='50' height='5' fill='%23ff8000' fill-opacity='0.5'/>",
+            "<image href='file:///not-a-drawing' x='50' width='50' height='5'/>",
+            "<image href='https://example.invalid/x.png' x='50' width='50' height='5'/>",
+            "<script>throw new Error()</script></svg>")
+        });
+        let mut key = Key {
+            max_side: 128,
+            width: 100.,
+            height: 5.,
+            angle: 0.,
+            opacity: 100.,
+            scale: [1., 1.],
+            crop: None,
+            roundness: None,
+        };
+        let (decoded, small) = prepare(&key, &source, None);
+        assert_eq!(small.unwrap().size(0).width.0, 128);
+        let decoded = decoded.unwrap();
+        assert_eq!(decoded.get_pixel(10, 2).0, [255, 128, 0, 128]);
+        assert_eq!(decoded.get_pixel(100, 2).0, [0; 4]);
+        key.max_side = 2048;
+        let (_, large) = prepare(&key, &source, Some(Ok(decoded)));
+        assert_eq!(large.unwrap().size(0).width.0, 2048);
+        for url in [
+            "file:///tmp/image.svg",
+            "https://example.invalid/x.svg",
+            "data:image/svg+xml,<!DOCTYPE svg [<!ENTITY a 'test'>]><svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>",
+        ] {
+            assert!(
+                raster(
+                    &key,
+                    &serde_json::json!({"mimeType":"image/svg+xml","dataURL":url})
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn cache_budget_retires_least_recent_pixels_first() {
+        assert_eq!(
+            super::evictions(vec![
+                (7, "latest".into(), 8_000_000),
+                (3, "old".into(), 6_000_000),
+                (1, "oldest".into(), 4_000_000),
+                (6, "recent".into(), 8_000_000)
+            ]),
+            ["oldest", "old"]
+        );
+    }
+
+    #[test]
     fn cache_reuses_sources_and_rejects_late_replaced_or_deleted_resources() {
         let mut scene = drawing::Scene::default();
         scene
@@ -509,6 +752,7 @@ mod tests {
         ));
         let original = Arc::new(scene);
         let key = Key {
+            max_side: 1024,
             width: 8.,
             height: 4.,
             angle: 0.,
@@ -586,6 +830,7 @@ mod tests {
             image::Rgba([255, 0, 0, 255]),
         ));
         let mut key = Key {
+            max_side: 1024,
             width: 8.,
             height: 4.,
             angle: 0.,
@@ -617,6 +862,7 @@ mod tests {
             .resource("test")
             .unwrap();
         let mut key = Key {
+            max_side: 1024,
             width: 8.,
             height: 4.,
             angle: 0.,
@@ -658,6 +904,7 @@ mod tests {
             .resource("test")
             .unwrap();
         let mut key = Key {
+            max_side: 1024,
             width: 100.,
             height: 80.,
             angle: 0.,

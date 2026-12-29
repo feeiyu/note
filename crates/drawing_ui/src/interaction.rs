@@ -257,10 +257,7 @@ impl PathDraft {
         let last = *self.points.last().unwrap();
         self.tip = path_tip(last, point, modifiers);
         self.modifiers = modifiers;
-        if confirm
-            && self.points.len() < drawing::linear::MAX_POINTS - 1
-            && drawing::linear::distance(last, self.tip) > 1e-8
-        {
+        if confirm && drawing::linear::distance(last, self.tip) > 1e-8 {
             self.points.push(self.tip);
         }
     }
@@ -376,7 +373,9 @@ impl DrawingEditor {
         let mut element = Element::new(id, geometry, kind);
         element.style = self.style.clone();
         let rounded = match element.kind {
-            ElementKind::Rectangle | ElementKind::Embeddable => self.rectangle_rounded,
+            ElementKind::Rectangle | ElementKind::Embeddable | ElementKind::Iframe => {
+                self.rectangle_rounded
+            }
             ElementKind::Diamond if self.tool == Tool::DrawToShape => self.rectangle_rounded,
             _ => self.style.roundness.is_some(),
         };
@@ -397,7 +396,7 @@ impl DrawingEditor {
             draft.modifiers,
             draft.start_binding.clone(),
         ));
-        relations::sync(&mut scene);
+        relations::sync_after(self.document.scene(), &mut scene);
         Some(self.prepare_scene(scene))
     }
 
@@ -443,7 +442,11 @@ impl DrawingEditor {
             .filter_map(Element::container_id)
             .collect();
         let frames = frames::index(scene);
+        let locked = relations::locked_units(scene);
         scene.elements.iter().rev().find(|element| {
+            if locked.contains(element.id.as_str()) {
+                return false;
+            }
             if element
                 .frame_id()
                 .and_then(|id| frames.get(id))
@@ -691,9 +694,7 @@ impl DrawingEditor {
         }
         if self.tool == Tool::Select
             && event.click_count == 2
-            && let Some(embed) = hit
-                .as_ref()
-                .filter(|e| matches!(e.kind, ElementKind::Embeddable))
+            && let Some(embed) = hit.as_ref().filter(|e| e.is_embed())
         {
             self.set_selection(HashSet::from([embed.id.clone()]));
             self.edit_link(window, cx);
@@ -729,7 +730,8 @@ impl DrawingEditor {
             .iter()
             .rev()
             .find(|e| {
-                e.is_text_container()
+                !e.attributes.locked
+                    && e.is_text_container()
                     && e.frame_id()
                         .and_then(|id| frames::find(self.document.scene(), id))
                         .is_none_or(|frame| geometry::contains(&frame.geometry, point))
@@ -799,7 +801,7 @@ impl DrawingEditor {
                             _ => {}
                         }
                     }
-                    relations::sync(&mut scene);
+                    relations::sync_after(self.document.scene(), &mut scene);
                     self.commit(scene, cx);
                     return;
                 }
@@ -1049,9 +1051,8 @@ impl DrawingEditor {
             if let Some(copy) = copy {
                 let mut copied = copy.scene.clone();
                 for element in &mut copied.elements {
-                    geometry::transform(element, [0., 0.], [1., 1.], offset);
+                    geometry::translate(element, offset);
                 }
-                relations::sync(&mut copied);
                 let mut scene = self.document.scene().clone();
                 scene.elements.extend(copied.elements);
                 scene.files.extend(copied.files);
@@ -1152,7 +1153,7 @@ impl DrawingEditor {
                         drawing::images::pan_crop(element, [b[0] - a[0], b[1] - a[1]]);
                     }
                 } else {
-                    relations::transform_roots(
+                    relations::transform(
                         &mut scene,
                         &self.selected,
                         [0., 0.],
@@ -1180,9 +1181,6 @@ impl DrawingEditor {
                         Control::Vertex(index) | Control::Insert(index) => {
                             let mut points = drawing::linear::vertices(e);
                             if matches!(control, Control::Insert(_)) {
-                                if points.len() >= drawing::linear::point_limit(e) {
-                                    return;
-                                }
                                 points.insert(index, point);
                             } else {
                                 points[index] = point;
@@ -1316,7 +1314,9 @@ impl DrawingEditor {
                 relations::rotate_roots(&mut scene, &self.selected, frame.center(), angle);
             }
         }
-        relations::sync(&mut scene);
+        if !matches!(gesture, Gesture::Move { .. }) {
+            relations::sync_after(self.document.scene(), &mut scene);
+        }
         self.preview = Some(self.prepare_scene(scene));
         cx.notify();
     }
@@ -1328,12 +1328,7 @@ impl DrawingEditor {
         let last = *points.last().unwrap();
         let distance = (point[0] - last[0]).hypot(point[1] - last[1]);
         if distance > 0. && (final_sample || distance >= 1. / self.viewport.zoom) {
-            if points.len() < drawing::freehand::MAX_POINTS {
-                points.push(point);
-            } else {
-                // Keep the release position without growing an unbounded gesture.
-                *points.last_mut().unwrap() = point;
-            }
+            points.push(point);
         }
         let mut element = drawing::freehand::element(id.clone(), points);
         element.style = self.style.clone();
@@ -1778,7 +1773,7 @@ impl DrawingEditor {
                     let point = geometry::center(&target);
                     if matches!(target.kind, ElementKind::Line { .. }) {
                         self.begin_path_edit(cx);
-                    } else if matches!(target.kind, ElementKind::Embeddable) {
+                    } else if target.is_embed() {
                         self.edit_link(window, cx);
                     } else {
                         self.edit_text_target(target, point, None, cx);
@@ -1996,27 +1991,21 @@ impl DrawingEditor {
     }
 
     fn paste_scene(&mut self, copied: Scene, window: &Window, cx: &mut Context<Self>) {
-        if copied.elements.is_empty() {
+        let Some(bounds) = geometry::union(copied.elements.iter()) else {
             return;
-        }
-        let mut copied = relations::duplicate(&copied, new_id);
-        if let Some(bounds) = geometry::union(copied.elements.iter()) {
-            let pointer = window.mouse_position();
-            let position = if self.bounds.contains(&pointer) {
-                pointer
-            } else {
-                self.bounds.center()
-            };
-            let target = self.viewport.to_scene(position, self.bounds);
-            let offset = [
-                target[0] - (bounds.x + bounds.width / 2.),
-                target[1] - (bounds.y + bounds.height / 2.),
-            ];
-            for element in &mut copied.elements {
-                geometry::transform(element, [0., 0.], [1., 1.], offset);
-            }
-            relations::sync(&mut copied);
-        }
+        };
+        let pointer = window.mouse_position();
+        let position = if self.bounds.contains(&pointer) {
+            pointer
+        } else {
+            self.bounds.center()
+        };
+        let target = self.viewport.to_scene(position, self.bounds);
+        let offset = [
+            target[0] - (bounds.x + bounds.width / 2.),
+            target[1] - (bounds.y + bounds.height / 2.),
+        ];
+        let copied = relations::duplicate_with_offset(&copied, offset, new_id);
         let mut scene = self.document.scene().clone();
         let selection = copied
             .elements
@@ -2064,7 +2053,7 @@ impl DrawingEditor {
                         drawing::images::uncrop(element);
                     }
                 }
-                relations::sync(&mut scene);
+                relations::sync_after(self.document.scene(), &mut scene);
             }
             "align-left"
             | "align-center"

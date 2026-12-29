@@ -120,6 +120,81 @@ fn curves_share_hit_label_and_bounds_geometry_but_preserve_control_points() {
 }
 
 #[test]
+fn web_elbow_heads_fit_each_terminal_leg_without_moving_the_tip() {
+    // Node B's two short exits. Reference wing lengths from Excalidraw
+    // getArrowheadPoints (65d0ecd9), before applying sketch jitter.
+    for dx in [-89.76, 155.96] {
+        let mut e = arrow(
+            &[[0., 0.], [0., 12.], [dx, 12.], [dx, 270.]],
+            ArrowType::Elbow,
+        );
+        if let ElementKind::Arrow { heads, .. } = &mut e.kind {
+            heads.start = Arrowhead::Arrow;
+        }
+        for (width, expected) in [(1., 9.08882907952937), (2., 7.952725444588198), (4., 6.)] {
+            e.style.stroke_width = width;
+            let short = geometry::arrowhead_at(&e, true).unwrap();
+            assert_eq!(short[1], [0., 0.]);
+            for wing in [short[0], short[2]] {
+                assert!((linear::distance(wing, short[1]) - expected).abs() < 1e-8);
+                assert!((wing[0].abs() - expected * 0.5).abs() < 1e-8);
+                assert!(wing[1] < 12.);
+                assert!(geometry::hit(&e, wing, 0.));
+            }
+            let long = geometry::arrowhead_at(&e, false).unwrap();
+            assert_eq!(long[1], [dx, 270.]);
+            assert!((linear::distance(long[0], long[1]) - 25.).abs() < 1e-8);
+        }
+        assert!(!geometry::hit(&e, [8.55, 23.49], 0.));
+    }
+}
+
+#[test]
+fn short_ends_use_local_turn_and_clearance_not_total_length() {
+    let mut e = arrow(&[[0., 0.], [24., 10.], [24., 17.]], ArrowType::Straight);
+    e.style.stroke_width = 2.;
+    for (head, expected) in [
+        (Arrowhead::Arrow, 7.082313094984413),
+        (Arrowhead::Triangle, 9.586193541462404),
+        (Arrowhead::Diamond, 3.5),
+        (Arrowhead::Bar, 10.5),
+    ] {
+        if let ElementKind::Arrow { heads, .. } = &mut e.kind {
+            heads.end = head;
+        }
+        let markers = linear::markers(&e, false);
+        let wing = markers[0].points[usize::from(head == Arrowhead::Diamond)];
+        assert!(
+            (linear::distance(wing, [24., 17.]) - expected).abs() < 1e-8,
+            "{head:?}"
+        );
+    }
+    let curved = arrow(&[[0., 0.], [24., 10.], [24., 17.]], ArrowType::Curved);
+    let head = geometry::arrowhead(&curved).unwrap();
+    assert!((linear::distance(head[0], head[1]) - 3.5).abs() < 1e-8);
+}
+
+#[test]
+fn short_elbow_scales_composite_markers_before_the_rounded_corner() {
+    let mut e = arrow(&[[0., 0.], [70., 0.], [70., 19.]], ArrowType::Elbow);
+    if let ElementKind::Arrow { heads, .. } = &mut e.kind {
+        heads.end = Arrowhead::CardinalityMany;
+    }
+    let foot = &linear::markers(&e, false)[0];
+    assert_eq!(foot.points[1], [70., 4.75]);
+
+    let mut e = arrow(&[[0., 0.], [24., 10.], [24., 17.]], ArrowType::Straight);
+    if let ElementKind::Arrow { heads, .. } = &mut e.kind {
+        heads.end = Arrowhead::CardinalityOneOrMany;
+    }
+    let markers = linear::markers(&e, false);
+    let foot = linear::distance(markers[0].points[1], [24., 17.]);
+    let bar = linear::distance(markers[1].points[0], markers[1].points[1]);
+    assert!(foot > 3.5 && foot <= 7.);
+    assert!((bar / foot - 40. * 25_f64.to_radians().sin() / 15.).abs() < 1e-8);
+}
+
+#[test]
 fn curve_midpoints_and_open_heads_use_the_rendered_geometry() {
     let e = arrow(&[[0., 0.], [100., 100.], [200., 0.]], ArrowType::Curved);
     let path = linear::flatten(&e);
@@ -152,6 +227,174 @@ fn curve_midpoints_and_open_heads_use_the_rendered_geometry() {
             }
         }
     }
+}
+
+#[test]
+fn imported_elbows_repair_only_diagonal_legs_and_reindex_surviving_pins() {
+    let limits = Limits::default();
+    let original = arrow(
+        &[[5., 8.], [45., 28.], [45., 88.], [125., 88.]],
+        ArrowType::Elbow,
+    );
+    let mut scene = Scene {
+        elements: vec![original.clone()],
+        ..Default::default()
+    };
+    if let ElementKind::Arrow {
+        elbow: Some(routing),
+        ..
+    } = &mut scene.elements[0].kind
+    {
+        routing.fixed_segments = Some(vec![
+            drawing::FixedSegment {
+                index: 2,
+                start: [40., 20.],
+                end: [40., 80.],
+            },
+            drawing::FixedSegment {
+                index: 9,
+                start: [0., 0.],
+                end: [0., 10.],
+            },
+        ]);
+    }
+    // Only editable import repairs geometry; model I/O is lossless and
+    // invalid native edits must still fail before saving.
+    assert!(excalidraw::encode(&scene, limits).is_err());
+    let bytes = excalidraw::encode_model(&scene, limits).unwrap();
+    assert_eq!(
+        excalidraw::decode_model(&bytes, limits).unwrap().elements[0].kind,
+        scene.elements[0].kind
+    );
+    let restored = excalidraw::decode(&bytes, limits).unwrap();
+    let e = &restored.elements[0];
+    assert_eq!(linear::endpoints(e), linear::endpoints(&original));
+    let points = e.points().unwrap();
+    assert_eq!(&points[2..], &original.points().unwrap()[1..]);
+    assert!(
+        points
+            .windows(2)
+            .all(|p| p[0][0] == p[1][0] || p[0][1] == p[1][1])
+    );
+    let ElementKind::Arrow {
+        elbow: Some(routing),
+        ..
+    } = &e.kind
+    else {
+        panic!()
+    };
+    assert_eq!(
+        routing.fixed_segments.as_deref().unwrap(),
+        &[drawing::FixedSegment {
+            index: 3,
+            start: points[2],
+            end: points[3],
+        }]
+    );
+    roundtrip(&restored);
+    for name in ["elbows.excalidraw", "elbows.excalidraw.md"] {
+        let source = if name.ends_with(".md") {
+            format!(
+                "## Drawing\n```json\n{}\n```\n",
+                std::str::from_utf8(&bytes).unwrap()
+            )
+            .into_bytes()
+        } else {
+            bytes.clone()
+        };
+        let path = std::path::Path::new(name);
+        let loaded = drawing::file_format::decode(path, &source, limits).unwrap();
+        assert_eq!(loaded.scene, restored);
+    }
+}
+
+#[test]
+fn elbow_tolerance_is_strictly_less_than_one_scene_unit() {
+    for (offset, count) in [(0.999, 2), (1., 3), (-20., 3)] {
+        let scene = Scene {
+            elements: vec![arrow(&[[0., 0.], [80., offset]], ArrowType::Elbow)],
+            ..Default::default()
+        };
+        let bytes = excalidraw::encode_model(&scene, Limits::default()).unwrap();
+        let restored = excalidraw::decode(&bytes, Limits::default()).unwrap();
+        let points = restored.elements[0].points().unwrap();
+        assert_eq!(points.len(), count);
+        assert_eq!(points.last(), Some(&[80., offset]));
+        roundtrip(&restored);
+    }
+}
+
+#[test]
+fn fixed_elbow_exits_and_pinned_bends_follow_only_relative_changes() {
+    let mut a = node("a", 0., 0.);
+    a.geometry.width = 220.;
+    let b = node("b", 240., 180.);
+    let mut e = arrow(
+        &[[165., 86.], [165., 98.], [290., 98.], [290., 174.]],
+        ArrowType::Elbow,
+    );
+    let ElementKind::Arrow {
+        start_binding,
+        end_binding,
+        elbow: Some(routing),
+        ..
+    } = &mut e.kind
+    else {
+        panic!()
+    };
+    *start_binding = Some(binding("a", [0.75, 1.075], BindMode::Orbit));
+    *end_binding = Some(binding("b", [0.5, -0.075], BindMode::Orbit));
+    routing.fixed_segments = Some(vec![drawing::FixedSegment {
+        start: [0., 12.],
+        end: [125., 12.],
+        index: 2,
+    }]);
+    let mut scene = Scene {
+        elements: vec![a, b, e],
+        ..Default::default()
+    };
+    let original = scene.clone();
+    relations::sync(&mut scene);
+    assert_eq!(scene, original);
+    let selected = ["a".to_owned()].into();
+    relations::transform(&mut scene, &selected, [0., 0.], [1., 1.], [0., -4.]);
+    assert_eq!(
+        linear::vertices(&scene.elements[2]),
+        [[165., 82.], [165., 98.], [290., 98.], [290., 174.]]
+    );
+    relations::transform(&mut scene, &selected, [0., -4.], [1.2, 1.], [0., 0.]);
+    let points = linear::vertices(&scene.elements[2]);
+    assert_eq!(points[0], [198., 82.]);
+    assert_eq!(
+        points[1][0], points[0][0],
+        "exit must point down, not right"
+    );
+    assert!(points[1][1] > points[0][1] && points[1][1] <= 98.);
+    assert!(
+        points
+            .windows(2)
+            .any(|pair| pair == [[165., 98.], [290., 98.]])
+    );
+    assert_eq!(points.last(), Some(&[290., 174.]));
+    roundtrip(&scene);
+}
+
+#[test]
+fn elbow_label_offsets_use_logical_legs_and_visual_jogs_do_not_mutate_them() {
+    let e = arrow(
+        &[[0., 0.], [0., 12.], [126.982252, 12.], [126.982252, 91.]],
+        ArrowType::Elbow,
+    );
+    let label = [126.982252, 45.5];
+    let t = 0.7912674101559424;
+    assert!(linear::distance(linear::point_at(&e, t), label) < 1e-8);
+    assert!((linear::nearest_fraction(&e, label) - t).abs() < 1e-8);
+    let jog = [[0., 0.], [0., 50.], [0.2, 50.], [0.2, 100.]];
+    let e = arrow(&jog, ArrowType::Elbow);
+    assert_eq!(linear::flatten(&e), [jog[0], jog[3]]);
+    assert_eq!(linear::vertices(&e), jog);
+    let turn = [jog[0], jog[1], jog[2], [0.2, 0.]];
+    assert_eq!(linear::elbow_stroke_points(&turn).as_ref(), turn);
 }
 
 #[test]
@@ -238,7 +481,7 @@ fn same_node_connections_have_one_reverse_reference_and_distinct_anchors() {
 }
 
 #[test]
-fn fixed_anchors_follow_local_shape_coordinates_and_reject_unknown_binding_fields() {
+fn fixed_anchors_follow_local_shape_coordinates_and_keep_unknown_binding_fields() {
     let mut target = node("node", 10., 20.);
     let inside = binding("node", [0.25, 0.75], BindMode::Inside);
     assert_eq!(
@@ -265,7 +508,14 @@ fn fixed_anchors_follow_local_shape_coordinates_and_reject_unknown_binding_field
     let mut json: serde_json::Value =
         serde_json::from_slice(&excalidraw::encode(&scene, Limits::default()).unwrap()).unwrap();
     json["elements"][1]["startBinding"]["futureField"] = serde_json::json!(1);
-    assert!(excalidraw::decode(&serde_json::to_vec(&json).unwrap(), Limits::default()).is_err());
+    let restored =
+        excalidraw::decode(&serde_json::to_vec(&json).unwrap(), Limits::default()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&excalidraw::encode(&restored, Limits::default()).unwrap()).unwrap();
+    assert_eq!(
+        saved["elements"][1]["startBinding"],
+        json["elements"][1]["startBinding"]
+    );
 }
 
 #[test]
@@ -370,9 +620,9 @@ fn path_budgets_and_routing_metadata_fail_closed() {
         r.fixed_segments.as_mut().unwrap()[0].index = usize::MAX;
     }
     assert!(validate(&scene, Limits::default()).is_err());
-    let points: Vec<_> = (0..=linear::MAX_POINTS).map(|i| [i as f64, 0.]).collect();
+    let points: Vec<_> = (0..=2048).map(|i| [i as f64, 0.]).collect();
     scene.elements[0] = arrow(&points, ArrowType::Straight);
-    assert!(validate(&scene, Limits::default()).is_err());
+    roundtrip(&scene);
 }
 
 #[test]

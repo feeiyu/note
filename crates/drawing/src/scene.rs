@@ -5,6 +5,8 @@ use crate::Element;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     pub source: String,
+    /// Uninterpreted top-level metadata, not part of element clipboard payloads.
+    pub extra_fields: serde_json::Map<String, serde_json::Value>,
     pub elements: Vec<Element>,
     pub settings: SceneSettings,
     /// Container resources are retained, never fetched or executed by the model.
@@ -16,6 +18,7 @@ impl Default for Scene {
     fn default() -> Self {
         Self {
             source: "note".into(),
+            extra_fields: Default::default(),
             elements: Vec::new(),
             settings: SceneSettings::default(),
             files: Default::default(),

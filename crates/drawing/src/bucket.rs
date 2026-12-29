@@ -39,6 +39,7 @@ fn boundary(e: &Element) -> bool {
             | ElementKind::Line { .. }
             | ElementKind::FreeDraw(_)
             | ElementKind::Frame { .. }
+            | ElementKind::MagicFrame { .. }
     )
 }
 
@@ -272,6 +273,7 @@ pub fn fill(scene: &mut Scene, point: Point, style: &Style, id: String) -> Resul
         // whole-shape repaint, keep the text above the fill instead of hiding
         // it under a new polygon or inserting between the two elements.
         if has_label
+            && !container.attributes.locked
             && Some(line.index) == owner
             && same_region(&line.path, &face.path)
             && style.opacity == 100.

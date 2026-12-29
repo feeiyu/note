@@ -108,18 +108,18 @@ fn official_pressure_and_legacy_defaults_are_preserved() {
 
 #[test]
 fn invalid_samples_pressure_and_bounds_fail_before_editing() {
-    for case in 0..6 {
+    for case in 0..5 {
         let mut scene = scene(&[[0., 0.], [20., 10.]]);
         let ElementKind::FreeDraw(stroke) = &mut scene.elements[0].kind else {
             unreachable!()
         };
         match case {
             0 => stroke.points.clear(),
-            1 => stroke.points = vec![[0., 0.]; freehand::MAX_POINTS + 1],
+            1 => scene.elements[0].geometry.width = 100.,
             2 => stroke.pressures = vec![0.5],
             3 => stroke.pressures = vec![-0.1, 1.2],
             4 => stroke.stroke_options.streamline = 1.1,
-            _ => scene.elements[0].geometry.width = 100.,
+            _ => unreachable!(),
         }
         assert!(
             excalidraw::encode(&scene, Limits::default()).is_err(),

@@ -57,6 +57,7 @@ impl Roundness {
         let kind = match kind {
             ElementKind::Rectangle
             | ElementKind::Embeddable
+            | ElementKind::Iframe
             | ElementKind::StickyNote { .. }
             | ElementKind::Image(_) => 3,
             ElementKind::Diamond | ElementKind::Line { .. } => 2,
@@ -151,7 +152,7 @@ pub enum FontFamily {
     ComicShanns,
     LiberationSans,
     Assistant,
-    /// Legacy/custom identity; never treated as a supported native font.
+    /// Legacy/custom identity; use a native fallback for display only.
     Other(u32),
 }
 
@@ -195,14 +196,12 @@ impl FontFamily {
     }
 
     /// Alphabetic baseline offset from the line-box center, in em units.
-    /// Excalidraw common/font-metadata.ts: hhea metrics, unitsPerEm = 2048.
+    /// Excalidraw common/font-metadata.ts: (ascender + descender) / (2 * unitsPerEm).
     pub fn baseline_offset(self) -> f64 {
         match self {
-            // Excalifont currently uses the same native sans-serif fallback.
-            // Keep its serialized identity, but align the fallback's baseline.
-            Self::Helvetica | Self::Excalifont => (1577. - 471.) / (2. * 2048.),
+            Self::Excalifont => (886. - 374.) / (2. * 1000.),
             Self::Cascadia => (1900. - 480.) / (2. * 2048.),
-            _ => 0.,
+            _ => (1577. - 471.) / (2. * 2048.),
         }
     }
 }
@@ -397,6 +396,10 @@ pub struct StickyNoteFont {
     pub fixed: bool,
 }
 
+impl StickyNoteFont {
+    pub const DEFAULT_SIZE: f64 = 16.;
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineProperties {
     pub polygon: bool,
@@ -509,12 +512,15 @@ pub enum ReverseBindings {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ElementAttributes {
+    /// Uninterpreted extension fields travel with the element, including on copy.
+    pub extra_fields: serde_json::Map<String, serde_json::Value>,
+    pub extensions: crate::ElementExtensions,
     pub is_deleted: bool,
     pub locked: bool,
     pub frame_id: Option<String>,
     pub link: Option<String>,
     pub custom_data: Option<serde_json::Map<String, serde_json::Value>>,
-    /// Editable imports validate then use Derived, avoiding a second live
+    /// Editable imports repair then use Derived, avoiding a second live
     /// relationship source. Full-model imports retain explicit null/lists.
     pub bound_elements: ReverseBindings,
 }
@@ -635,7 +641,14 @@ impl Element {
     }
 
     pub fn is_frame(&self) -> bool {
-        matches!(self.kind, ElementKind::Frame { .. })
+        matches!(
+            self.kind,
+            ElementKind::Frame { .. } | ElementKind::MagicFrame { .. }
+        )
+    }
+
+    pub fn is_embed(&self) -> bool {
+        matches!(self.kind, ElementKind::Embeddable | ElementKind::Iframe)
     }
 
     pub fn frame_id(&self) -> Option<&str> {
@@ -645,7 +658,8 @@ impl Element {
     /// Labels belong to their container; only independent text is an arrow target.
     pub fn is_bindable(&self) -> bool {
         self.is_shape()
-            || matches!(self.kind, ElementKind::Image(_) | ElementKind::Embeddable)
+            || self.is_embed()
+            || matches!(self.kind, ElementKind::Image(_))
             || matches!(&self.kind, ElementKind::Text(text) if text.container_id.is_none())
     }
 
@@ -663,6 +677,14 @@ impl Element {
     pub fn points(&self) -> Option<&[[f64; 2]]> {
         match &self.kind {
             ElementKind::Line { points, .. } | ElementKind::Arrow { points, .. } => Some(points),
+            _ => None,
+        }
+    }
+
+    pub fn heads(&self) -> Option<Arrowheads> {
+        match &self.kind {
+            ElementKind::Arrow { heads, .. } => Some(*heads),
+            ElementKind::Line { properties, .. } => Some(properties.heads),
             _ => None,
         }
     }

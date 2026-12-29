@@ -60,6 +60,7 @@ pub(crate) fn paint_caption(
         .attributes
         .link
         .as_deref()
+        .filter(|link| drawing::links::web_url(link).is_ok())
         .unwrap_or(i18n::t!("drawing.embeddable"));
     // Keep the single-line caption upright inside rotated cards.
     let g = &element.geometry;
@@ -110,6 +111,6 @@ impl DrawingEditor {
         self.scene()
             .elements
             .iter()
-            .find(|e| matches!(e.kind, ElementKind::Embeddable) && self.selected.contains(&e.id))
+            .find(|e| e.is_embed() && self.selected.contains(&e.id))
     }
 }

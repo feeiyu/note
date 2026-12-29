@@ -290,13 +290,6 @@ impl DrawingContainer {
             }
         })
     }
-
-    fn byte_len(&self) -> usize {
-        match self {
-            Self::Obsidian(source) | Self::JsonSource(source) => source.len(),
-            Self::Json | Self::Baseline | Self::JsonBaseline => 0,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -440,13 +433,6 @@ impl Store {
                 if d.dirty && d.contents.is_none() {
                     return Err("dirty drawing recovery has no contents".into());
                 }
-                if d.contents.as_ref().map_or(0, String::len)
-                    + d.drawing_baseline.as_ref().map_or(0, Vec::len)
-                    + d.drawing_container.byte_len()
-                    > editor::MAX_RECOVERY_BYTES
-                {
-                    return Err(i18n::t!("session.limit").into());
-                }
                 let viewport = d
                     .viewport
                     .map(serde_json::from_value)
@@ -561,13 +547,6 @@ impl Store {
                         .transpose()?;
                     let container = DrawingContainer::capture(&d.container, d.baseline.as_ref())?;
                     let baseline = d.baseline.as_ref().map(|bytes| (**bytes).clone());
-                    if contents.as_ref().map_or(0, String::len)
-                        + baseline.as_ref().map_or(0, Vec::len)
-                        + container.byte_len()
-                        > editor::MAX_RECOVERY_BYTES
-                    {
-                        return Err(i18n::t!("session.limit").into());
-                    }
                     Document {
                         drawing: true,
                         drawing_baseline: baseline,
@@ -736,6 +715,30 @@ mod tests {
         mixed.active = 1;
         store.save(&mixed).unwrap();
         assert!(store.load().unwrap().unwrap() == mixed);
+    }
+
+    #[test]
+    fn drawing_checkpoint_does_not_apply_the_text_editor_limit_to_scene_plus_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("session.sqlite")).unwrap();
+        let mut scene = drawing::Scene::default();
+        scene
+            .extra_fields
+            .insert("extension".into(), "x".repeat(8 * 1024 * 1024).into());
+        let source = Arc::new(drawing::excalidraw::encode(&scene, Default::default()).unwrap());
+        scene.settings.grid_mode_enabled = Some(true);
+        let mut snapshot = sample();
+        snapshot.active = 0;
+        snapshot.documents = vec![DocumentSnapshot::Drawing(drawing_ui::RecoverySnapshot {
+            path: Some("large.excalidraw".into()),
+            contents: Some(Arc::new(scene)),
+            container: drawing::file_format::Container::JsonSource(source.clone()),
+            baseline: Some(source),
+            dirty: true,
+            viewport: Default::default(),
+        })];
+        store.save(&snapshot).unwrap();
+        assert!(store.load().unwrap().unwrap() == snapshot);
     }
 
     #[test]

@@ -82,6 +82,7 @@ impl Document {
                 && (old.geometry != element.geometry
                     || old.kind != element.kind
                     || old.style != element.style
+                    || old.attributes.extensions != element.attributes.extensions
                     || old.attributes.link != element.attributes.link
                     || old.attributes.frame_id != element.attributes.frame_id
                     || old.angle != element.angle
@@ -95,13 +96,7 @@ impl Document {
                     .as_millis() as u64;
             }
         }
-        if scene.files.is_empty() && scene.elements.iter().all(|e| e.attributes.link.is_none()) {
-            validate(&scene, Limits::default())?;
-        } else {
-            // Embedded bytes and URLs count toward the file budget. Do not
-            // accept an image/link edit that cannot be saved.
-            crate::excalidraw::encode(&scene, Limits::default())?;
-        }
+        validate(&scene, Limits::default())?;
         self.undo.push_back(self.current.clone());
         self.redo.clear();
         self.current = Snapshot {
@@ -135,12 +130,26 @@ impl Document {
 }
 
 fn snapshot_size(snapshot: &Snapshot) -> usize {
-    snapshot
-        .scene
-        .files
-        .iter()
-        .map(|(id, resource)| id.len() + resource.to_string().len())
-        .sum::<usize>()
+    // Count large file/extension strings without serializing every previous
+    // snapshot again whenever an edit is committed.
+    fn value_bytes(value: &serde_json::Value) -> usize {
+        use serde_json::Value;
+        std::mem::size_of_val(value)
+            + match value {
+                Value::Object(fields) => field_bytes(fields),
+                Value::Array(values) => values.iter().map(value_bytes).sum(),
+                Value::String(text) => text.len(),
+                _ => 0,
+            }
+    }
+    fn field_bytes(fields: &serde_json::Map<String, serde_json::Value>) -> usize {
+        fields.iter().map(|(k, v)| k.len() + value_bytes(v)).sum()
+    }
+    let scene = &snapshot.scene;
+    scene.source.len()
+        + field_bytes(&scene.files)
+        + field_bytes(&scene.extra_fields)
+        + field_bytes(&scene.extra_app_state)
         + snapshot
             .scene
             .elements
@@ -152,10 +161,31 @@ fn snapshot_size(snapshot: &Snapshot) -> usize {
                     + element.style.background_color.len()
                     + element.metadata.index.as_ref().map_or(0, String::len)
                     + element.attributes.link.as_ref().map_or(0, String::len)
+                    + field_bytes(&element.attributes.extra_fields)
+                    + field_bytes(&element.attributes.extensions.nested)
+                    + element
+                        .attributes
+                        .extensions
+                        .fallbacks
+                        .values()
+                        .map(|(source, display)| value_bytes(source) + value_bytes(display))
+                        .sum::<usize>()
+                    + element
+                        .attributes
+                        .custom_data
+                        .as_ref()
+                        .map_or(0, field_bytes)
                     + element.frame_id().map_or(0, str::len)
                     + element.group_ids.iter().map(String::len).sum::<usize>()
                     + match &element.kind {
-                        crate::ElementKind::Frame { name } => name.as_ref().map_or(0, String::len),
+                        crate::ElementKind::Frame { name }
+                        | crate::ElementKind::MagicFrame { name } => {
+                            name.as_ref().map_or(0, String::len)
+                        }
+                        crate::ElementKind::FreeDraw(stroke) => {
+                            stroke.points.len() * std::mem::size_of::<[f64; 2]>()
+                                + stroke.pressures.len() * std::mem::size_of::<f64>()
+                        }
                         crate::ElementKind::Text(text) => {
                             text.text.len()
                                 + text.wrapped_text.as_ref().map_or(0, String::len)

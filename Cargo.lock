@@ -1678,6 +1678,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+ "svgtypes",
  "tempfile",
  "url",
 ]

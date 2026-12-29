@@ -89,7 +89,7 @@ fn near_loops_fill_without_polygon_and_preserve_their_points() {
 }
 
 #[test]
-fn polygon_requires_closed_points_and_respects_vertex_budget() {
+fn polygon_requires_closed_points_but_can_grow_past_the_old_vertex_budget() {
     let mut element = line();
     if let ElementKind::Line { properties, .. } = &mut element.kind {
         properties.polygon = true;
@@ -101,11 +101,12 @@ fn polygon_requires_closed_points_and_respects_vertex_budget() {
     linear::set_polygon(element, true);
     assert!(drawing::validate(&scene, Limits::default()).is_ok());
     let mut element = line();
-    let points: Vec<_> = (0..linear::MAX_POINTS).map(|i| [i as f64, 0.]).collect();
+    let points: Vec<_> = (0..2048).map(|i| [i as f64, 0.]).collect();
     linear::set_vertices(&mut element, &points);
-    assert!(!linear::can_toggle_polygon(&element));
+    assert!(linear::can_toggle_polygon(&element));
     linear::set_polygon(&mut element, true);
-    assert!(!linear::is_polygon(&element));
+    assert!(linear::is_polygon(&element));
+    assert_eq!(element.points().unwrap().len(), 2049);
 }
 
 #[test]

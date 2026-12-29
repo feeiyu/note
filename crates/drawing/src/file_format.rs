@@ -6,6 +6,9 @@ use serde_json::{Map, Value};
 
 use crate::{ElementKind, Error, Limits, Scene, excalidraw};
 
+// Bound expansion of untrusted LZ-String independently of ordinary JSON I/O.
+const MAX_EXPANDED_BYTES: usize = 128 * 1024 * 1024;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Container {
     #[default]
@@ -85,7 +88,7 @@ pub fn decode_shared(path: &Path, bytes: Arc<Vec<u8>>, limits: Limits) -> Result
     let deleted = take_deleted_elements(&mut value, limits)?;
     if !is_markdown(path) {
         return Ok(Loaded {
-            scene: excalidraw::decode_file_value(value, limits)?,
+            scene: excalidraw::decode_value(value, limits)?,
             container,
         });
     }
@@ -107,7 +110,7 @@ pub fn decode_shared(path: &Path, bytes: Arc<Vec<u8>>, limits: Limits) -> Result
         })
         .count();
     for element in elements {
-        take_element_extensions(element)?;
+        take_element_extensions(element);
         if element["type"] != "text" {
             continue;
         }
@@ -139,7 +142,7 @@ pub fn decode_shared(path: &Path, bytes: Arc<Vec<u8>>, limits: Limits) -> Result
             "orphan or non-text block reference",
         ));
     }
-    let scene = excalidraw::decode_file_value(value, limits)?;
+    let scene = excalidraw::decode_value(value, limits)?;
     Ok(Loaded { scene, container })
 }
 
@@ -207,6 +210,7 @@ pub fn encode(
     let mut json_only = std::collections::HashSet::new();
     for element in &mut scene.elements {
         replace(&mut element.id);
+        element.attributes.extensions.remap_ids(replace);
         match &mut element.kind {
             ElementKind::Text(text) => {
                 if let Some(id) = &mut text.container_id {
@@ -261,7 +265,7 @@ pub fn encode(
             let mut id = element["id"].as_str().unwrap_or_default().to_owned();
             replace(&mut id);
             let raw_text = element.get("rawText").is_some();
-            let extra = take_element_extensions(element)?;
+            let extra = take_element_extensions(element);
             extensions.insert(id, (element["type"].as_str(), extra, raw_text));
         }
     }
@@ -288,6 +292,9 @@ pub fn encode(
     let json = String::from_utf8(excalidraw::encode_json(&value, limits)?)
         .expect("JSON encoder emits UTF-8");
     let drawing = if parts.compressed {
+        if json.len() > MAX_EXPANDED_BYTES {
+            return Err(Error::limit("decompressed bytes", MAX_EXPANDED_BYTES));
+        }
         let compressed = lz_str::compress_to_base64(&json);
         let chunks: Vec<_> = compressed
             .as_bytes()
@@ -343,6 +350,9 @@ fn merge_saved_elements(
         .collect();
     let mut tombstones = Vec::new();
     for (position, old) in baseline.as_array().into_iter().flatten().enumerate() {
+        if old["type"] == "selection" && old["isDeleted"] != true {
+            continue;
+        }
         let id = old["id"].as_str().unwrap();
         let id = remap.get(id).map_or(id, String::as_str);
         if let Some(&i) = live.get(id) {
@@ -404,7 +414,10 @@ fn advance_saved_version(element: &mut Value, old: &Value) -> Result<(), Error> 
 /// Excalidraw persists deleted elements for reconciliation. Validate identities
 /// and the total budget before excluding them from native capability checks.
 /// Only the exact boolean true is a tombstone; malformed flags still fail.
-fn take_deleted_elements(value: &mut Value, limits: Limits) -> Result<Vec<(usize, Value)>, Error> {
+pub(crate) fn take_deleted_elements(
+    value: &mut Value,
+    limits: Limits,
+) -> Result<Vec<(usize, Value)>, Error> {
     let Some(elements) = value.get_mut("elements").and_then(Value::as_array_mut) else {
         return Ok(Vec::new());
     };
@@ -413,6 +426,9 @@ fn take_deleted_elements(value: &mut Value, limits: Limits) -> Result<Vec<(usize
     }
     let mut ids = std::collections::HashSet::new();
     for element in elements.iter() {
+        if element["type"] == "selection" && element["isDeleted"] != true {
+            continue;
+        }
         let id = element["id"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -434,26 +450,17 @@ fn take_deleted_elements(value: &mut Value, limits: Limits) -> Result<Vec<(usize
     Ok(deleted)
 }
 
-/// Plugin metadata with understood, bounded semantics. Keep the original
-/// values in the container for round trips, not in the native editable model.
-/// Unknown custom data and active dynamic behavior must still fail closed.
-fn take_element_extensions(element: &mut Value) -> Result<Map<String, Value>, Error> {
+/// Only frame palettes are tied to the original element type. Other plugin
+/// fields live on the element and travel with it on copy and export.
+fn take_element_extensions(element: &mut Value) -> Map<String, Value> {
     excalidraw::strip_legacy_sticky_markdown(element);
     let mut retained = Map::new();
     let Some(object) = element.as_object_mut() else {
-        return Ok(retained);
+        return retained;
     };
-    for key in ["hasTextLink", "moveMidPointsWithElement"] {
-        if let Some(value) = object.remove(key) {
-            if value != false {
-                return Err(Error::unsupported(key, "Obsidian dynamic element behavior"));
-            }
-            retained.insert(key.into(), value);
-        }
-    }
     let is_frame = object.get("type").and_then(Value::as_str) == Some("frame");
     if let Some(data) = object.get("customData").and_then(Value::as_object)
-        && !data.is_empty()
+        && data.contains_key("frameColor")
         && data.iter().all(|(key, value)| match key.as_str() {
             "legacyTextWrap" => value.is_boolean(),
             "frameColor" => is_frame && is_plugin_frame_palette(value),
@@ -462,7 +469,7 @@ fn take_element_extensions(element: &mut Value) -> Result<Map<String, Value>, Er
     {
         retained.insert("customData".into(), object.remove("customData").unwrap());
     }
-    Ok(retained)
+    retained
 }
 
 fn is_plugin_frame_palette(value: &Value) -> bool {
@@ -480,9 +487,8 @@ fn is_plugin_frame_palette(value: &Value) -> bool {
     })
 }
 
-/// Explicitly known Obsidian 2.21.2 editor-only settings. Do not strip arbitrary
-/// appState keys: new scene semantics must still fail closed. These values are
-/// opaque to Note and round-trip through the source container unchanged.
+/// Obsidian-only preferences round-trip through the source Markdown container.
+/// Additional keys stay in Scene::extra_app_state.
 ///
 /// Grid appearance and frame visibility are viewer preferences; actual grid
 /// geometry stays in SceneSettings and frame membership stays on elements.
@@ -558,7 +564,8 @@ fn section_boundary(line: &str) -> bool {
 }
 
 fn can_index_text(text: &str, first: bool) -> bool {
-    !text.contains('\r')
+    !text.trim().is_empty()
+        && !text.contains('\r')
         && (first || !text.starts_with('\n'))
         && !text.lines().any(|line| {
             section_boundary(line)
@@ -580,7 +587,7 @@ impl Parts {
         let json = &source[self.drawing.clone()];
         if self.compressed {
             Ok(crate::json::parse(
-                crate::lz::decompress(json, limits.file_bytes)?.as_bytes(),
+                crate::lz::decompress(json, limits.file_bytes.min(MAX_EXPANDED_BYTES))?.as_bytes(),
             )?)
         } else {
             Ok(crate::json::parse(json.as_bytes())?)

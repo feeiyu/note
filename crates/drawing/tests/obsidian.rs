@@ -259,10 +259,10 @@ fn stale_fixed_sticky_font_settings_on_standalone_text_are_normalized() {
     // A different base size is not redundant and must not be silently removed.
     json["elements"][0]["baseFontSize"] = 28.into();
     let source = plugin_note(&json, true);
-    assert!(matches!(
-        file_format::decode(path, source.as_bytes(), limits),
-        Err(drawing::Error::Unsupported { path, .. }) if path == "elements[0].baseFontSize"
-    ));
+    let loaded = file_format::decode(path, source.as_bytes(), limits).unwrap();
+    assert!(
+        matches!(&loaded.scene.elements[0].kind, ElementKind::Text(t) if t.options.base_font_size == Some(28.))
+    );
 }
 
 #[test]
@@ -286,8 +286,11 @@ fn plugin_editor_state_is_preserved_without_becoming_scene_properties() {
         .as_object_mut()
         .unwrap()
         .extend(preferences.as_object().unwrap().clone());
-    // Native JSON's strict boundary is unchanged.
-    assert!(excalidraw::decode(&serde_json::to_vec(&json).unwrap(), limits).is_err());
+    let native = excalidraw::decode(&serde_json::to_vec(&json).unwrap(), limits).unwrap();
+    assert_eq!(
+        native.extra_app_state["activeTool"],
+        preferences["activeTool"]
+    );
     for compressed in [false, true] {
         let original = plugin_note(&json, compressed);
         let mut loaded = file_format::decode(Path::new(PATH), original.as_bytes(), limits).unwrap();
@@ -326,8 +329,7 @@ fn plugin_editor_state_is_preserved_without_becoming_scene_properties() {
         }
         assert_eq!(value["appState"]["gridSize"], 40);
     }
-    // Recognizing editor preferences must not weaken unknown-field or lock
-    // validation.
+    // Other state, including multi-selection locks, is opaque scene data.
     for (field, value) in [
         ("futureSceneSemantics", serde_json::json!(true)),
         (
@@ -335,16 +337,15 @@ fn plugin_editor_state_is_preserved_without_becoming_scene_properties() {
             serde_json::json!({"rect0001": true}),
         ),
     ] {
-        let mut invalid = json.clone();
-        invalid["appState"][field] = value;
-        assert!(
-            file_format::decode(
-                Path::new(PATH),
-                plugin_note(&invalid, true).as_bytes(),
-                limits
-            )
-            .is_err()
-        );
+        let mut extended = json.clone();
+        extended["appState"][field] = value.clone();
+        let loaded = file_format::decode(
+            Path::new(PATH),
+            plugin_note(&extended, true).as_bytes(),
+            limits,
+        )
+        .unwrap();
+        assert_eq!(loaded.scene.extra_app_state[field], value);
     }
     json["elements"][0]["roughness"] = serde_json::json!(1);
     let loaded =
@@ -440,20 +441,27 @@ fn plugin_extensions_and_rough_shapes_round_trip_without_stale_text() {
         ("customData", serde_json::json!({"legacyTextWrap": "true"})),
         ("roughness", serde_json::json!(-1)),
     ] {
-        let mut invalid = json.clone();
-        invalid["elements"][1][field] = value;
-        assert!(
-            file_format::decode(
-                Path::new(PATH),
-                plugin_note(&invalid, false).as_bytes(),
-                limits,
-            )
-            .is_err(),
-            "{field}"
-        );
+        let mut extended = json.clone();
+        extended["elements"][1][field] = value.clone();
+        let loaded = file_format::decode(
+            Path::new(PATH),
+            plugin_note(&extended, false).as_bytes(),
+            limits,
+        )
+        .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&excalidraw::encode(&loaded.scene, limits).unwrap()).unwrap();
+        if field == "roughness" {
+            assert_eq!(saved["elements"][1][field].as_f64(), value.as_f64());
+        } else {
+            assert_eq!(saved["elements"][1][field], value);
+        }
     }
-    // Native JSON remains strict, rather than silently dropping plugin fields.
-    assert!(excalidraw::decode(&serde_json::to_vec(&json).unwrap(), limits).is_err());
+    let native = excalidraw::decode(&serde_json::to_vec(&json).unwrap(), limits).unwrap();
+    assert_eq!(
+        native.elements[0].attributes.extra_fields["hasTextLink"],
+        false
+    );
 }
 
 fn colored_frame_note() -> (Scene, serde_json::Value) {
@@ -540,7 +548,7 @@ fn plugin_frame_colors_are_not_restored_to_a_different_element_type() {
 }
 
 #[test]
-fn plugin_frame_colors_reject_malformed_or_unknown_data() {
+fn unknown_plugin_frame_colors_are_inert_metadata() {
     use serde_json::json;
 
     let (_, original) = colored_frame_note();
@@ -555,21 +563,23 @@ fn plugin_frame_colors_reject_malformed_or_unknown_data() {
         let mut value = original.clone();
         value["elements"][1]["customData"] = data;
         let source = plugin_note(&value, false);
-        let Err(error) = file_format::decode(Path::new(PATH), source.as_bytes(), Limits::default())
-        else {
-            panic!("accepted invalid frame metadata");
-        };
-        assert!(error.to_string().contains("elements[1].customData"));
+        let loaded =
+            file_format::decode(Path::new(PATH), source.as_bytes(), Limits::default()).unwrap();
+        assert_eq!(
+            loaded.scene.elements[1].attributes.custom_data.as_ref(),
+            value["elements"][1]["customData"].as_object()
+        );
     }
 
     let mut value = original.clone();
     value["elements"][0]["customData"] = original["elements"][1]["customData"].clone();
     let source = plugin_note(&value, false);
-    let Err(error) = file_format::decode(Path::new(PATH), source.as_bytes(), Limits::default())
-    else {
-        panic!("accepted frame colors on a text element");
-    };
-    assert!(error.to_string().contains("elements[0].customData"));
+    let loaded =
+        file_format::decode(Path::new(PATH), source.as_bytes(), Limits::default()).unwrap();
+    assert_eq!(
+        loaded.scene.elements[0].attributes.custom_data.as_ref(),
+        value["elements"][0]["customData"].as_object()
+    );
 }
 
 #[test]

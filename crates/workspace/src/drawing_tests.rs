@@ -27,6 +27,28 @@ fn routes_obsidian_drawing_before_markdown(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn imported_font_and_grid_open_without_rewriting_the_scene(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::install_prompt_renderer(cx);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("custom-font.excalidraw");
+    let mut drawing: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    drawing["elements"][3]["fontFamily"] = serde_json::json!(999);
+    drawing["appState"]["gridModeEnabled"] = true.into();
+    let original = serde_json::to_vec(&drawing).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(vec![path.clone()], window, cx));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("prompt-content").is_none());
+    assert!(visual.debug_bounds("drawing-editor").is_some());
+    workspace.read_with(visual, |w, cx| assert!(!w.is_dirty(cx)));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
+#[gpui::test]
 fn unsupported_drawing_uses_the_shared_file_open_prompt(cx: &mut TestAppContext) {
     cx.update(|cx| {
         theme::init(cx);
@@ -35,7 +57,7 @@ fn unsupported_drawing_uses_the_shared_file_open_prompt(cx: &mut TestAppContext)
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("unsupported.excalidraw");
     let mut drawing: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
-    drawing["elements"][3]["fontFamily"] = serde_json::json!(999);
+    drawing["elements"][3]["type"] = serde_json::json!("future-element");
     let original = serde_json::to_vec(&drawing).unwrap();
     std::fs::write(&path, &original).unwrap();
     let (_, visual) =

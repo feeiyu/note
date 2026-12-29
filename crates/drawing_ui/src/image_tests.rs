@@ -179,11 +179,11 @@ fn rejected_element_clipboard_preserves_selection_and_history(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn rejected_image_commit_preserves_selection_tool_and_history(cx: &mut TestAppContext) {
+fn image_paste_beyond_4096_elements_is_undoable(cx: &mut TestAppContext) {
     let (editor, visual) = open(cx);
     editor.update(visual, |e, cx| {
         let mut scene = drawing::Scene::default();
-        for index in 0..Limits::default().elements {
+        for index in 0..4096 {
             scene.elements.push(drawing::Element::new(
                 format!("shape-{index}"),
                 drawing::Geometry {
@@ -199,17 +199,13 @@ fn rejected_image_commit_preserves_selection_tool_and_history(cx: &mut TestAppCo
         e.document = drawing::Document::new(scene);
         e.selected = HashSet::from(["shape-0".into()]);
         let before = e.document.snapshot().state;
-        let tool = e.tool;
         e.paste_image(&png(), cx);
-        assert!(e.error.is_some());
+        assert!(e.error.is_none());
+        assert_eq!(e.document.scene().elements.len(), 4097);
+        assert_eq!(e.document.scene().files.len(), 1);
+        e.document.undo();
         assert_eq!(e.document.snapshot().state, before);
-        assert_eq!(
-            e.document.scene().elements.len(),
-            Limits::default().elements
-        );
         assert!(e.document.scene().files.is_empty());
-        assert_eq!(e.selected, HashSet::from(["shape-0".into()]));
-        assert_eq!(e.tool, tool);
         assert!(!e.document.can_undo());
     });
 }

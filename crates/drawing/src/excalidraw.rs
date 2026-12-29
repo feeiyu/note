@@ -1,11 +1,5 @@
-//! Excalidraw container v2: pinned full element model and native subset I/O.
-//!
-//! Explicitly consume every element field. Unknown fields are an unsupported feature,
-//! not data that may silently disappear when the scene is saved again.
-use std::{
-    collections::{HashMap, HashSet},
-    io::Write,
-};
+//! Excalidraw JSON. Typed fields own edits; extension fields travel unchanged.
+use std::{collections::HashMap, io::Write};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -26,7 +20,10 @@ pub fn decode_clipboard(bytes: &[u8], limits: Limits) -> Result<Scene, Error> {
     if bytes.len() > limits.file_bytes {
         return Err(Error::limit("file bytes", limits.file_bytes));
     }
-    let value = crate::json::parse(bytes)?;
+    let mut value = crate::json::parse(bytes)?;
+    // A clipboard has no reconciliation baseline: deleted records are not
+    // part of the selection. Check identities and budgets before dropping them.
+    crate::file_format::take_deleted_elements(&mut value, limits)?;
     if value.get("type").and_then(Value::as_str) == Some("excalidraw") {
         return decode_value(value, limits);
     }
@@ -35,57 +32,12 @@ pub fn decode_clipboard(bytes: &[u8], limits: Limits) -> Result<Scene, Error> {
     if kind != "excalidraw/clipboard" {
         return Err(Error::unsupported("$.type", kind));
     }
-    let mut elements: Vec<Value> = clipboard.take("elements")?;
+    let elements: Vec<Value> = clipboard.take("elements")?;
     if elements.len() > limits.elements {
         return Err(Error::limit("elements", limits.elements));
     }
     let files: Map<String, Value> = clipboard.optional("files")?.unwrap_or_default();
-    clipboard.finish()?;
-    // Official copies may retain references to elements outside the selection.
-    // Detach only those references; internal relationship errors still fail.
-    let ids: HashSet<String> = elements
-        .iter()
-        .filter_map(|e| e.get("id").and_then(Value::as_str).map(str::to_owned))
-        .collect();
-    for element in &mut elements {
-        for field in ["frameId", "containerId"] {
-            if element
-                .get(field)
-                .and_then(Value::as_str)
-                .is_some_and(|id| !ids.contains(id))
-            {
-                element[field] = Value::Null;
-                if field == "containerId" {
-                    element["verticalAlign"] = json!("top");
-                    element["labelPosition"] = Value::Null;
-                    // Preserve the visible line breaks of a detached label.
-                    if let Some(text) = element.get("text").cloned() {
-                        element["originalText"] = text;
-                    }
-                }
-            }
-        }
-        for field in ["startBinding", "endBinding"] {
-            if element
-                .get(field)
-                .and_then(|b| b.get("elementId"))
-                .and_then(Value::as_str)
-                .is_some_and(|id| !ids.contains(id))
-            {
-                element[field] = Value::Null;
-            }
-        }
-        if let Some(bound) = element
-            .get_mut("boundElements")
-            .and_then(Value::as_array_mut)
-        {
-            bound.retain(|b| {
-                b.get("id")
-                    .and_then(Value::as_str)
-                    .is_none_or(|id| ids.contains(id))
-            });
-        }
-    }
+    // Transport-only metadata does not belong to the destination document.
     decode_value(
         json!({
             "type": "excalidraw",
@@ -129,38 +81,17 @@ pub fn decode_model(bytes: &[u8], limits: Limits) -> Result<Scene, Error> {
 
 /// The byte boundary owns size/duplicate-key checks; container adapters can
 /// normalize a parsed object without serializing it just to parse it again.
-pub(crate) fn decode_value(value: Value, limits: Limits) -> Result<Scene, Error> {
-    into_editable_scene(decode_model_value(value, limits)?, limits)
-}
-
-/// The file container keeps the original bytes. Repair only derived arrow
-/// records on import, after parsing has checked the shape of `boundElements`.
-pub(crate) fn decode_file_value(value: Value, limits: Limits) -> Result<Scene, Error> {
-    let mut scene = decode_model_value(value, limits)?;
-    rebuild_arrow_reverse_bindings(&mut scene);
-    into_editable_scene(scene, limits)
-}
-
-fn into_editable_scene(mut scene: Scene, limits: Limits) -> Result<Scene, Error> {
-    check_references(&scene)?;
-    for element in &mut scene.elements {
-        // A standalone label cannot auto-fit to a sticky note. A fixed base
-        // size equal to its displayed size is redundant, not a layout feature.
-        if let ElementKind::Text(text) = &mut element.kind
-            && text.container_id.is_none()
-            && text.options.fixed_font_size
-            && text.options.base_font_size == Some(text.font_size)
-        {
-            text.options.base_font_size = None;
-            text.options.fixed_font_size = false;
+pub(crate) fn decode_value(mut value: Value, limits: Limits) -> Result<Scene, Error> {
+    // Old transient selections are not scene objects and may lack geometry.
+    if let Some(elements) = value.get_mut("elements").and_then(Value::as_array_mut) {
+        if elements.len() > limits.elements {
+            return Err(Error::limit("elements", limits.elements));
         }
+        elements.retain(|e| e["type"] != "selection");
     }
+    let mut scene = decode_model_value(value, limits)?;
+    crate::restore::editable(&mut scene)?;
     validate(&scene, limits)?;
-    for element in &mut scene.elements {
-        element.attributes.bound_elements = ReverseBindings::Derived;
-    }
-    // This official default carries no editor state.
-    scene.extra_app_state.remove("lockedMultiSelections");
     Ok(scene)
 }
 
@@ -170,30 +101,37 @@ fn decode_model_value(value: Value, limits: Limits) -> Result<Scene, Error> {
     if file_type != "excalidraw" {
         return Err(Error::unsupported("$.type", file_type));
     }
-    let version: u32 = file.take("version")?;
+    let version = file.optional("version")?.unwrap_or(CONTAINER_VERSION);
     if version != CONTAINER_VERSION {
         return Err(Error::unsupported(
             "$.version",
             format!("container version {version}"),
         ));
     }
-    let source = file.take("source")?;
+    let source = file
+        .optional("source")?
+        .unwrap_or_else(|| "https://excalidraw.com".into());
     let elements: Vec<Value> = file.take("elements")?;
     if elements.len() > limits.elements {
         return Err(Error::limit("elements", limits.elements));
     }
-    let files: Map<String, Value> = file.take("files")?;
-    let mut app = Fields::new(file.take("appState")?, "appState")?;
+    let files = file.optional("files")?.unwrap_or_default();
+    let mut app = Fields::new(
+        file.optional("appState")?.unwrap_or_else(|| json!({})),
+        "appState",
+    )?;
     let settings = SceneSettings {
-        background_color: app.take("viewBackgroundColor")?,
+        background_color: app
+            .optional("viewBackgroundColor")?
+            .unwrap_or_else(|| "#ffffff".into()),
         grid_size: app.optional("gridSize")?,
         grid_step: app.optional("gridStep")?,
         grid_mode_enabled: app.optional("gridModeEnabled")?,
     };
     let extra_app_state = app.fields;
-    file.finish()?;
     let scene = Scene {
         source,
+        extra_fields: file.fields,
         elements: elements
             .into_iter()
             .enumerate()
@@ -235,16 +173,19 @@ fn encode_model_value(scene: &Scene, limits: Limits) -> Result<Value, Error> {
         app["gridModeEnabled"] = json!(enabled);
     }
     let mut bindings = reverse_bindings(scene);
-    Ok(json!({
-        "type": "excalidraw",
-        "version": CONTAINER_VERSION,
-        "source": scene.source,
-        "elements": scene.elements.iter().map(|e| {
-            encode_element(e, bindings.remove(e.id.as_str()).unwrap_or_default())
-        }).collect::<Vec<_>>(),
-        "appState": app,
-        "files": scene.files,
-    }))
+    let elements = scene
+        .elements
+        .iter()
+        .map(|e| encode_element(e, bindings.remove(e.id.as_str()).unwrap_or_default()))
+        .collect();
+    let mut value = Value::Object(scene.extra_fields.clone());
+    value["type"] = json!("excalidraw");
+    value["version"] = json!(CONTAINER_VERSION);
+    value["source"] = json!(scene.source);
+    value["elements"] = Value::Array(elements);
+    value["appState"] = app;
+    value["files"] = Value::Object(scene.files.clone());
+    Ok(value)
 }
 
 /// One bounded writer for native files and container-adapted JSON.
@@ -286,51 +227,104 @@ fn decode_element(mut value: Value, index: usize) -> Result<Element, Error> {
     strip_legacy_sticky_markdown(&mut value);
     let mut fields = Fields::new(value, &format!("elements[{index}]"))?;
     let kind: String = fields.take("type")?;
+    let mut extensions = crate::ElementExtensions::capture(&mut fields.fields, &kind);
+    if fields.fields.get("roundness").is_none_or(Value::is_null)
+        && fields.fields.get("strokeSharpness").and_then(Value::as_str) == Some("round")
+    {
+        let algorithm = if matches!(
+            kind.as_str(),
+            "rectangle" | "image" | "embeddable" | "iframe" | "stickynote"
+        ) {
+            1
+        } else {
+            2
+        };
+        fields
+            .fields
+            .insert("roundness".into(), json!({"type":algorithm}));
+    }
+    if matches!(
+        fields.fields.get("strokeSharpness").and_then(Value::as_str),
+        Some("round" | "sharp")
+    ) {
+        fields.fields.remove("strokeSharpness");
+    }
+    if let Some(radius) = fields.fields.get_mut("roundness")
+        && radius["type"]
+            .as_number()
+            .is_some_and(|n| (n.is_i64() || n.is_u64()) && !matches!(n.as_u64(), Some(1..=3)))
+    {
+        let original = radius.take();
+        *radius = json!({"type":1});
+        extensions.fallback("roundness", original, radius.clone());
+    }
     let id = fields.take("id")?;
     let geometry = Geometry {
-        x: fields.take("x")?,
-        y: fields.take("y")?,
+        x: fields.optional("x")?.unwrap_or_default(),
+        y: fields.optional("y")?.unwrap_or_default(),
         width: fields.take("width")?,
         height: fields.take("height")?,
     };
     let style = Style {
-        stroke_color: fields.take("strokeColor")?,
-        background_color: fields.take("backgroundColor")?,
-        fill_style: fields.take("fillStyle")?,
-        roughness: fields.take("roughness")?,
-        stroke_width: fields.take("strokeWidth")?,
-        stroke_style: fields.take("strokeStyle")?,
-        roundness: fields.take("roundness")?,
-        opacity: fields.take("opacity")?,
+        stroke_color: fields
+            .optional("strokeColor")?
+            .unwrap_or_else(|| "#1e1e1e".into()),
+        background_color: fields
+            .optional("backgroundColor")?
+            .unwrap_or_else(|| "transparent".into()),
+        fill_style: fields.style("fillStyle", &mut extensions)?,
+        roughness: fields.optional("roughness")?.unwrap_or(1.),
+        stroke_width: fields.optional("strokeWidth")?.unwrap_or(2.),
+        stroke_style: fields.style("strokeStyle", &mut extensions)?,
+        roundness: fields.optional("roundness")?,
+        opacity: fields
+            .optional::<f64>("opacity")?
+            .unwrap_or(100.)
+            .clamp(0., 100.),
     };
     let metadata = Metadata {
-        seed: fields.take("seed")?,
-        version: fields.take("version")?,
-        version_nonce: fields.take("versionNonce")?,
-        updated: fields.take("updated")?,
+        seed: fields.optional("seed")?.unwrap_or(1),
+        version: fields.optional::<u32>("version")?.unwrap_or(1).max(1),
+        version_nonce: fields.optional("versionNonce")?.unwrap_or(0),
+        updated: fields.optional("updated")?.unwrap_or(0),
         created: fields.optional("created")?,
         index: fields.optional("index")?,
-        last_committed_point: if matches!(kind.as_str(), "line" | "arrow") {
+        last_committed_point: if matches!(kind.as_str(), "line" | "draw" | "arrow") {
             fields.optional("lastCommittedPoint")?
         } else {
             None
         },
     };
-    let angle = fields.take("angle")?;
-    let attributes = crate::ElementAttributes {
-        is_deleted: fields.take("isDeleted")?,
-        locked: fields.take("locked")?,
+    let angle = fields.optional("angle")?.unwrap_or(0.);
+    let explicit = fields.optional("boundElements")?;
+    let legacy = fields.optional::<Vec<String>>("boundElementIds")?;
+    let mut attributes = crate::ElementAttributes {
+        extra_fields: Default::default(),
+        extensions,
+        is_deleted: if fields.fields.contains_key("isDeleted") {
+            fields.take("isDeleted")?
+        } else {
+            false
+        },
+        locked: fields.optional("locked")?.unwrap_or(false),
         frame_id: fields.optional("frameId")?,
         link: fields.optional("link")?,
         custom_data: fields.optional("customData")?,
-        bound_elements: ReverseBindings::Explicit(fields.optional("boundElements")?),
+        bound_elements: ReverseBindings::Explicit(explicit.or_else(|| {
+            legacy.map(|ids| {
+                ids.into_iter()
+                    .map(|id| BoundElement {
+                        id,
+                        kind: BoundElementKind::Arrow,
+                    })
+                    .collect()
+            })
+        })),
     };
-    let group_ids = fields.take("groupIds")?;
+    let group_ids = fields.optional("groupIds")?.unwrap_or_default();
     let kind = match kind.as_str() {
         "rectangle" => ElementKind::Rectangle,
         "ellipse" => {
-            // Current web exports include `arc: null` on ordinary ellipses.
-            // A real arc must not silently turn into a full ellipse.
             if fields.optional::<Value>("arc")?.is_some() {
                 return Err(Error::unsupported(fields.path("arc"), "ellipse arc"));
             }
@@ -339,7 +333,10 @@ fn decode_element(mut value: Value, index: usize) -> Result<Element, Error> {
         "diamond" => ElementKind::Diamond,
         "selection" => ElementKind::Selection,
         "stickynote" => ElementKind::StickyNote {
-            base_height: fields.take("baseHeight")?,
+            base_height: fields
+                .optional("baseHeight")?
+                .or_else(|| fields.fields.get("maxHeight").and_then(Value::as_f64))
+                .unwrap_or(geometry.height.abs()),
             empty_font: fields.optional("noteEmptyFont")?,
         },
         "frame" => ElementKind::Frame {
@@ -352,37 +349,62 @@ fn decode_element(mut value: Value, index: usize) -> Result<Element, Error> {
         "embeddable" => ElementKind::Embeddable,
         "image" => ElementKind::Image(crate::Image {
             file_id: fields.optional("fileId")?,
-            status: fields.take("status")?,
-            scale: fields.take("scale")?,
+            status: fields
+                .optional("status")?
+                .unwrap_or(crate::ImageStatus::Pending),
+            scale: fields.optional("scale")?.unwrap_or([1., 1.]),
             crop: fields.optional("crop")?,
         }),
-        "freedraw" => ElementKind::FreeDraw(crate::FreeDraw {
-            points: fields.take("points")?,
-            pressures: fields.take("pressures")?,
-            simulate_pressure: fields.take("simulatePressure")?,
-            stroke_options: fields
-                .optional("strokeOptions")?
-                .unwrap_or(crate::StrokeOptions {
-                    variability: crate::StrokeVariability::Variable,
-                    streamline: 0.5,
-                }),
-        }),
+        "freedraw" => {
+            let pressures: Vec<f64> = fields.optional("pressures")?.unwrap_or_default();
+            ElementKind::FreeDraw(crate::FreeDraw {
+                points: fields.take("points")?,
+                simulate_pressure: fields
+                    .optional("simulatePressure")?
+                    .unwrap_or(pressures.is_empty()),
+                pressures,
+                stroke_options: fields
+                    .optional("strokeOptions")?
+                    .unwrap_or(crate::StrokeOptions {
+                        variability: crate::StrokeVariability::Variable,
+                        streamline: 0.5,
+                    }),
+            })
+        }
         "text" => {
-            let text: String = fields.take("text")?;
-            let original: String = fields.take("originalText")?;
+            let original = fields.optional::<String>("originalText")?;
+            let text = fields
+                .optional::<String>("text")?
+                .or_else(|| original.clone())
+                .ok_or_else(|| {
+                    Error::invalid(fields.path("text"), "missing text and originalText")
+                })?;
+            let original = original
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| text.clone());
             let container_id: Option<String> = fields.optional("containerId")?;
-            let font_family = crate::FontFamily::from_id(fields.take("fontFamily")?);
-            let line_height: f64 = fields.take("lineHeight")?;
-            let vertical_align = fields.take("verticalAlign")?;
-            let auto_resize = fields.take("autoResize")?;
+            let legacy = fields.optional::<String>("font")?;
+            let (size, family) = legacy
+                .as_deref()
+                .map(crate::restore::legacy_font)
+                .unwrap_or_default();
+            let font_family =
+                crate::FontFamily::from_id(fields.optional("fontFamily")?.or(family).unwrap_or(5));
+            let line_height = fields.optional("lineHeight")?;
+            let vertical_align = fields
+                .optional("verticalAlign")?
+                .unwrap_or(crate::VerticalAlign::Top);
+            let auto_resize = fields.optional("autoResize")?.unwrap_or(true);
             let label_position = fields.optional("labelPosition")?;
             let base_font_size = fields.optional("baseFontSize")?;
             ElementKind::Text(Text {
                 wrapped_text: (text != original).then_some(text),
                 text: original,
                 font_family,
-                font_size: fields.take("fontSize")?,
-                align: fields.take("textAlign")?,
+                font_size: fields.optional("fontSize")?.or(size).unwrap_or(20.),
+                align: fields
+                    .optional("textAlign")?
+                    .unwrap_or(crate::TextAlign::Left),
                 vertical_align,
                 label_position,
                 container_id,
@@ -392,12 +414,14 @@ fn decode_element(mut value: Value, index: usize) -> Result<Element, Error> {
                     fixed_font_size: fields
                         .optional::<bool>("noteFixedFontSize")?
                         .unwrap_or(false),
-                    line_height: (line_height != font_family.line_height()).then_some(line_height),
+                    line_height: line_height.filter(|v| *v != font_family.line_height()),
                 },
             })
         }
-        "line" | "arrow" => {
-            let points: Vec<[f64; 2]> = fields.take("points")?;
+        "line" | "draw" | "arrow" => {
+            let points = fields
+                .optional("points")?
+                .unwrap_or_else(|| vec![[0., 0.], [geometry.width, geometry.height]]);
             let start_binding = fields.optional("startBinding")?;
             let end_binding = fields.optional("endBinding")?;
             let mut heads = [crate::Arrowhead::None; 2];
@@ -412,26 +436,26 @@ fn decode_element(mut value: Value, index: usize) -> Result<Element, Error> {
                 };
                 heads[i] = match name {
                     None => crate::Arrowhead::None,
-                    Some(value) => serde_json::from_value(json!(value))
-                        .map_err(|_| Error::unsupported(fields.path(key), "arrowhead type"))?,
+                    Some(value) => serde_json::from_value(json!(value)).unwrap_or_else(|_| {
+                        attributes
+                            .extensions
+                            .fallback(key, json!(value), Value::Null);
+                        crate::Arrowhead::None
+                    }),
                 };
             }
             if kind == "arrow" {
                 let elbowed = fields.optional::<bool>("elbowed")?.unwrap_or(false);
-                let fixed_segments =
-                    fields.optional::<Vec<crate::FixedSegment>>("fixedSegments")?;
-                let start_is_special = fields.optional::<bool>("startIsSpecial")?;
-                let end_is_special = fields.optional::<bool>("endIsSpecial")?;
-                if !elbowed
-                    && (fixed_segments.is_some()
-                        || start_is_special.is_some()
-                        || end_is_special.is_some())
-                {
-                    return Err(Error::invalid(
-                        fields.path("elbowed"),
-                        "routing data requires an elbow arrow",
-                    ));
-                }
+                // Stale routing fields on ordinary arrows are inert extensions.
+                let elbow = if elbowed {
+                    Some(crate::ElbowRouting {
+                        fixed_segments: fields.optional("fixedSegments")?,
+                        start_is_special: fields.optional("startIsSpecial")?,
+                        end_is_special: fields.optional("endIsSpecial")?,
+                    })
+                } else {
+                    None
+                };
                 ElementKind::Arrow {
                     points,
                     heads: crate::Arrowheads {
@@ -440,11 +464,7 @@ fn decode_element(mut value: Value, index: usize) -> Result<Element, Error> {
                     },
                     start_binding,
                     end_binding,
-                    elbow: elbowed.then_some(crate::ElbowRouting {
-                        fixed_segments,
-                        start_is_special,
-                        end_is_special,
-                    }),
+                    elbow,
                 }
             } else {
                 ElementKind::Line {
@@ -463,7 +483,7 @@ fn decode_element(mut value: Value, index: usize) -> Result<Element, Error> {
         }
         _ => return Err(Error::unsupported(fields.path("type"), kind)),
     };
-    fields.finish()?;
+    attributes.extra_fields = fields.fields;
     Ok(Element {
         id,
         geometry,
@@ -505,7 +525,9 @@ fn reverse_bindings(scene: &Scene) -> HashMap<&str, Vec<BoundElement>> {
                     id: e.id.clone(),
                     kind: BoundElementKind::Arrow,
                 };
-                if !entries.contains(&value) {
+                // Only the two endpoints of this element can add the same
+                // reverse record. They are visited consecutively.
+                if entries.last() != Some(&value) {
                     entries.push(value);
                 }
             }
@@ -514,32 +536,16 @@ fn reverse_bindings(scene: &Scene) -> HashMap<&str, Vec<BoundElement>> {
     bindings
 }
 
-fn rebuild_arrow_reverse_bindings(scene: &mut Scene) {
-    let mut bindings = reverse_bindings(scene);
-    let derived: Vec<_> = scene
+/// Native scenes derive reverse references. Explicit imported lists must never
+/// be silently replaced on edit/save. Editable imports already use Derived.
+pub(crate) fn check_reverse_bindings(scene: &Scene) -> Result<(), Error> {
+    if scene
         .elements
         .iter()
-        .map(|element| bindings.remove(element.id.as_str()).unwrap_or_default())
-        .collect();
-    for (element, derived) in scene.elements.iter_mut().zip(derived) {
-        let ReverseBindings::Explicit(explicit) = &mut element.attributes.bound_elements else {
-            continue;
-        };
-        // Leave supplied text references alone: the normal validation still
-        // rejects missing or inconsistent label relationships.
-        let explicit = explicit.get_or_insert_with(Vec::new);
-        explicit.retain(|reference| reference.kind != BoundElementKind::Arrow);
-        explicit.extend(
-            derived
-                .into_iter()
-                .filter(|reference| reference.kind == BoundElementKind::Arrow),
-        );
+        .all(|e| e.attributes.bound_elements == ReverseBindings::Derived)
+    {
+        return Ok(());
     }
-}
-
-/// Native scenes derive reverse references. Explicit imported lists must never
-/// be silently replaced on edit/save; imports also check absent/null lists.
-pub(crate) fn check_reverse_bindings(scene: &Scene) -> Result<(), Error> {
     let mut bindings = reverse_bindings(scene);
     for element in &scene.elements {
         let ReverseBindings::Explicit(explicit) = &element.attributes.bound_elements else {
@@ -700,57 +706,15 @@ fn encode_element(element: &Element, derived_bindings: Vec<BoundElement>) -> Val
         }
         _ => {}
     }
-    value
-}
-
-/// Check dangling references before reporting bindings
-/// as unsupported. A caller can distinguish broken files from future features.
-fn check_references(scene: &Scene) -> Result<(), Error> {
-    let ids: HashSet<_> = scene.elements.iter().map(|e| e.id.as_str()).collect();
-    for (index, element) in scene.elements.iter().enumerate() {
-        let check = |id: &str, field: &str| {
-            let path = format!("elements[{index}].{field}");
-            if !ids.contains(id) {
-                return Err(Error::invalid(
-                    path,
-                    format!("missing referenced element {id:?}"),
-                ));
-            }
-            Ok(())
-        };
-        for (field, id) in [
-            ("frameId", element.attributes.frame_id.as_deref()),
-            ("containerId", element.container_id()),
-        ] {
-            if let Some(id) = id {
-                check(id, field)?;
-            }
-        }
-        let bindings = match &element.kind {
-            ElementKind::Arrow {
-                start_binding,
-                end_binding,
-                ..
-            } => Some((start_binding, end_binding)),
-            ElementKind::Line { properties, .. } => {
-                Some((&properties.start_binding, &properties.end_binding))
-            }
-            _ => None,
-        };
-        if let Some((start, end)) = bindings {
-            for (field, binding) in [("startBinding", start), ("endBinding", end)] {
-                if let Some(binding) = binding {
-                    check(&binding.element_id, &format!("{field}.elementId"))?;
-                }
-            }
-        }
-        if let ReverseBindings::Explicit(bound) = &element.attributes.bound_elements {
-            for (binding, reference) in bound.iter().flatten().enumerate() {
-                check(&reference.id, &format!("boundElements[{binding}].id"))?;
-            }
-        }
+    element.attributes.extensions.write(&mut value);
+    for (key, extra) in &element.attributes.extra_fields {
+        value
+            .as_object_mut()
+            .unwrap()
+            .entry(key.clone())
+            .or_insert_with(|| extra.clone());
     }
-    Ok(())
+    value
 }
 
 struct Fields {
@@ -790,14 +754,22 @@ impl Fields {
         }
     }
 
-    fn finish(self) -> Result<(), Error> {
-        if let Some(key) = self.fields.keys().next() {
-            return Err(Error::unsupported(
-                self.path(key),
-                "unrecognized field; refusing lossy import",
-            ));
+    fn style<T: DeserializeOwned + Default + serde::Serialize>(
+        &mut self,
+        key: &'static str,
+        extensions: &mut crate::ElementExtensions,
+    ) -> Result<T, Error> {
+        let Some(raw) = self.fields.remove(key).filter(|v| !v.is_null()) else {
+            return Ok(T::default());
+        };
+        if !raw.is_string() {
+            return Err(Error::invalid(self.path(key), "expected style name"));
         }
-        Ok(())
+        Ok(serde_json::from_value(raw.clone()).unwrap_or_else(|_| {
+            let fallback = T::default();
+            extensions.fallback(key, raw, json!(fallback));
+            fallback
+        }))
     }
 }
 

@@ -48,6 +48,14 @@ fn roundtrip(value: &Value) -> Scene {
     scene
 }
 
+fn editor_roundtrip(value: &Value) {
+    let limits = Limits::default();
+    let scene = excalidraw::decode(&serde_json::to_vec(value).unwrap(), limits).unwrap();
+    let saved = excalidraw::encode(&scene, limits).unwrap();
+    assert_fields_preserved(value, &serde_json::from_slice(&saved).unwrap());
+    assert_eq!(scene, excalidraw::decode(&saved, limits).unwrap());
+}
+
 fn editor_rejects(value: &Value) {
     let bytes = serde_json::to_vec(value).unwrap();
     assert!(matches!(
@@ -98,14 +106,15 @@ fn every_new_element_variant_roundtrips_and_respects_editor_capabilities() {
                 | (ElementKind::Embeddable, 5)
                 | (ElementKind::Image(_), 6)
         ));
-        if matches!(
-            scene.elements[0].kind,
-            ElementKind::StickyNote { .. } | ElementKind::Frame { .. } | ElementKind::Embeddable
-        ) {
-            assert!(excalidraw::encode(&scene, Limits::default()).is_ok());
+        if matches!(scene.elements[0].kind, ElementKind::Selection) {
+            assert!(
+                excalidraw::decode(&serde_json::to_vec(&value).unwrap(), Limits::default())
+                    .unwrap()
+                    .elements
+                    .is_empty()
+            );
         } else {
-            editor_rejects(&value);
-            assert!(excalidraw::encode(&scene, Limits::default()).is_err());
+            editor_roundtrip(&value);
         }
     }
 }
@@ -171,25 +180,21 @@ fn web_embeds_do_not_grant_html_or_non_web_protocol_capabilities() {
         value["elements"][0]["type"] = json!("embeddable");
         value["elements"][0]["link"] = json!(link);
         let bytes = serde_json::to_vec(&value).unwrap();
-        assert!(
-            excalidraw::decode(&bytes, Limits::default()).is_err(),
-            "{link}"
-        );
-        assert!(
-            excalidraw::decode_clipboard(&bytes, Limits::default()).is_err(),
-            "{link}"
-        );
+        editor_roundtrip(&value);
+        let scene = excalidraw::decode_clipboard(&bytes, Limits::default()).unwrap();
+        assert_eq!(scene.elements[0].attributes.link.as_deref(), Some(link));
+        assert!(drawing::links::web_url(link).is_err());
     }
     let mut value = base();
     value["elements"][0]["type"] = json!("embeddable");
     value["elements"][0]["customData"] = json!({"html":"<script>bad()</script>"});
-    editor_rejects(&value);
+    editor_roundtrip(&value);
 }
 
 #[test]
 fn common_features_and_container_data_are_not_replaced_with_native_defaults() {
     for (field, content) in [
-        ("fillStyle", json!("zigzag")),
+        ("futureField", json!({"nested": [3, 2, 1]})),
         ("locked", json!(true)),
         ("link", json!("javascript:alert(1)")),
         (
@@ -200,13 +205,17 @@ fn common_features_and_container_data_are_not_replaced_with_native_defaults() {
         let mut value = base();
         value["elements"][0][field] = content;
         roundtrip(&value);
-        editor_rejects(&value);
+        editor_roundtrip(&value);
     }
     let mut value = base();
     value["files"] = json!({"asset": {"id": "asset", "mimeType": "image/png", "dataURL": "data:image/png;base64,AA==", "created": 1}});
     value["appState"]["lockedMultiSelections"] = json!({"group": true});
     value["appState"]["futureViewSetting"] = json!({"keep": true});
     roundtrip(&value);
+    editor_roundtrip(&value);
+    value["elements"][0]["fillStyle"] = json!("zigzag");
+    editor_roundtrip(&value);
+    value["elements"][0]["type"] = json!("unknown-element");
     editor_rejects(&value);
 }
 
@@ -258,7 +267,7 @@ fn text_retains_all_fonts_layout_fields_and_wrapped_original_text() {
         };
         assert_eq!(text.font_family, drawing::FontFamily::from_id(id));
         assert_eq!(text.options.line_height, Some(1.7));
-        editor_rejects(&value);
+        editor_roundtrip(&value);
     }
 }
 
@@ -338,14 +347,14 @@ fn container_excludes_deleted_frame_members_but_preserves_them_on_disk() {
 }
 
 #[test]
-fn model_validation_still_rejects_unknown_fields_bad_types_nonfinite_values_and_limits() {
+fn model_keeps_unknown_fields_but_rejects_bad_types_nonfinite_values_and_limits() {
     let mut value = base();
     value["elements"][0]["futureField"] = json!(true);
-    assert!(
-        excalidraw::decode_model(&serde_json::to_vec(&value).unwrap(), Limits::default()).is_err()
-    );
+    roundtrip(&value);
     value = base();
     value["elements"][0]["fillStyle"] = json!("future-fill");
+    roundtrip(&value);
+    value["elements"][0]["fillStyle"] = json!(false);
     assert!(
         excalidraw::decode_model(&serde_json::to_vec(&value).unwrap(), Limits::default()).is_err()
     );

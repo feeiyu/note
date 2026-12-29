@@ -69,7 +69,14 @@ impl PropertyInput {
         self.mode = mode;
         self.value = match mode {
             InputMode::Color => value.trim_start_matches('#').to_owned(),
-            InputMode::Url | InputMode::Embed => mode.normalize(value).unwrap_or_default(),
+            // Imported links may be inert. Do not turn opening the editor
+            // and pressing Enter into an accidental removal of such a link.
+            InputMode::Url | InputMode::Embed => mode.normalize(value).unwrap_or_else(|| {
+                value
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect()
+            }),
             InputMode::FrameName => value.to_owned(),
         };
         self.anchor = 0;
@@ -137,7 +144,7 @@ impl PropertyInput {
                 > match self.mode {
                     InputMode::Color => 7,
                     InputMode::Url | InputMode::Embed => 4096,
-                    InputMode::FrameName => drawing::frames::NAME_BYTES,
+                    InputMode::FrameName => usize::MAX,
                 }
         {
             self.invalid = true;

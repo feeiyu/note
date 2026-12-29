@@ -33,7 +33,10 @@ fn stroke_ops(element: &Element) -> Option<OpSet<f64>> {
     let continuous = (round.is_some()
         && matches!(
             element.kind,
-            ElementKind::Rectangle | ElementKind::Embeddable | ElementKind::Diamond
+            ElementKind::Rectangle
+                | ElementKind::Embeddable
+                | ElementKind::Iframe
+                | ElementKind::Diamond
         ))
         || element.arrow_type() == ArrowType::Elbow;
     let dashed = element.style.stroke_style != StrokeStyle::Solid;
@@ -54,10 +57,14 @@ fn stroke_ops(element: &Element) -> Option<OpSet<f64>> {
             options.curve_fitting = Some(1.);
             renderer::ellipse(w / 2., h / 2., w, h, &mut options)
         }
-        (ElementKind::Rectangle | ElementKind::Embeddable, None, _) => {
+        (ElementKind::Rectangle | ElementKind::Embeddable | ElementKind::Iframe, None, _) => {
             renderer::rectangle(0., 0., w, h, &mut options)
         }
-        (ElementKind::Rectangle | ElementKind::Embeddable, Some(round), _) => {
+        (
+            ElementKind::Rectangle | ElementKind::Embeddable | ElementKind::Iframe,
+            Some(round),
+            _,
+        ) => {
             let r = round.radius(w.min(h));
             let (right, bottom) = (w - r, h - r);
             renderer::svg_path(
@@ -103,6 +110,7 @@ fn stroke_ops(element: &Element) -> Option<OpSet<f64>> {
 }
 
 fn elbow_path(points: &[geometry::Point]) -> Vec<PathSegment> {
+    let points = drawing::linear::elbow_stroke_points(points);
     let [x, y] = points[0];
     let mut path = vec![PathSegment::MoveTo { abs: true, x, y }];
     for triple in points.windows(3) {
@@ -139,6 +147,46 @@ pub(crate) fn stroke_paths(
     let center = geometry::center(element);
     let world =
         |[x, y]: geometry::Point| geometry::rotate_point([g.x + x, g.y + y], center, element.angle);
+    flatten_ops(ops, world, dash)
+}
+
+/// Rough.js draws each open wing separately towards the tip, limiting
+/// jitter to the artist preset even when the shaft is more irregular.
+pub(crate) fn arrowhead_paths(
+    element: &Element,
+    head: [geometry::Point; 3],
+) -> Vec<Vec<geometry::Point>> {
+    let style = element.style.stroke_style;
+    let width = element.style.stroke_width;
+    let roughness = adjusted_roughness(element);
+    if roughness <= 0. {
+        return geometry::arrowhead_paths(head, style, width);
+    }
+    let [x, y] = head[1];
+    let mut paths = Vec::new();
+    for [wx, wy] in [head[0], head[2]] {
+        let mut options = OptionsBuilder::default()
+            .seed(u64::from(element.metadata.seed.max(1)))
+            .roughness(roughness.min(1.))
+            .disable_multi_stroke(style != StrokeStyle::Solid)
+            .preserve_vertices(element.style.roughness < 2.)
+            .build()
+            .expect("arrowhead stroke options");
+        let ops = renderer::line(wx - x, wy - y, 0., 0., &mut options);
+        paths.extend(flatten_ops(
+            ops,
+            |[u, v]| [x + u, y + v],
+            |wing| geometry::arrowhead_wing(wing, style, width),
+        ));
+    }
+    paths
+}
+
+fn flatten_ops(
+    ops: OpSet<f64>,
+    world: impl Fn(geometry::Point) -> geometry::Point,
+    dash: impl Fn(&[geometry::Point]) -> Vec<Vec<geometry::Point>>,
+) -> Vec<Vec<geometry::Point>> {
     let mut paths = Vec::new();
     let mut path = Vec::new();
     for op in ops.ops {
@@ -282,6 +330,28 @@ mod tests {
             },
             kind,
         )
+    }
+
+    #[test]
+    fn open_heads_keep_seeded_wings_and_dashed_shafts_use_one_pass() {
+        let mut arrow = element(ElementKind::Arrow {
+            points: vec![[0., 0.], [180., 100.]],
+            heads: Default::default(),
+            start_binding: None,
+            end_binding: None,
+            elbow: None,
+        });
+        let head = geometry::arrowhead(&arrow).unwrap();
+        arrow.style.roughness = 1.;
+        let solid = arrowhead_paths(&arrow, head);
+        assert_eq!(solid.len(), 4);
+        assert_eq!(solid, arrowhead_paths(&arrow, head));
+        arrow.style.roughness = 2.;
+        arrow.style.stroke_style = StrokeStyle::Dashed;
+        let dashed = arrowhead_paths(&arrow, head);
+        assert_eq!(dashed.len(), 2);
+        arrow.metadata.seed += 1;
+        assert_ne!(dashed, arrowhead_paths(&arrow, head));
     }
 
     #[test]

@@ -1,7 +1,19 @@
-//! Self-contained raster resources. Never resolve paths or network URLs.
+//! Self-contained image resources. Never resolve paths or network URLs.
 use crate::{Error, Limits, Scene};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{borrow::Cow, io::Cursor};
+
+/// Decoding a single untrusted raster is independent of the scene's file size.
+pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RASTER_PIXELS: u64 = 16_000_000;
+const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
+
+fn supported_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
 
 /// Change the visible rectangle in the image's local axes without resampling
 /// its resource. Delta is measured from the gesture's initial pointer.
@@ -162,7 +174,7 @@ pub fn flip(scene: &mut Scene, selected: &std::collections::HashSet<String>, ver
             element.geometry.x += 2. * (pivot[0] - center[0]);
         }
     }
-    crate::relations::sync(scene);
+    crate::relations::sync_affected(scene, Some(selected));
 }
 
 /// A checked encoded raster and its header metadata. Parsing is done once at
@@ -176,8 +188,8 @@ pub struct ImageData<'a> {
 impl<'a> ImageData<'a> {
     pub fn parse(bytes: impl Into<Cow<'a, [u8]>>) -> Result<Self, Error> {
         let bytes = bytes.into();
-        if bytes.len() > Limits::default().file_bytes {
-            return Err(Error::limit("image bytes", Limits::default().file_bytes));
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err(Error::limit("image bytes", MAX_IMAGE_BYTES));
         }
         let reader = image::ImageReader::new(Cursor::new(bytes.as_ref()))
             .with_guessed_format()
@@ -204,9 +216,9 @@ impl<'a> ImageData<'a> {
             || height == 0
             || width > 8192
             || height > 8192
-            || u64::from(width) * u64::from(height) > 8_000_000
+            || u64::from(width) * u64::from(height) > MAX_RASTER_PIXELS
         {
-            return Err(Error::limit("image pixels", 8_000_000));
+            return Err(Error::limit("image pixels", MAX_RASTER_PIXELS as usize));
         }
         Ok(Self {
             bytes,
@@ -217,22 +229,10 @@ impl<'a> ImageData<'a> {
 
     pub fn from_resource(resource: &serde_json::Value) -> Result<ImageData<'static>, Error> {
         let mime = resource["mimeType"].as_str().unwrap_or_default();
-        if !matches!(
-            mime,
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-        ) {
+        if !supported_mime(mime) {
             return Err(Error::unsupported("files.mimeType", "raster images only"));
         }
-        let url = resource["dataURL"].as_str().unwrap_or_default();
-        if url.len() > Limits::default().file_bytes {
-            return Err(Error::limit("image data URL", Limits::default().file_bytes));
-        }
-        let data = url
-            .strip_prefix(&format!("data:{mime};base64,"))
-            .ok_or_else(|| Error::invalid("files.dataURL", "expected embedded base64 image"))?;
-        let bytes = STANDARD
-            .decode(data)
-            .map_err(|e| Error::invalid("files.dataURL", e.to_string()))?;
+        let bytes = embedded_bytes(resource, mime, MAX_IMAGE_BYTES)?;
         let image = ImageData::parse(bytes)?;
         if image.format.to_mime_type() != mime {
             return Err(Error::invalid(
@@ -273,39 +273,58 @@ impl<'a> ImageData<'a> {
     }
 }
 
-pub(crate) fn validate(scene: &Scene, limits: Limits) -> Result<(), Error> {
-    let mut size = 0usize;
-    let mut pixels = 0u64;
-    let mut sizes = std::collections::HashMap::new();
-    for (id, resource) in &scene.files {
-        size = size.saturating_add(resource.to_string().len());
-        if size > limits.file_bytes {
-            return Err(Error::limit("image resources", limits.file_bytes));
-        }
-        if resource["id"].as_str() != Some(id) {
-            return Err(Error::invalid("files.id", "resource ID must match its key"));
-        }
-        let (w, h) = ImageData::from_resource(resource)?.dimensions();
-        sizes.insert(id, u64::from(w) * u64::from(h));
-        pixels += u64::from(w) * u64::from(h);
-        if pixels > 16_000_000 {
-            return Err(Error::limit("total image pixels", 16_000_000));
-        }
+/// Read only inline SVG data. XML parsing and rasterization run in the
+/// background renderer with external image resolution disabled.
+pub fn svg_bytes(resource: &serde_json::Value) -> Result<Vec<u8>, Error> {
+    if resource["mimeType"] != "image/svg+xml" {
+        return Err(Error::invalid("files.mimeType", "expected SVG"));
     }
-    let mut rendered_pixels = 0u64;
-    for element in &scene.elements {
-        if let crate::ElementKind::Image(image) = &element.kind
-            && !image
-                .file_id
-                .as_ref()
-                .is_some_and(|id| scene.files.contains_key(id))
-        {
-            return Err(Error::invalid("fileId", "missing image resource"));
+    embedded_bytes(resource, "image/svg+xml", MAX_SVG_BYTES)
+}
+
+fn embedded_bytes(
+    resource: &serde_json::Value,
+    mime: &str,
+    limit: usize,
+) -> Result<Vec<u8>, Error> {
+    let invalid = || Error::invalid("files.dataURL", "expected inline image matching MIME type");
+    let url = resource["dataURL"].as_str().ok_or_else(invalid)?;
+    let (header, data) = url
+        .strip_prefix("data:")
+        .and_then(|url| url.split_once(','))
+        .ok_or_else(invalid)?;
+    let mut parts = header.split(';');
+    if parts.next() != Some(mime) {
+        return Err(invalid());
+    }
+    let bytes = if parts.any(|p| p.eq_ignore_ascii_case("base64")) {
+        if data.len() > limit.div_ceil(3) * 4 {
+            return Err(Error::limit("image bytes", limit));
         }
-        if let crate::ElementKind::Image(image) = &element.kind {
-            rendered_pixels += sizes[image.file_id.as_ref().unwrap()];
-            if rendered_pixels > 16_000_000 {
-                return Err(Error::limit("rendered image pixels", 16_000_000));
+        STANDARD.decode(data).map_err(|_| invalid())?
+    } else if mime == "image/svg+xml" {
+        if data.len() > limit * 3 {
+            return Err(Error::limit("image bytes", limit));
+        }
+        percent_encoding::percent_decode_str(data).collect()
+    } else {
+        return Err(invalid());
+    };
+    if bytes.len() > limit {
+        return Err(Error::limit("image bytes", limit));
+    }
+    Ok(bytes)
+}
+
+/// The scene owns opaque file records, not decoded pixels. A missing,
+/// corrupt or oversized image must not prevent unrelated edits or saves.
+pub(crate) fn validate(scene: &Scene, limits: Limits) -> Result<(), Error> {
+    if limits.file_bytes != usize::MAX {
+        let mut size = 0usize;
+        for resource in scene.files.values() {
+            size = size.saturating_add(resource.to_string().len());
+            if size > limits.file_bytes {
+                return Err(Error::limit("image resources", limits.file_bytes));
             }
         }
     }

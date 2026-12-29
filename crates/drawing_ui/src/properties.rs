@@ -1,7 +1,7 @@
 //! One set of applicability/selection rules for both controls and edits.
 use super::*;
 
-pub(crate) const SMALL_FONT_SIZE: f64 = 16.;
+pub(crate) const SMALL_FONT_SIZE: f64 = drawing::StickyNoteFont::DEFAULT_SIZE;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Value<T> {
@@ -74,7 +74,10 @@ impl Property {
         if matches!(kind, ElementKind::Image(_)) {
             return matches!(self, Self::Opacity | Self::Roundness);
         }
-        if matches!(kind, ElementKind::Frame { .. }) {
+        if matches!(
+            kind,
+            ElementKind::Frame { .. } | ElementKind::MagicFrame { .. }
+        ) {
             return self == Self::Opacity;
         }
         if self == Self::VerticalAlign {
@@ -82,7 +85,7 @@ impl Property {
         }
         self.supports_tool(match kind {
             ElementKind::Rectangle => Tool::Rectangle,
-            ElementKind::Embeddable => Tool::Embeddable,
+            ElementKind::Embeddable | ElementKind::Iframe => Tool::Embeddable,
             ElementKind::StickyNote { .. } => Tool::StickyNote,
             ElementKind::Ellipse => Tool::Ellipse,
             ElementKind::Diamond => Tool::Diamond,
@@ -253,6 +256,16 @@ impl Change {
     }
 
     pub(crate) fn apply(&self, element: &mut Element, sticky_label: bool) {
+        match self {
+            Self::FillStyle(_) => element.attributes.extensions.edited("fillStyle"),
+            Self::StrokeStyle(_) => element.attributes.extensions.edited("strokeStyle"),
+            Self::Width(_) => element.attributes.extensions.edited("strokeWidth"),
+            Self::Roundness(_) => element.attributes.extensions.edited("roundness"),
+            Self::StartHead(_) => element.attributes.extensions.edited("startArrowhead"),
+            Self::EndHead(_) => element.attributes.extensions.edited("endArrowhead"),
+            Self::FontSize(_) => element.attributes.extensions.edited("fontSize"),
+            _ => {}
+        }
         match self {
             Self::Stroke(value) => {
                 element.style.stroke_color =
@@ -806,7 +819,7 @@ impl DrawingEditor {
                 | Change::VerticalAlign(_)
                 | Change::ArrowType(_)
         ) {
-            drawing::relations::sync(&mut scene);
+            drawing::relations::sync_after(self.document.scene(), &mut scene);
         }
         if let Err(error) = drawing::validate(&scene, Limits::default()) {
             self.error = Some(error.to_string());

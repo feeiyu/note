@@ -498,7 +498,7 @@ impl DrawingEditor {
             }
             next += size(&bounds) + gap;
         }
-        relations::sync(scene);
+        relations::sync_after(self.document.scene(), scene);
     }
 
     pub(crate) fn multi_selection_contains(&self, point: [f64; 2]) -> bool {
@@ -512,7 +512,11 @@ impl DrawingEditor {
         })
     }
 
-    pub(crate) fn set_selection(&mut self, selected: HashSet<String>) {
+    pub(crate) fn set_selection(&mut self, mut selected: HashSet<String>) {
+        if !selected.is_empty() {
+            let locked = relations::locked_units(self.document.scene());
+            selected.retain(|id| !locked.contains(id.as_str()));
+        }
         if self.tool == Tool::Eraser && !selected.is_empty() {
             self.tool = Tool::Select;
         }
@@ -697,7 +701,6 @@ impl DrawingEditor {
         if let Some(element) = single.filter(|e| e.points().is_some()) {
             let points = drawing::linear::vertices(element);
             let elbow = element.arrow_type() == drawing::ArrowType::Elbow;
-            let can_insert = points.len() < drawing::linear::point_limit(element);
             if drawing::linear::is_polygon(element) {
                 path_controls.push((Control::Vertex(0), points[0]));
             }
@@ -706,7 +709,7 @@ impl DrawingEditor {
                     path_controls.push((Control::Vertex(i), points[i]));
                 }
                 let min_length = if elbow { 5. } else { 40. };
-                if (elbow || can_insert && (editing || points.len() == 2))
+                if (elbow || editing || points.len() == 2)
                     && drawing::linear::distance(points[i - 1], points[i]) * self.viewport.zoom
                         >= min_length
                 {

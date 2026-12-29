@@ -1,8 +1,11 @@
-Excalidraw draw-to-shape recognition
-====================================
+Excalidraw draw-to-shape recognition and arrowhead sizing
+========================================================
 
 Based on packages/element/src/convertToShape.ts and packages/math/src/pca.ts:
 https://github.com/excalidraw/excalidraw/tree/c2afe49b0c37eef1983e65fc6a4a15d873a1fd0c
+
+Arrowhead sizing adapted from packages/element/src/bounds.ts:
+https://github.com/excalidraw/excalidraw/blob/65d0ecd9010eb5aaba3e504ca7c5bf851e36489e/packages/element/src/bounds.ts
 
 MIT License
 
@@ -142,6 +145,19 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Excalifont Regular (embedded by Note)
+=====================================
+
+Copyright (c) 2024 by Excalidraw. All rights reserved.
+Excalifont is a trademark of Excalidraw.
+Design: Your Own Font Foundry (Virgil); Ján Filípek / DizajnDesign
+(Excalifont, modifications).
+
+Source: https://github.com/excalidraw/excalidraw/tree/65d0ecd9010eb5aaba3e504ca7c5bf851e36489e/packages/excalidraw/fonts/Excalifont
+Note combines the seven WOFF2 subsets in index.ts order into one TrueType
+font using FontTools. The SIL Open Font License 1.1 below applies to both
+this font and the KaTeX fonts.
 
 KaTeX Fonts (embedded by RaTeX)
 ================================

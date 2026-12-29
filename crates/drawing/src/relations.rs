@@ -26,6 +26,22 @@ pub fn selection_units(scene: &Scene) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
+/// A group or label pair must not be edited in part. Also protect a parent
+/// frame whose move or erasure would otherwise include a locked member.
+pub fn locked_units(scene: &Scene) -> HashSet<&str> {
+    let mut locked = HashSet::new();
+    if scene.elements.iter().any(|e| e.attributes.locked) {
+        for range in selection_units(scene) {
+            let unit = &scene.elements[range];
+            if unit.iter().any(|e| e.attributes.locked) {
+                locked.extend(unit.iter().map(|e| e.id.as_str()));
+                locked.extend(unit[0].frame_id());
+            }
+        }
+    }
+    locked
+}
+
 /// Expand groups and label ownership, but not connected arrows or frames.
 pub fn selection(scene: &Scene, selected: &Selection) -> Selection {
     let mut result = selected.clone();
@@ -138,6 +154,34 @@ pub fn text_area(container: &Element) -> crate::Geometry {
 
 /// Resolve connectors before their owned labels so every consumer sees the same layout.
 pub fn sync(scene: &mut Scene) {
+    sync_affected(scene, None);
+}
+
+/// Local edits must not re-layout unrelated imported connectors or labels.
+pub fn sync_after(before: &Scene, scene: &mut Scene) {
+    let old: HashMap<_, _> = before.elements.iter().map(|e| (&e.id, e)).collect();
+    let changed = scene
+        .elements
+        .iter()
+        .filter(|e| {
+            old.get(&e.id).is_none_or(|prev| {
+                prev.geometry != e.geometry
+                    || prev.angle != e.angle
+                    || prev.style.roundness != e.style.roundness
+                    || prev.kind != e.kind
+            })
+        })
+        .map(|e| e.id.clone())
+        .collect();
+    sync_affected(scene, Some(&changed));
+}
+
+pub(crate) fn sync_affected(scene: &mut Scene, changed: Option<&Selection>) {
+    if changed.is_some_and(Selection::is_empty) {
+        return;
+    }
+    let changed = |id: &str| changed.is_none_or(|ids| ids.contains(id));
+    let mut rerouted = HashSet::new();
     let targets: HashMap<_, _> = scene
         .elements
         .iter()
@@ -152,6 +196,15 @@ pub fn sync(scene: &mut Scene) {
             ..
         } = &e.kind
         {
+            if !changed(&e.id)
+                && !start_binding
+                    .iter()
+                    .chain(end_binding)
+                    .any(|b| changed(&b.element_id))
+            {
+                continue;
+            }
+            rerouted.insert(e.id.clone());
             let Some(points) = linear::endpoints(e) else {
                 continue;
             };
@@ -181,9 +234,8 @@ pub fn sync(scene: &mut Scene) {
                 // vertex determine the exit would feed routing back into binding.
                 if elbow.is_some() {
                     match &b.anchor {
-                        BindingAnchor::Fixed(a) if a.mode != BindMode::Inside => {
-                            return boundary(t, anchor_focus(t, b), 5.);
-                        }
+                        // Modern elbow ratios already include the outline gap.
+                        BindingAnchor::Fixed(_) => return anchor_focus(t, b),
                         BindingAnchor::Legacy(a) if a.fixed_point.is_some() => {
                             return boundary(t, anchor_focus(t, b), a.gap);
                         }
@@ -215,6 +267,9 @@ pub fn sync(scene: &mut Scene) {
         if let ElementKind::Text(text) = &e.kind
             && let Some(container) = text.container_id.as_ref().and_then(|id| targets.get(id))
         {
+            if !changed(&e.id) && !changed(&container.id) && !rerouted.contains(&container.id) {
+                continue;
+            }
             e.attributes
                 .frame_id
                 .clone_from(&container.attributes.frame_id);
@@ -359,7 +414,7 @@ fn has_opaque_binding_interior(e: &Element) -> bool {
     }
     let alpha = crate::color::parse(&e.style.background_color).map(|rgba| rgba[3]);
     match e.kind {
-        ElementKind::Image(_) | ElementKind::Embeddable => true,
+        ElementKind::Image(_) | ElementKind::Embeddable | ElementKind::Iframe => true,
         // A transparent sticky-note color is rendered with its default fill.
         ElementKind::StickyNote { .. } => matches!(alpha, Some(0 | 255)),
         _ => e.is_shape() && e.style.fill_style == crate::FillStyle::Solid && alpha == Some(255),
@@ -372,17 +427,38 @@ pub fn bind_at(scene: &Scene, p: [f64; 2], tolerance: f64) -> Option<PointBindin
 
 /// Preserve the chosen target when a UI snaps the pointer to one of its anchors.
 pub fn bind_to(target: &Element, p: [f64; 2]) -> PointBinding {
-    let local = geometry::rotate_point(p, geometry::center(target), -target.angle);
+    let mut fixed_point = local_ratio(target, p);
+    for coordinate in &mut fixed_point {
+        *coordinate = coordinate.clamp(0., 1.);
+    }
     PointBinding {
         element_id: target.id.clone(),
         anchor: BindingAnchor::Fixed(FixedAnchor {
-            fixed_point: [
-                ((local[0] - target.geometry.x) / target.geometry.width).clamp(0., 1.),
-                ((local[1] - target.geometry.y) / target.geometry.height).clamp(0., 1.),
-            ],
+            fixed_point,
             mode: BindMode::Orbit,
         }),
     }
+}
+
+/// Project only when the user picks a new exit. Persist that point, not the
+/// focus used to find it, so a later edit doesn't apply the gap a second time.
+pub fn bind_elbow_to(target: &Element, p: [f64; 2]) -> PointBinding {
+    let exit = boundary(target, p, 5.);
+    PointBinding {
+        element_id: target.id.clone(),
+        anchor: BindingAnchor::Fixed(FixedAnchor {
+            fixed_point: local_ratio(target, exit),
+            mode: BindMode::Orbit,
+        }),
+    }
+}
+
+pub(crate) fn local_ratio(target: &Element, p: [f64; 2]) -> [f64; 2] {
+    let local = geometry::rotate_point(p, geometry::center(target), -target.angle);
+    [
+        (local[0] - target.geometry.x) / target.geometry.width,
+        (local[1] - target.geometry.y) / target.geometry.height,
+    ]
 }
 
 fn anchor_focus(target: &Element, binding: &PointBinding) -> [f64; 2] {
@@ -500,8 +576,7 @@ fn intersect_binding(target: &Element, focus: [f64; 2], toward: [f64; 2], gap: f
 /// Removing a frame leaves its members in place and releases their membership.
 pub fn remove(scene: &mut Scene, selected: &Selection) {
     let selected = selection(scene, selected);
-    scene.elements.retain(|e| !selected.contains(&e.id));
-    cleanup_after_removal(scene);
+    remove_where(scene, |e| selected.contains(&e.id));
 }
 
 /// Preview and commit share the same ownership rules. Unlike ordinary
@@ -515,24 +590,37 @@ pub fn pending_erasure(e: &Element, pending: &Selection) -> bool {
 /// The eraser already resolved groups during the sweep. A click only
 /// removes the actual hits and their dependents.
 pub fn erase(scene: &mut Scene, pending: &Selection) {
-    scene.elements.retain(|e| !pending_erasure(e, pending));
-    cleanup_after_removal(scene);
+    remove_where(scene, |e| pending_erasure(e, pending));
 }
 
-fn cleanup_after_removal(scene: &mut Scene) {
+fn remove_where(scene: &mut Scene, remove: impl Fn(&Element) -> bool) {
+    // Do not purge unrelated plugin resources just because an element was deleted.
+    let mut removed = HashSet::new();
+    scene.elements.retain(|e| {
+        if !remove(e) {
+            return true;
+        }
+        if let ElementKind::Image(image) = &e.kind
+            && let Some(id) = &image.file_id
+        {
+            removed.insert(id.clone());
+        }
+        false
+    });
     detach_missing(scene);
-    let used: HashSet<_> = scene
-        .elements
-        .iter()
-        .filter_map(|e| match &e.kind {
-            ElementKind::Image(image) => image.file_id.as_ref(),
-            _ => None,
-        })
-        .collect();
-    scene.files.retain(|id, _| used.contains(id));
+    for e in &scene.elements {
+        if let ElementKind::Image(image) = &e.kind
+            && let Some(id) = &image.file_id
+        {
+            removed.remove(id);
+        }
+    }
+    for id in removed {
+        scene.files.remove(&id);
+    }
 }
 
-fn detach_missing(scene: &mut Scene) {
+pub(crate) fn detach_missing(scene: &mut Scene) {
     let ids: HashSet<_> = scene.elements.iter().map(|e| e.id.clone()).collect();
     for e in &mut scene.elements {
         if e.frame_id().is_some_and(|id| !ids.contains(id)) {
@@ -561,8 +649,9 @@ fn detach_missing(scene: &mut Scene) {
             {
                 text.container_id = None;
                 text.options.base_font_size = None;
-                text.text = text.displayed().to_owned();
-                text.wrapped_text = None;
+                if text.wrapped_text.is_some() {
+                    text.options.auto_resize = false;
+                }
                 text.vertical_align = VerticalAlign::Top;
                 text.label_position = None;
             }
@@ -630,16 +719,23 @@ pub fn duplicate_with_offset(
     for (old, resource) in &source.files {
         let new = id();
         let mut resource = resource.clone();
-        resource["id"] = serde_json::json!(new);
+        if let Some(record) = resource.as_object_mut() {
+            record.insert("id".into(), serde_json::json!(new));
+        }
         result.files.insert(new.clone(), resource);
         files.insert(old, new);
     }
     for e in &mut result.elements {
         e.id = ids[&e.id].clone();
+        e.attributes.extensions.remap_ids(|id| {
+            if let Some(new) = ids.get(id) {
+                id.clone_from(new);
+            }
+        });
         e.attributes.frame_id = e.frame_id().and_then(|id| ids.get(id).cloned());
-        // Reset identity/version metadata, but keep the source creation date
-        // shown on the paper of a sticky note.
+        // The seed controls visible ink, not document identity.
         e.metadata = crate::Metadata {
+            seed: e.metadata.seed,
             created: e.metadata.created,
             ..Default::default()
         };
@@ -670,13 +766,12 @@ pub fn duplicate_with_offset(
                 });
             }
         }
-        geometry::transform(e, [0., 0.], [1., 1.], offset);
+        geometry::translate(e, offset);
     }
-    sync(&mut result);
     result
 }
 
-/// Transform only selected roots; owned labels are positioned by `sync`.
+/// Translate labels with their owners, or re-layout them after scaling.
 /// An independently moved arrow detaches from stationary targets.
 pub fn transform(
     scene: &mut Scene,
@@ -685,12 +780,51 @@ pub fn transform(
     scale: [f64; 2],
     offset: [f64; 2],
 ) {
+    if scale == [1., 1.] {
+        translate_selection(scene, selected, offset);
+        return;
+    }
     transform_roots(scene, selected, origin, scale, offset);
-    sync(scene);
+    sync_affected(scene, Some(&selection(scene, selected)));
+}
+
+/// Move complete subgraphs verbatim, including their labels. Only stationary
+/// connectors attached to moving nodes need new endpoints and label positions.
+fn translate_selection(scene: &mut Scene, selected: &Selection, offset: [f64; 2]) {
+    if offset == [0., 0.] {
+        return;
+    }
+    let moved = with_frame_members(scene, selected);
+    let mut affected = Selection::new();
+    for element in &mut scene.elements {
+        let moving = moved.contains(&element.id);
+        if let ElementKind::Arrow {
+            start_binding,
+            end_binding,
+            ..
+        } = &mut element.kind
+        {
+            for binding in [start_binding, end_binding] {
+                if let Some(target) = binding
+                    && moved.contains(&target.element_id) != moving
+                {
+                    if moving {
+                        *binding = None;
+                    } else {
+                        affected.insert(element.id.clone());
+                    }
+                }
+            }
+        }
+        if moving {
+            geometry::translate(element, offset);
+        }
+    }
+    sync_affected(scene, Some(&affected));
 }
 
 /// Transform roots without updating dependents. Callers composing this with
-/// label reflow must call `sync` once after all geometry changes are complete.
+/// label reflow call `sync_after` once after all geometry changes are complete.
 pub fn transform_roots(
     scene: &mut Scene,
     selected: &Selection,
@@ -758,7 +892,7 @@ pub fn rotate(scene: &mut Scene, selected: &Selection, angle: f64) {
     };
     let pivot = [bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.];
     rotate_roots(scene, &selected, pivot, angle);
-    sync(scene);
+    sync_affected(scene, Some(&selected));
 }
 
 /// Rotation previews use their initial selection pivot, then synchronize once.

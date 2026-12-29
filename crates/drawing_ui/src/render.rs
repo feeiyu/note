@@ -2,21 +2,35 @@ use super::*;
 use drawing::{FontFamily, geometry, relations};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(crate) const EXCALIFONT: &[u8] = include_bytes!("../../../assets/Excalifont-Regular.ttf");
+
+struct DrawingFonts;
+impl Global for DrawingFonts {}
+
+pub(crate) fn register_fonts(cx: &mut App) {
+    // Adding a font invalidates GPUI's text layout cache, so only register
+    // once per app, whether a Markdown preview or the editor opens first.
+    if !cx.has_global::<DrawingFonts>() {
+        if let Err(error) = cx
+            .text_system()
+            .add_fonts(vec![std::borrow::Cow::Borrowed(EXCALIFONT)])
+        {
+            eprintln!("Could not register Excalifont: {error}");
+        }
+        cx.set_global(DrawingFonts);
+    }
+}
+
 pub(crate) fn font_family(family: FontFamily) -> &'static str {
-    // Excalifont retains its file identity; native display temporarily uses
-    // our ordinary sans-serif face until hand-drawn fonts are available.
-    let family = match family {
-        FontFamily::Excalifont => FontFamily::Helvetica,
-        other => other,
-    };
+    // Fall back for display only. Never rewrite an imported font ID.
     match family {
-        FontFamily::Helvetica if cfg!(target_os = "macos") => "Helvetica",
-        FontFamily::Helvetica if cfg!(target_os = "windows") => "Arial",
-        FontFamily::Helvetica => "Liberation Sans",
+        FontFamily::Excalifont => "Excalifont",
         FontFamily::Cascadia if cfg!(target_os = "macos") => "Menlo",
         FontFamily::Cascadia if cfg!(target_os = "windows") => "Consolas",
         FontFamily::Cascadia => "Liberation Mono",
-        _ => unreachable!("unsupported font passed the editor capability gate"),
+        _ if cfg!(target_os = "macos") => "Helvetica",
+        _ if cfg!(target_os = "windows") => "Arial",
+        _ => "Liberation Sans",
     }
 }
 
@@ -271,7 +285,7 @@ pub(crate) fn paint_element(
             window,
         ),
     });
-    if matches!(element.kind, ElementKind::Embeddable) {
+    if element.is_embed() {
         embeddable::paint_caption(element, view, bounds, window, cx);
     }
 }
@@ -352,14 +366,8 @@ pub(crate) fn shape_ink(
         segments = drawing::linear::outside_label(segments, &label.geometry);
     }
     for start in [false, true] {
-        if matches!(&element.kind, ElementKind::Arrow { heads, .. } if (if start { heads.start } else { heads.end }) == drawing::Arrowhead::Arrow)
-            && let Some(head) = geometry::arrowhead_at(element, start)
-        {
-            segments.extend(geometry::arrowhead_paths(
-                head,
-                element.style.stroke_style,
-                element.style.stroke_width,
-            ));
+        if let Some(head) = geometry::arrowhead_at(element, start) {
+            segments.extend(super::rough::arrowhead_paths(element, head));
         } else {
             for marker in drawing::linear::markers(element, start) {
                 if marker.filled {
@@ -585,7 +593,8 @@ impl DrawingEditor {
             }
             // Gesture previews change geometry, not embedded resources. Use
             // the immutable document snapshot as the resource revision.
-            self.images.begin_frame(&self.document.snapshot().scene, cx);
+            self.images
+                .begin_frame(&self.document.snapshot().scene, view, bounds, cx);
             let mut markdown_visible = HashSet::new();
             for (index, element) in scene.elements.iter().enumerate() {
                 if self

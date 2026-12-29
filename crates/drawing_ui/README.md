@@ -88,6 +88,7 @@ creating an `editor` → `drawing_ui` → `editor` dependency cycle.
 | `property_input` | Focus-isolated single-line field with explicit Color/Url modes, validation, selection, clipboard and apply/cancel |
 | `render` | Scene painting, text measurement/reflow, viewport culling |
 | `rotated_text` | Bounded per-editor cache of local-font outlines, drawn with GPUI paths |
+| `images` | Visible raster and static SVG preparation off-thread; separate 16-million-pixel budgets for shared sources and zoom-dependent display textures |
 | `text_input` | Multiline editing, UTF-16 platform boundary, composition, caret and local history |
 | `viewport` | Scene/screen conversion and pointer-anchored zoom |
 | `preview` | Read-only fitting preview sharing the native shape/text painters |
@@ -150,8 +151,9 @@ creating an `editor` → `drawing_ui` → `editor` dependency cycle.
   This implements creation, not the separate upstream Alt+Arrow navigation.
 - New text defaults to Helvetica (`fontFamily: 2`), mapped to Helvetica on macOS,
   Arial on Windows and Liberation Sans on Linux. Imported Cascadia (`fontFamily: 3`)
-  uses Menlo, Consolas or Liberation Mono respectively; saving retains the original
-  family ID. Measurement, editing, previews and rotated text use the same mapping
+  uses Menlo, Consolas or Liberation Mono respectively. Excalifont (`fontFamily: 5`)
+  uses the bundled TrueType face in both GPUI and the rotated-text font database.
+  Saving retains the original family ID. Measurement, editing, previews and rotated text use the same mapping
   and family-specific baseline. System fallback applies if unavailable; text
   metrics can differ from the browser. There is no font picker yet.
 - A save owns an immutable snapshot. Only its state ID is acknowledged on
@@ -251,8 +253,8 @@ editing: ellipse/arrow/text have no corner control, arrow/text have no backgroun
 and text has no stroke controls. Mixed selections expose each applicable property
 but edit only its targets. Rounded corners also resync bound arrow endpoints.
 Other valid imported values remain visible in the group heading, without falsely
-selecting a preset. Font choice and zigzag fills remain outside the
-implemented property subset. Font work is explicitly deferred.
+selecting a preset. The property card does not select fonts or zigzag fills;
+imported zigzags render through the shared hatch geometry.
 
 Excalidraw's [roughness action][roughness-action] offers the same three levels
 and assigns a new seed on each change. Its [shape generator][roughness-renderer]
@@ -261,9 +263,11 @@ second stroke for dashes and dots. Its [paper painter][roughness-paper] offsets
 the four sticky-note corners directly and bends one inward in Cartoonist mode.
 
 Note defaults to Artist for new shapes, lines, arrows and sticky notes. It keeps
-the stored seed when switching levels and uses `roughr-merman`, the Rust port
+the stored seed when switching levels, pasting or duplicating, and uses `roughr-merman`, the Rust port
 of Rough.js already used for Mermaid, to generate the hand-drawn outlines and
-shafts. Note still draws fills and arrowhead markers natively, and its sticky
+shafts and open arrowhead wings. Sub-unit jogs between parallel legs are
+hidden in the stroke, not removed from the stored path. Note still draws fills
+and other arrowhead markers natively, and its sticky
 paper uses a separate contour shared by fill, border and shadow. This is not
 pixel-for-pixel Canvas parity. Selection and bindings still use the original
 geometry. Text, images and pressure-based freehand strokes don't get a

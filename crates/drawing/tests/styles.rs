@@ -103,6 +103,10 @@ fn radius_algorithms_and_invalid_styles_do_not_silently_change() {
             kind: 3,
             value: Some(12.),
         },
+        Roundness {
+            kind: 2,
+            value: Some(4.),
+        },
     ] {
         let mut scene = scene();
         scene.elements[0].style.roundness = Some(radius);
@@ -113,13 +117,6 @@ fn radius_algorithms_and_invalid_styles_do_not_silently_change() {
         );
     }
     for (index, radius) in [
-        (
-            3,
-            Roundness {
-                kind: 3,
-                value: None,
-            },
-        ), // text has no corner style
         (
             0,
             Roundness {
@@ -132,13 +129,6 @@ fn radius_algorithms_and_invalid_styles_do_not_silently_change() {
             Roundness {
                 kind: 3,
                 value: Some(-1.),
-            },
-        ),
-        (
-            0,
-            Roundness {
-                kind: 2,
-                value: Some(4.),
             },
         ),
     ] {

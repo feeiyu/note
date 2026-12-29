@@ -59,11 +59,14 @@ fn fractional_opacity_and_alpha_colors_survive_json_and_markdown() {
 }
 
 #[test]
-fn opacity_bounds_and_invalid_colors_still_fail() {
-    for opacity in [-0.1, 100.1] {
+fn import_clamps_opacity_but_invalid_colors_and_nonfinite_edits_still_fail() {
+    for opacity in [-0.1_f64, 100.1] {
         let mut value = fixture();
         value["elements"][0]["opacity"] = json!(opacity);
-        assert!(decode(&value).is_err());
+        assert_eq!(
+            decode(&value).unwrap().elements[0].style.opacity,
+            opacity.clamp(0., 100.)
+        );
     }
     let mut scene = decode(&fixture()).unwrap();
     for opacity in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {

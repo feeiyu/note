@@ -140,7 +140,8 @@ fn empty_frame_names_have_no_title_and_double_click_opens_the_popup_near_the_fra
             .is_some_and(drawing::Element::is_frame)
     };
     assert!(!editor.read_with(visual, |e, _| title_is_hit(e)));
-    for (position, name) in [(border, "架构画框"), (title, "")] {
+    let long = "架构画框".repeat(80);
+    for (position, name) in [(border, long.as_str()), (title, "")] {
         visual.simulate_event(MouseDownEvent {
             button: MouseButton::Left,
             click_count: 2,
@@ -158,6 +159,11 @@ fn empty_frame_names_have_no_title_and_double_click_opens_the_popup_near_the_fra
         }
         visual.simulate_keystrokes("enter");
         assert!(visual.debug_bounds("drawing-frame-name-popup").is_none());
+        if !name.is_empty() {
+            editor.read_with(visual, |e, _| {
+                assert!(matches!(&e.single_frame().unwrap().kind,ElementKind::Frame{name:Some(stored)} if stored==name));
+            });
+        }
         assert_eq!(
             editor.read_with(visual, |e, _| title_is_hit(e)),
             !name.is_empty()

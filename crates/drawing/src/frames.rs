@@ -3,8 +3,6 @@
 use crate::{Element, ElementKind, Geometry, Scene, geometry, relations::Selection};
 use std::collections::HashMap;
 
-pub const NAME_BYTES: usize = 512;
-
 pub fn new(id: String, bounds: Geometry) -> Element {
     let mut frame = Element::new(id, bounds, ElementKind::Frame { name: None });
     frame.style.stroke_color = "#bbb".into();
@@ -73,6 +71,7 @@ pub fn capture(scene: &mut Scene, id: &str) {
         .into_iter()
         .filter(|unit| {
             unit[0].frame_id().is_none()
+                && !unit.iter().any(|e| e.attributes.locked)
                 && unit
                     .iter()
                     .all(|e| encloses(&frame.geometry, &geometry::bounds(e)))
@@ -109,6 +108,9 @@ pub fn reconcile(before: &Scene, scene: &mut Scene) {
         .collect();
     let mut assignments = HashMap::new();
     for unit in units(scene) {
+        if unit.iter().any(|e| e.attributes.locked) {
+            continue;
+        }
         let owner = unit[0].frame_id().and_then(|id| by_id.get(id).copied());
         if unit.iter().any(|e| {
             old.get(e.id.as_str())

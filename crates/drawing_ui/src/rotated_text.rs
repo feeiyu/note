@@ -96,15 +96,19 @@ impl Cache {
     }
 }
 
-fn outlines(key: &Key, window: &Window) -> Vec<VectorPath> {
+pub(crate) fn fonts() -> &'static Arc<usvg::fontdb::Database> {
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    let fonts = FONTS.get_or_init(|| {
+    FONTS.get_or_init(|| {
         let mut fonts = usvg::fontdb::Database::new();
+        fonts.load_font_data(render::EXCALIFONT.to_vec());
         fonts.load_system_fonts();
         fonts.set_sans_serif_family(render::font_family(drawing::FontFamily::Helvetica));
         fonts.set_monospace_family(render::font_family(drawing::FontFamily::Cascadia));
         Arc::new(fonts)
-    });
+    })
+}
+
+fn outlines(key: &Key, window: &Window) -> Vec<VectorPath> {
     let mut svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">"#,
         key.width.max(1.),
@@ -135,7 +139,7 @@ fn outlines(key: &Key, window: &Window) -> Vec<VectorPath> {
     }
     svg.push_str("</svg>");
     let options = usvg::Options {
-        fontdb: fonts.clone(),
+        fontdb: fonts().clone(),
         font_family: render::font_family(key.family).into(),
         ..Default::default()
     };

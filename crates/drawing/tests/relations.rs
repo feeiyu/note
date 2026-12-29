@@ -301,7 +301,7 @@ fn rotated_shape_hit_and_binding_respect_actual_geometry() {
 }
 
 #[test]
-fn invalid_semantic_and_reverse_references_fail_closed() {
+fn imports_repair_relations_but_native_edits_must_remain_consistent() {
     let scene = fixture();
     let bytes = excalidraw::encode(&scene, Limits::default()).unwrap();
     let original: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -312,10 +312,12 @@ fn invalid_semantic_and_reverse_references_fail_closed() {
             "containerId" => value["elements"][1][field] = serde_json::json!("b"),
             _ => value["elements"][3][field]["focus"] = serde_json::json!(1.5),
         }
-        assert!(
-            excalidraw::decode(&serde_json::to_vec(&value).unwrap(), Limits::default()).is_err(),
-            "{field}"
-        );
+        let restored =
+            excalidraw::decode(&serde_json::to_vec(&value).unwrap(), Limits::default()).unwrap();
+        validate(&restored, Limits::default()).unwrap();
+        if field == "containerId" {
+            assert_eq!(restored.elements[2].container_id(), Some("b"));
+        }
     }
     let mut invalid = scene.clone();
     invalid.elements[0].group_ids = vec!["g".into(), "g".into()];
@@ -377,39 +379,78 @@ fn drawing_files_rebuild_arrow_reverse_references_without_changing_bindings() {
         } else {
             saved.to_owned()
         };
-        // The strict scene codec proves the saved file has no stale references,
-        // rather than relying on the compatible file decoder to repair it again.
+        // Inspect the serialized lists without repairing them a second time.
+        let model = excalidraw::decode_model(json.as_bytes(), limits).unwrap();
+        validate(&model, limits).unwrap();
         assert_eq!(excalidraw::decode(json.as_bytes(), limits).unwrap(), scene);
     }
 }
 
 #[test]
-fn drawing_file_repair_keeps_forward_bindings_and_text_references_strict() {
+fn drawing_file_repair_detaches_lost_targets_and_rebuilds_label_references() {
     let limits = Limits::default();
     let bytes = excalidraw::encode(&fixture(), limits).unwrap();
     let original: Value = serde_json::from_slice(&bytes).unwrap();
-    for (field, bad, error_field) in [
-        (
-            "/elements/3/startBinding/elementId",
-            json!("missing-target"),
-            "startBinding.elementId",
-        ),
-        (
-            "/elements/0/boundElements",
-            json!([{"type": "arrow", "id": "arrow"}]),
-            "inconsistent reverse bindings",
-        ),
-        ("/elements/2/boundElements/0/id", json!(1), "boundElements"),
-    ] {
-        let mut value = original.clone();
-        *value.pointer_mut(field).unwrap() = bad;
-        for (path, source) in drawing_files(&value) {
-            let Err(error) = file_format::decode(path, source.as_bytes(), limits) else {
-                panic!("{path:?} accepted bad {field}");
-            };
-            assert!(error.to_string().contains(error_field), "{error}");
-        }
+    let mut value = original.clone();
+    value["elements"][0]["boundElements"] = json!([{"type":"arrow","id":"arrow"}]);
+    for (path, source) in drawing_files(&value) {
+        assert_eq!(
+            file_format::decode(path, source.as_bytes(), limits)
+                .unwrap()
+                .scene,
+            fixture()
+        );
     }
+    value["elements"][3]["startBinding"]["elementId"] = json!("missing-target");
+    for (path, source) in drawing_files(&value) {
+        let scene = file_format::decode(path, source.as_bytes(), limits)
+            .unwrap()
+            .scene;
+        assert!(matches!(
+            scene.elements[3].kind,
+            ElementKind::Arrow {
+                start_binding: None,
+                ..
+            }
+        ));
+    }
+    value["elements"][2]["boundElements"][0]["id"] = json!(1);
+    for (path, source) in drawing_files(&value) {
+        let error = file_format::decode(path, source.as_bytes(), limits)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("boundElements"));
+    }
+}
+
+#[test]
+fn moving_a_subgraph_only_reconnects_arrows_crossing_its_boundary() {
+    let mut scene = fixture();
+    // Preserve the original positions even if the local text engine
+    // would lay these labels out differently.
+    scene.elements[1].geometry.y += 2.;
+    let mut next_id = 0;
+    let another = relations::duplicate_with_offset(&scene, [0., 250.], || {
+        next_id += 1;
+        format!("copy-{next_id}")
+    });
+    scene.elements.extend(another.elements.clone());
+    let label = scene.elements[1].geometry.clone();
+    let arrow = scene.elements[3].clone();
+    relations::transform(&mut scene, &selected(&["a"]), [0., 0.], [1., 1.], [15., 7.]);
+    assert_eq!(scene.elements[1].geometry.y, label.y + 7.);
+    assert_ne!(scene.elements[3].geometry, arrow.geometry);
+    assert_eq!(&scene.elements[4..], another.elements.as_slice());
+
+    let before = scene.clone();
+    if let ElementKind::Text(text) = &mut scene.elements[1].kind {
+        text.text = "edited".into();
+    }
+    relations::sync_after(&before, &mut scene);
+    assert_ne!(before.elements[1].geometry.y, scene.elements[1].geometry.y);
+    assert_eq!(scene.elements[3], before.elements[3]);
+    assert_eq!(&scene.elements[4..], another.elements.as_slice());
+    validate(&scene, Limits::default()).unwrap();
 }
 
 #[test]

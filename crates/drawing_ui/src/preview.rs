@@ -105,6 +105,7 @@ impl Preview {
     }
 
     pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        render::register_fonts(cx);
         let (view, clip) = self.placement(bounds);
         let source = &self.source;
         let frame_id = self.frame().map(|frame| frame.id.as_str());
@@ -115,7 +116,7 @@ impl Preview {
             ));
             let painter =
                 render::ScenePainter::new(&source.scene, source.path.as_deref(), view, bounds, cx);
-            source.images.begin_frame(&source.scene, cx);
+            source.images.begin_frame(&source.scene, view, bounds, cx);
             let mut text = source.text.borrow_mut();
             for element in source
                 .scene

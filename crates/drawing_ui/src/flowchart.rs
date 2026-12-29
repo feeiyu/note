@@ -1,6 +1,6 @@
 //! Keyboard flowchart drafts share the pointer preview/commit lifecycle.
 use super::*;
-use drawing::{BindMode, BindingAnchor, FixedAnchor, PointBinding, geometry, relations};
+use drawing::{geometry, relations};
 use std::{borrow::Cow, collections::HashMap};
 
 const NODE_GAP: f64 = 100.;
@@ -192,13 +192,13 @@ impl DrawingEditor {
                 [0.5, if positive { 1. } else { 0. }]
             };
             let opposite = [1. - anchor[0], 1. - anchor[1]];
-            let binding = |id: String, fixed_point| PointBinding {
-                element_id: id,
-                anchor: BindingAnchor::Fixed(FixedAnchor {
-                    fixed_point,
-                    mode: BindMode::Orbit,
-                }),
+            let at = |e: &Element, p: [f64; 2]| {
+                [
+                    e.geometry.x + p[0] * e.geometry.width,
+                    e.geometry.y + p[1] * e.geometry.height,
+                ]
             };
+            let ends = [at(&parent, anchor), at(&node, opposite)];
             let mut arrow = Element::new(
                 arrow_id.clone(),
                 g.clone(),
@@ -209,23 +209,17 @@ impl DrawingEditor {
                         start: drawing::Arrowhead::None,
                         end: self.arrowheads.end,
                     },
-                    start_binding: Some(binding(parent.id.clone(), anchor)),
-                    end_binding: Some(binding(node.id.clone(), opposite)),
+                    start_binding: Some(relations::bind_elbow_to(&parent, ends[0])),
+                    end_binding: Some(relations::bind_elbow_to(&node, ends[1])),
                 },
             );
             arrow.style = parent.style.clone();
             arrow.style.background_color = "transparent".into();
             arrow.style.roundness = None;
-            let at = |e: &Element, p: [f64; 2]| {
-                [
-                    e.geometry.x + p[0] * e.geometry.width,
-                    e.geometry.y + p[1] * e.geometry.height,
-                ]
-            };
-            drawing::linear::set_vertices(&mut arrow, &[at(&parent, anchor), at(&node, opposite)]);
+            drawing::linear::set_vertices(&mut arrow, &ends);
             scene.elements.extend([node, arrow]);
         }
-        relations::sync(&mut scene);
+        relations::sync_after(self.document.scene(), &mut scene);
         self.preview = Some(self.prepare_scene(scene));
         self.gesture = Some(Gesture::Flowchart(draft));
         cx.notify();

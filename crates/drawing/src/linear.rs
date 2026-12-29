@@ -4,22 +4,14 @@
 use crate::{ArrowType, Arrowhead, Element, ElementKind, FixedSegment, Geometry, geometry};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-pub const MAX_POINTS: usize = 256;
-/// Excalidraw bucket fills are ordinary polygons. Count the repeated start
-/// point as well as any vertices connecting holes to the outer ring.
+mod marker_size;
+
+/// Work budget for generating bucket regions, not for imported polygons.
 pub const MAX_POLYGON_POINTS: usize = 1536;
 pub type Point = [f64; 2];
 
 pub fn is_polygon(element: &Element) -> bool {
     matches!(&element.kind, ElementKind::Line { properties, .. } if properties.polygon)
-}
-
-pub fn point_limit(element: &Element) -> usize {
-    if is_polygon(element) {
-        MAX_POLYGON_POINTS
-    } else {
-        MAX_POINTS
-    }
 }
 
 /// Legacy lines may form a loop without the newer polygon flag.
@@ -41,13 +33,8 @@ pub fn points_form_loop(points: &[Point]) -> bool {
 }
 
 pub fn can_toggle_polygon(element: &Element) -> bool {
-    // Opening a polygon retains every vertex. Never create an oversized
-    // ordinary line or silently simplify the user's geometry.
     matches!(&element.kind, ElementKind::Line { points, .. }
-        if (3..=MAX_POINTS).contains(&points.len())
-            && (points.len() > 3 || points.first() != points.last())
-            && (points.len() < MAX_POINTS
-                || distance(points[0], *points.last().unwrap()) <= 20.))
+        if points.len() >= 3 && (points.len() > 3 || points.first() != points.last()))
 }
 
 /// Match Excalidraw's representation: the last point repeats the first.
@@ -256,6 +243,7 @@ pub fn flatten(element: &Element) -> Vec<Point> {
             result
         }
         ArrowType::Elbow => {
+            let points = elbow_stroke_points(&points);
             let mut result = vec![points[0]];
             for i in 1..points.len() - 1 {
                 let [a, p, b] = elbow_corner(points[i - 1], points[i], points[i + 1]);
@@ -273,11 +261,37 @@ pub fn flatten(element: &Element) -> Vec<Point> {
     }
 }
 
+/// As in Excalidraw's generateElbowArrowShape, hide sub-unit jogs between
+/// two long legs heading the same way. Keep U-turns and stored pins intact.
+pub fn elbow_stroke_points(points: &[Point]) -> std::borrow::Cow<'_, [Point]> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    for (i, window) in points.windows(4).enumerate() {
+        let [a, b, c, d] = [window[0], window[1], window[2], window[3]];
+        if distance(b, c) < 1.
+            && distance(a, b) >= 1.
+            && distance(c, d) >= 1.
+            && (b[0] - a[0]) * (d[0] - c[0]) + (b[1] - a[1]) * (d[1] - c[1]) > 0.
+        {
+            result.extend_from_slice(&points[start..i + 1]);
+            start = i + 3;
+        }
+    }
+    if start == 0 {
+        points.into()
+    } else {
+        result.extend_from_slice(&points[start..]);
+        result.into()
+    }
+}
+
+fn elbow_radius(a: f64, b: f64) -> f64 {
+    16_f64.min(a / 2.).min(b / 2.)
+}
+
 /// Start, control and end of the quadratic bend between two elbow segments.
 pub fn elbow_corner(prev: Point, corner: Point, next: Point) -> [Point; 3] {
-    let radius = 16_f64
-        .min(distance(prev, corner) / 2.)
-        .min(distance(corner, next) / 2.);
+    let radius = elbow_radius(distance(prev, corner), distance(corner, next));
     [
         towards(corner, prev, radius),
         corner,
@@ -294,8 +308,18 @@ fn towards(a: Point, b: Point, length: f64) -> Point {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * length / d)
 }
 
+/// Excalidraw stores labelPosition along the logical elbow polyline, not
+/// the rounded stroke. Dragging a label must use the same metric as painting it.
+fn label_path(element: &Element) -> Vec<Point> {
+    if element.arrow_type() == ArrowType::Elbow {
+        vertices(element)
+    } else {
+        flatten(element)
+    }
+}
+
 pub fn point_at(element: &Element, fraction: f64) -> Point {
-    let points = flatten(element);
+    let points = label_path(element);
     let mut remaining =
         points.windows(2).map(|s| distance(s[0], s[1])).sum::<f64>() * fraction.clamp(0., 1.);
     for pair in points.windows(2) {
@@ -312,7 +336,7 @@ pub fn point_at(element: &Element, fraction: f64) -> Point {
 }
 
 pub fn nearest_fraction(element: &Element, p: Point) -> f64 {
-    let points = flatten(element);
+    let points = label_path(element);
     let total = points.windows(2).map(|s| distance(s[0], s[1])).sum::<f64>();
     let mut travelled = 0.;
     let mut best = (f64::INFINITY, 0.);
@@ -340,14 +364,41 @@ fn axis_heading(from: Point, to: Point) -> Point {
 }
 
 fn heading(target: Option<&Element>, p: Point, other: Point) -> Point {
-    target.map_or_else(
-        || axis_heading(p, other),
-        |e| axis_heading(geometry::center(e), p),
+    let Some(target) = target else {
+        return axis_heading(p, other);
+    };
+    let center = geometry::center(target);
+    let local = geometry::rotate_point(p, center, -target.angle);
+    // Compare fractions of the two sides. A point near the bottom-right of
+    // a wide node can be farther from the center in x while exiting below.
+    let normal = axis_heading(
+        [0., 0.],
+        [
+            (local[0] - center[0]) / target.geometry.width,
+            (local[1] - center[1]) / target.geometry.height,
+        ],
+    );
+    axis_heading(
+        [0., 0.],
+        geometry::rotate_point(normal, [0., 0.], target.angle),
     )
 }
 
 fn orthogonal(a: Point, b: Point) -> bool {
     (a[0] - b[0]).abs() < 1e-8 || (a[1] - b[1]).abs() < 1e-8
+}
+
+/// The coordinate held constant by an elbow segment (x for vertical).
+/// Excalidraw's validateElbowPoints tolerates drift below one scene unit.
+/// This is not the epsilon for simplifying or merging routing grid points.
+pub(crate) fn elbow_axis(a: Point, b: Point) -> Option<usize> {
+    let dx = (a[0] - b[0]).abs();
+    let dy = (a[1] - b[1]).abs();
+    (dx.min(dy) < 1.).then_some(usize::from(dx > dy))
+}
+
+pub(crate) fn valid_elbow_points(points: &[Point]) -> bool {
+    points.windows(2).all(|p| elbow_axis(p[0], p[1]).is_some())
 }
 
 /// A rectilinear visibility grid around the two bound nodes. Like the official
@@ -486,7 +537,9 @@ pub fn route_elbow(
     force: bool,
 ) {
     let ElementKind::Arrow {
-        elbow: Some(elbow), ..
+        elbow: Some(elbow),
+        points,
+        ..
     } = &element.kind
     else {
         return;
@@ -502,8 +555,10 @@ pub fn route_elbow(
     });
     if !force
         && !obstructed
-        && endpoints(element) == Some(ends)
-        && old.windows(2).all(|p| orthogonal(p[0], p[1]))
+        && valid_elbow_points(points)
+        && endpoints(element).is_some_and(|previous| {
+            distance(previous[0], ends[0]) < 1e-8 && distance(previous[1], ends[1]) < 1e-8
+        })
     {
         return;
     }
@@ -512,7 +567,12 @@ pub fn route_elbow(
         .fixed_segments
         .iter()
         .flatten()
-        .map(|s| [s.start, s.end].map(|p| [p[0] + origin[0], p[1] + origin[1]]))
+        .map(|s| {
+            (
+                s.index,
+                [s.start, s.end].map(|p| [p[0] + origin[0], p[1] + origin[1]]),
+            )
+        })
         .collect();
     let obstacles: Vec<_> = targets
         .iter()
@@ -534,6 +594,29 @@ pub fn route_elbow(
         if let Some(target) = targets[i] {
             let r = geometry::bounds(target);
             let h = headings[i];
+            // A fixed bend can be much closer than the automatic 40-unit
+            // clearance. Never go past it only to double back to the pin.
+            let pin = if i == 0 {
+                fixed.first().map(|(_, segment)| segment[0])
+            } else {
+                fixed.last().map(|(_, segment)| segment[1])
+            };
+            if let Some(pin) = pin {
+                let axis = usize::from(h[0] == 0.);
+                let ahead = (pin[axis] - ends[i][axis]) * h[axis];
+                if ahead > 0.
+                    && (pin[1 - axis] - ends[i][1 - axis]).abs() < 1.
+                    && !obstacles.iter().any(|r| crosses(r, ends[i], pin))
+                {
+                    return pin;
+                }
+                if ahead > 0. && ahead < 80. {
+                    return [
+                        ends[i][0] + h[0] * ahead / 2.,
+                        ends[i][1] + h[1] * ahead / 2.,
+                    ];
+                }
+            }
             if h[0] < 0. {
                 [r.x - 40., ends[i][1]]
             } else if h[0] > 0. {
@@ -551,15 +634,15 @@ pub fn route_elbow(
     if distance(ends[0], portals[0]) > 1e-8 {
         path.push(portals[0]);
     }
-    let mut pinned = Vec::new();
-    for segment in fixed {
+    let mut pinned = std::collections::BTreeMap::new();
+    for (index, segment) in fixed {
         let connector = route_between(*path.last().unwrap(), segment[0], &obstacles);
         path.extend_from_slice(&connector[1..]);
         if distance(*path.last().unwrap(), segment[0]) > 1e-8 {
             path.push(segment[0]);
         }
         path.push(segment[1]);
-        pinned.push(path.len() - 1);
+        pinned.insert(index, path.len() - 1);
     }
     let connector = route_between(*path.last().unwrap(), portals[1], &obstacles);
     path.extend_from_slice(&connector[1..]);
@@ -575,13 +658,15 @@ pub fn route_elbow(
     }
     set_vertices(element, &path);
     let points = element.points().unwrap().to_vec();
+    element.attributes.extensions.reindex_segments(&pinned);
     if let ElementKind::Arrow {
         elbow: Some(elbow), ..
     } = &mut element.kind
     {
         elbow.fixed_segments = Some(
             pinned
-                .into_iter()
+                .into_values()
+                .filter(|&index| index > 1 && index + 1 < points.len())
                 .map(|index| FixedSegment {
                     index,
                     start: points[index - 1],
@@ -601,7 +686,7 @@ pub fn move_segment(element: &mut Element, index: usize, point: Point) {
     }
     let a = points[index - 1];
     let b = points[index];
-    let axis = if (a[0] - b[0]).abs() < 1e-8 { 0 } else { 1 };
+    let Some(axis) = elbow_axis(a, b) else { return };
     // Keep endpoint positions; insert short free connectors for end segments.
     let mut moved_index = index;
     if index == points.len() - 1 {
@@ -621,9 +706,12 @@ pub fn move_segment(element: &mut Element, index: usize, point: Point) {
     {
         let segments = elbow.fixed_segments.get_or_insert_with(Vec::new);
         if index == 1 {
+            let mut remap = std::collections::BTreeMap::new();
             for fixed in segments.iter_mut() {
+                remap.insert(fixed.index, fixed.index + 1);
                 fixed.index += 1;
             }
+            element.attributes.extensions.reindex_segments(&remap);
         }
         if !segments.iter().any(|s| s.index == moved_index) {
             segments.push(FixedSegment {
@@ -648,7 +736,7 @@ pub struct Marker {
 }
 
 pub fn markers(element: &Element, start: bool) -> Vec<Marker> {
-    let ElementKind::Arrow { heads, .. } = element.kind else {
+    let Some(heads) = element.heads() else {
         return vec![];
     };
     let head = if start { heads.start } else { heads.end };
@@ -668,23 +756,13 @@ pub fn markers(element: &Element, start: bool) -> Vec<Marker> {
     if head == Arrowhead::Arrow && distance(prev, tip) < 0.001 {
         return vec![];
     }
-    let total = path.windows(2).map(|s| distance(s[0], s[1])).sum::<f64>();
-    let size: f64 = match head {
-        Arrowhead::Arrow => 25.,
-        Arrowhead::Diamond | Arrowhead::DiamondOutline => 12.,
-        Arrowhead::CardinalityOne
-        | Arrowhead::CardinalityExactlyOne
-        | Arrowhead::CardinalityZeroOrOne => 20.,
-        _ => 15.,
-    };
-    let length = size.min(
-        total
-            / if matches!(head, Arrowhead::Diamond | Arrowhead::DiamondOutline) {
-                4.
-            } else {
-                2.
-            },
-    );
+    // The rendered tangent controls direction, but size depends on the
+    // original vertices, not the sampling density of the rounded stroke.
+    let size = marker_size::at_end(element, start, head);
+    let length = size.length;
+    if length == 0. {
+        return vec![];
+    }
     let u = [
         (tip[0] - prev[0]) / distance(tip, prev),
         (tip[1] - prev[1]) / distance(tip, prev),
@@ -699,24 +777,20 @@ pub fn markers(element: &Element, start: bool) -> Vec<Marker> {
         points: points.into_iter().map(map).collect(),
         filled,
     };
-    let circle = |x: f64, filled| {
+    let circle = |x: f64, diameter: f64, filled| {
+        let radius = diameter.max(0.) / 2.;
         stroke(
             (0..=32)
                 .map(|i| {
                     let a = i as f64 * std::f64::consts::TAU / 32.;
-                    let radius = (length + element.style.stroke_width - 2.).max(0.) / 2.;
                     [x + radius * a.cos(), radius * a.sin()]
                 })
                 .collect(),
             filled,
         )
     };
-    let bar = |x| stroke(vec![[x, -length], [x, length]], false);
-    let angle = if head == Arrowhead::Arrow {
-        (20. + 10. * ((25. - length) / 15.).clamp(0., 1.)).to_radians()
-    } else {
-        25_f64.to_radians()
-    };
+    let bar = |x, half: f64| stroke(vec![[x, -half], [x, half]], false);
+    let angle = marker_size::angle(head, length);
     let wings = vec![
         [length * angle.cos(), length * angle.sin()],
         [0., 0.],
@@ -725,9 +799,13 @@ pub fn markers(element: &Element, start: bool) -> Vec<Marker> {
     match head {
         Arrowhead::None => vec![],
         Arrowhead::Arrow => vec![stroke(wings, false)],
-        Arrowhead::Bar | Arrowhead::CardinalityOne => vec![bar(0.)],
+        Arrowhead::Bar => vec![bar(0., length)],
         Arrowhead::Circle | Arrowhead::CircleOutline => {
-            vec![circle(0., head == Arrowhead::Circle)]
+            vec![circle(
+                0.,
+                length + element.style.stroke_width - 2.,
+                head == Arrowhead::Circle,
+            )]
         }
         Arrowhead::Triangle | Arrowhead::TriangleOutline => {
             let mut p = wings;
@@ -746,31 +824,38 @@ pub fn markers(element: &Element, start: bool) -> Vec<Marker> {
         )],
         _ => {
             let mut result = Vec::new();
+            let crossbar =
+                |offset: f64| bar(size.bar * (angle.cos() + offset), size.bar * angle.sin());
             if matches!(
                 head,
                 Arrowhead::CardinalityMany
                     | Arrowhead::CardinalityOneOrMany
                     | Arrowhead::CardinalityZeroOrMany
             ) {
-                result.push(stroke(
-                    vec![[0., -length * 0.4], [length * 0.65, 0.], [0., length * 0.4]],
-                    false,
-                ));
-                result.push(stroke(vec![[0., 0.], [length * 0.65, 0.]], false));
-            } else {
-                result.push(bar(0.));
+                let x = length * (1. - angle.cos());
+                let y = length * angle.sin();
+                result.push(stroke(vec![[x, -y], [length, 0.], [x, y]], false));
+            } else if head != Arrowhead::CardinalityZeroOrOne {
+                result.push(crossbar(0.));
             }
             if matches!(
                 head,
                 Arrowhead::CardinalityZeroOrOne | Arrowhead::CardinalityZeroOrMany
             ) {
-                result.push(circle(length, false));
+                result.push(circle(
+                    marker_size::CIRCLE_OFFSET * size.circle,
+                    marker_size::CIRCLE_SCALE * (size.circle + element.style.stroke_width - 2.),
+                    false,
+                ));
             }
-            if matches!(
-                head,
-                Arrowhead::CardinalityExactlyOne | Arrowhead::CardinalityOneOrMany
-            ) {
-                result.push(bar(length));
+            match head {
+                Arrowhead::CardinalityExactlyOne | Arrowhead::CardinalityZeroOrOne => {
+                    result.push(crossbar(marker_size::INNER_BAR_OFFSET));
+                }
+                Arrowhead::CardinalityOneOrMany => {
+                    result.push(crossbar(marker_size::MANY_BAR_OFFSET))
+                }
+                _ => {}
             }
             result
         }

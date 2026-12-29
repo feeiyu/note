@@ -21,6 +21,28 @@ fn iframe_input_retains_only_a_validated_url() {
 }
 
 #[gpui::test]
+fn imported_iframe_is_inert_even_when_open_is_requested(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    let source = br#"{"type":"excalidraw","elements":[
+      {"type":"iframe","id":"embed","x":320,"y":200,"width":300,"height":150,
+       "link":"javascript:alert(1)","customData":{"html":"<script>ignored()</script>"}}
+    ]}"#;
+    editor.update(visual, |e, cx| {
+        e.document =
+            drawing::Document::new(drawing::excalidraw::decode(source, Limits::default()).unwrap());
+        e.set_selection(["embed".to_owned()].into());
+        assert_eq!(
+            e.single_embed().unwrap().attributes.link.as_deref(),
+            Some("javascript:alert(1)")
+        );
+        e.open_link(cx);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(visual.opened_url(), None);
+}
+
+#[gpui::test]
 fn all_sites_paste_as_url_cards_and_double_click_only_edits(cx: &mut TestAppContext) {
     let (editor, visual) = open(cx);
     let position = drawing_origin(visual) + point(px(440.), px(400.));

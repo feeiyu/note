@@ -8,12 +8,26 @@ fn cascadian_text_edit_measure_save_and_recovery_preserve_font(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn excalifont_fallback_edit_measure_save_and_recovery_preserve_font(cx: &mut TestAppContext) {
+fn excalifont_edit_measure_save_and_recovery_preserve_font(cx: &mut TestAppContext) {
+    let mut fonts = usvg::fontdb::Database::new();
+    fonts.load_font_data(crate::render::EXCALIFONT.to_vec());
+    let family = crate::render::font_family(drawing::FontFamily::Excalifont);
+    let id = fonts
+        .query(&usvg::fontdb::Query {
+            families: &[usvg::fontdb::Family::Name(family)],
+            ..Default::default()
+        })
+        .unwrap();
     assert_eq!(
-        crate::render::font_family(drawing::FontFamily::Excalifont),
-        crate::render::font_family(drawing::FontFamily::Helvetica),
+        fonts.face(id).unwrap().post_script_name,
+        "Excalifont-Regular"
     );
     font_edit_roundtrip(cx, drawing::FontFamily::Excalifont, None);
+}
+
+#[gpui::test]
+fn unknown_font_falls_back_without_changing_its_id(cx: &mut TestAppContext) {
+    font_edit_roundtrip(cx, drawing::FontFamily::Other(999), Some(1.3));
 }
 
 #[gpui::test]

@@ -83,7 +83,7 @@ fn text_baseline_matches_official_metrics_independent_of_fallback_and_zoom(
         for (family, height, offset) in [
             (drawing::FontFamily::Helvetica, 1.25, 1106. / 4096.),
             (drawing::FontFamily::Cascadia, 1.2, 1420. / 4096.),
-            (drawing::FontFamily::Excalifont, 1.25, 1106. / 4096.),
+            (drawing::FontFamily::Excalifont, 1.25, 512. / 2000.),
         ] {
             for size in [16., 20., 32.] {
                 for zoom in [0.5, 1., 2.] {
@@ -456,6 +456,41 @@ fn draw(visual: &mut VisualTestContext, tool: &str, from: [f32; 2], to: [f32; 2]
         origin + point(px(from[0]), px(from[1])),
         origin + point(px(to[0]), px(to[1])),
     );
+}
+
+#[gpui::test]
+fn locked_units_survive_pointer_and_select_all_edits(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    let mut scene = drawing::Scene::default();
+    for i in 0..3 {
+        let mut e = drawing::Element::new(
+            format!("shape-{i}"),
+            drawing::Geometry {
+                x: 300. + i as f64 * 150.,
+                y: 200.,
+                width: 100.,
+                height: 100.,
+            },
+            ElementKind::Rectangle,
+        );
+        e.attributes.locked = i == 0;
+        if i < 2 {
+            e.group_ids.push("group".into());
+        }
+        scene.elements.push(e);
+    }
+    editor.update(visual, |e, cx| {
+        e.document = drawing::Document::new(scene);
+        assert!(e.selection_hit([300., 200.], true).is_none());
+        assert!(e.selection_hit([450., 200.], true).is_none());
+        cx.notify();
+    });
+    visual.simulate_keystrokes("ctrl-a delete");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.scene().elements.len(), 2);
+        assert!(e.scene().elements[0].attributes.locked);
+        assert_eq!(e.scene().elements[1].id, "shape-1");
+    });
 }
 
 #[gpui::test]

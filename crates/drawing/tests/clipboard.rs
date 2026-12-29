@@ -33,7 +33,7 @@ fn official_envelope_without_files_and_native_roundtrip() {
 }
 
 #[test]
-fn selection_detaches_external_references_only() {
+fn selection_detaches_external_references_and_discards_stale_reverse_records() {
     let mut value = payload();
     let element = &mut value["elements"][0];
     element["frameId"] = json!("unselected-frame");
@@ -41,16 +41,21 @@ fn selection_detaches_external_references_only() {
     let scene = decode(&value).unwrap();
     assert!(scene.elements[0].attributes.frame_id.is_none());
     value["elements"][0]["boundElements"] = json!([{"id": scene.elements[1].id, "type": "arrow"}]);
-    assert!(decode(&value).is_err());
+    assert_eq!(decode(&value).unwrap(), scene);
 }
 
 #[test]
-fn unsupported_and_malformed_payloads_fail_without_lossy_fallback() {
+fn clipboard_accepts_transport_extensions_but_checks_structure_and_explicit_budgets() {
     let mut value = payload();
     value["elements"][0]["fillStyle"] = json!("zigzag");
-    assert!(decode(&value).is_err());
+    assert_eq!(
+        decode(&value).unwrap().elements[0].style.fill_style,
+        drawing::FillStyle::Zigzag
+    );
     value = payload();
     value["futureField"] = json!(true);
+    assert_eq!(decode(&value).unwrap(), decode(&payload()).unwrap());
+    value["elements"][0]["type"] = json!("unknown-shape");
     assert!(decode(&value).is_err());
     assert!(
         excalidraw::decode_clipboard(

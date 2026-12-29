@@ -261,8 +261,7 @@ fn overlapping_objects_do_not_split_a_group_or_separate_fill_from_its_owner() {
 
 #[test]
 fn full_budget_fill_from_open_lines_survives_save_copy_and_reopen() {
-    // All teeth are wider than the simplification tolerance. No single
-    // input line exceeds its own smaller point budget.
+    // All teeth are wider than the simplification tolerance.
     let mut ring: Vec<_> = (0..1533)
         .map(|i| [f64::from(i) * 4., f64::from(i % 2) * 8.])
         .collect();
@@ -278,7 +277,7 @@ fn full_budget_fill_from_open_lines_survives_save_copy_and_reopen() {
     let paint = scene.elements.iter().find(|e| e.id == "paint").unwrap();
     assert!(linear::is_polygon(paint));
     assert_eq!(paint.points().unwrap().len(), 1536);
-    assert!(!linear::can_toggle_polygon(paint));
+    assert!(linear::can_toggle_polygon(paint));
     let bytes = excalidraw::encode_clipboard(&scene, Limits::default()).unwrap();
     assert_eq!(
         excalidraw::decode_clipboard(&bytes, Limits::default())
@@ -296,10 +295,10 @@ fn full_budget_fill_from_open_lines_survives_save_copy_and_reopen() {
 
     let paint = scene.elements.iter_mut().find(|e| e.id == "paint").unwrap();
     linear::set_polygon(paint, false);
-    assert!(linear::is_polygon(paint));
+    assert!(!linear::is_polygon(paint));
     ring.insert(1, [2., 1.]);
     linear::set_vertices(paint, &ring);
-    assert!(drawing::validate(&scene, Limits::default()).is_err());
+    drawing::validate(&scene, Limits::default()).unwrap();
 }
 
 #[test]

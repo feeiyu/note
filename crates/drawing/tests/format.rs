@@ -136,14 +136,20 @@ fn current_official_exports_normalize_only_inert_fields_and_preserve_creation_ti
     );
 
     value["appState"]["lockedMultiSelections"] = json!({"selection": ["basic-rectangle"]});
-    unsupported(&value, "lockedMultiSelections");
+    assert_eq!(
+        decode(&value).unwrap().extra_app_state["lockedMultiSelections"],
+        value["appState"]["lockedMultiSelections"]
+    );
     value["appState"]["lockedMultiSelections"] = json!({});
     let mut unsupported_scene = value.clone();
     unsupported_scene["elements"][1]["arc"] = json!({"startAngle": 0, "endAngle": 1});
     unsupported(&unsupported_scene, "arc");
     unsupported_scene["elements"][1]["arc"] = Value::Null;
     unsupported_scene["elements"][3]["baseFontSize"] = json!(20);
-    unsupported(&unsupported_scene, "baseFontSize");
+    let restored = decode(&unsupported_scene).unwrap();
+    assert!(
+        matches!(&restored.elements[3].kind, ElementKind::Text(t) if t.options.base_font_size == Some(20.))
+    );
     for created in [
         json!(-1),
         json!(1.5),
@@ -212,62 +218,52 @@ fn duplicate_json_keys_at_any_depth_are_rejected() {
 
 #[test]
 fn envelope_missing_wrong_and_future_fields_do_not_become_empty_scenes() {
-    for field in ["type", "version", "source", "elements", "appState", "files"] {
+    for field in ["type", "elements"] {
         let mut value = fixture();
         value.as_object_mut().unwrap().remove(field);
         invalid(&value, field);
     }
-    for (field, content) in [
-        ("type", json!("excalidrawlib")),
-        ("version", json!(3)),
-        ("newFeature", json!({})),
-    ] {
+    for (field, content) in [("type", json!("excalidrawlib")), ("version", json!(3))] {
         let mut value = fixture();
         value[field] = content;
         unsupported(&value, field);
     }
     let mut value = fixture();
     value["files"] = json!({"image": {}});
-    invalid(&value, "files.id");
+    assert_eq!(decode(&value).unwrap().files["image"], json!({}));
     value = fixture();
     value["elements"] = Value::Null;
     invalid(&value, "elements");
     value = fixture();
     value["appState"]["newFeature"] = json!(false);
-    unsupported(&value, "newFeature");
+    assert_eq!(decode(&value).unwrap().extra_app_state["newFeature"], false);
     value = fixture();
     value["appState"]["gridModeEnabled"] = json!(true);
-    unsupported(&value, "gridModeEnabled");
+    assert_eq!(
+        decode(&value).unwrap().settings.grid_mode_enabled,
+        Some(true)
+    );
     value = fixture();
     value["appState"]["gridSize"] = json!(0);
-    invalid(&value, "gridSize");
+    assert_eq!(decode(&value).unwrap().settings.grid_size, None);
 }
 
 #[test]
 fn unknown_types_fields_and_unsupported_styles_fail_closed() {
     for (field, content) in [
         ("type", json!("future-element")),
-        ("customData", json!({"keepMe": true})),
-        ("roundness", json!({"type": 99})),
-        ("fillStyle", json!("zigzag")),
-        ("roughness", json!(-1)),
-        ("locked", json!(true)),
         ("isDeleted", json!(true)),
-        ("link", json!("javascript:alert(1)")),
         ("strokeColor", json!("var(--color)")),
     ] {
         let mut value = fixture();
         value["elements"][0][field] = content;
         unsupported(&value, field);
     }
-    let mut value = fixture();
-    value["elements"][5]["elbowed"] = json!(true);
-    invalid(&value, "points");
 }
 
 #[test]
 fn missing_fields_and_type_mismatches_identify_the_element() {
-    for field in ["id", "type", "width", "strokeColor", "version", "opacity"] {
+    for field in ["id", "type", "width"] {
         let mut value = fixture();
         value["elements"][1].as_object_mut().unwrap().remove(field);
         invalid(&value, &format!("elements[1].{field}"));
@@ -276,7 +272,7 @@ fn missing_fields_and_type_mismatches_identify_the_element() {
         ("width", json!("100")),
         ("seed", json!(-1)),
         ("version", json!(1.5)),
-        ("opacity", json!(256)),
+        ("opacity", json!("100")),
     ] {
         let mut value = fixture();
         value["elements"][0][field] = content;
@@ -285,7 +281,7 @@ fn missing_fields_and_type_mismatches_identify_the_element() {
 }
 
 #[test]
-fn duplicate_ids_and_dangling_references_are_invalid_not_silently_repaired() {
+fn duplicate_ids_are_rejected_but_missing_targets_are_detached() {
     let mut value = fixture();
     value["elements"][1]["id"] = value["elements"][0]["id"].clone();
     invalid(&value, "elements[1].id");
@@ -310,12 +306,15 @@ fn duplicate_ids_and_dangling_references_are_invalid_not_silently_repaired() {
     ] {
         let mut value = fixture();
         value["elements"][element][field] = content;
-        invalid(&value, field);
+        let restored = decode(&value).unwrap();
+        let saved = excalidraw::encode(&restored, Limits::default()).unwrap();
+        assert!(!String::from_utf8_lossy(&saved).contains("missing"));
+        assert_eq!(restored.elements.len(), 6);
     }
 }
 
 #[test]
-fn one_sided_bindings_are_rejected() {
+fn valid_forward_bindings_are_authoritative() {
     for (element, field, content) in [
         (
             0,
@@ -331,7 +330,17 @@ fn one_sided_bindings_are_rejected() {
     ] {
         let mut value = fixture();
         value["elements"][element][field] = content;
-        assert!(decode(&value).is_err(), "{field}");
+        let scene = decode(&value).unwrap();
+        let saved: Value =
+            serde_json::from_slice(&excalidraw::encode(&scene, Limits::default()).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["elements"][0]["boundElements"]
+                .as_array()
+                .unwrap()
+                .len(),
+            usize::from(field != "boundElements")
+        );
     }
 }
 
@@ -339,13 +348,8 @@ fn one_sided_bindings_are_rejected() {
 fn invalid_numeric_geometry_and_metadata_are_rejected_on_input_and_output() {
     for (field, content) in [
         ("x", json!(1_000_001)),
-        ("height", json!(-1)),
-        ("width", json!(0)),
-        ("opacity", json!(101)),
-        ("strokeWidth", json!(0)),
-        ("version", json!(0)),
-        ("seed", json!(2147483648u64)),
-        ("versionNonce", json!(2147483648u64)),
+        ("seed", json!(4294967296u64)),
+        ("versionNonce", json!(4294967296u64)),
         ("updated", json!(9007199254740992u64)),
     ] {
         let mut value = fixture();
@@ -363,23 +367,34 @@ fn invalid_numeric_geometry_and_metadata_are_rejected_on_input_and_output() {
 }
 
 #[test]
-fn linear_points_are_checked_not_silently_normalized() {
+fn linear_points_are_normalized_but_malformed_vertices_fail() {
     for points in [json!([[1, 0], [160, 80]]), json!([[0, 0], [160, 81]])] {
         let mut value = fixture();
         value["elements"][4]["points"] = points;
-        invalid(&value, "points");
+        let scene = decode(&value).unwrap();
+        let line = &scene.elements[4];
+        assert_eq!(line.points().unwrap()[0], [0., 0.]);
+        assert_eq!(
+            line.geometry.height,
+            drawing::linear::point_bounds(line.points().unwrap()).height
+        );
     }
     for points in [json!([]), json!([[0, 0]])] {
         let mut value = fixture();
         value["elements"][4]["points"] = points;
-        invalid(&value, "points");
+        let scene = decode(&value).unwrap();
+        assert_eq!(scene.elements[4].points().unwrap(), [[0., 0.], [160., 80.]]);
     }
     let mut value = fixture();
     value["elements"][4]["points"] = json!([[0, 0], [160]]);
     invalid(&value, "points");
     value = fixture();
     value["elements"][5]["endArrowhead"] = json!("unknown-head");
-    unsupported(&value, "endArrowhead");
+    let saved = excalidraw::encode(&decode(&value).unwrap(), Limits::default()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap()["elements"][5]["endArrowhead"],
+        "unknown-head"
+    );
 }
 
 #[test]
@@ -407,20 +422,31 @@ fn fixed_width_text_keeps_its_width_and_soft_wraps() {
 }
 
 #[test]
-fn text_subset_and_utf8_budget_are_explicit() {
+fn text_preserves_fonts_and_wrapping_and_normalizes_input() {
     for (field, content) in [
         ("fontFamily", json!(999)),
         ("originalText", json!("different")),
     ] {
         let mut value = fixture();
         value["elements"][3][field] = content;
-        unsupported(&value, field);
+        let scene = decode(&value).unwrap();
+        let saved: Value =
+            serde_json::from_slice(&excalidraw::encode(&scene, Limits::default()).unwrap())
+                .unwrap();
+        assert_eq!(saved["elements"][3][field], value["elements"][3][field]);
     }
     for text in ["", " \n ", "abc\tdef", "abc\r\ndef"] {
         let mut value = fixture();
         value["elements"][3]["text"] = json!(text);
         value["elements"][3]["originalText"] = json!(text);
-        assert!(decode(&value).is_err());
+        if text.is_empty() {
+            assert_eq!(decode(&value).unwrap().elements.len(), 5);
+        } else {
+            let scene = decode(&value).unwrap();
+            assert!(
+                matches!(&scene.elements[3].kind, ElementKind::Text(t) if t.text == drawing::Text::normalize_input(text))
+            );
+        }
     }
     for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
         let mut scene = scene();
@@ -486,7 +512,10 @@ fn legacy_committed_points_are_metadata_not_geometry_and_survive_exports() {
     }
     let mut value = fixture();
     value["elements"][0]["lastCommittedPoint"] = json!([1, 2]);
-    unsupported(&value, "lastCommittedPoint");
+    assert_eq!(
+        decode(&value).unwrap().elements[0].attributes.extra_fields["lastCommittedPoint"],
+        json!([1, 2])
+    );
 }
 
 #[test]
@@ -529,21 +558,32 @@ fn font_identity_and_family_specific_line_height_round_trip() {
         }
         for spacing in [0., -1., 1e100] {
             value["elements"][3]["lineHeight"] = json!(spacing);
-            invalid(&value, "lineHeight");
+            let scene = decode(&value).unwrap();
+            assert!(
+                matches!(&scene.elements[3].kind,ElementKind::Text(t) if t.line_height()==family.line_height())
+            );
         }
     }
 }
 
 #[test]
-fn indices_must_be_valid_unique_and_consistent_with_array_order() {
+fn invalid_or_mixed_indices_are_cleared_without_changing_array_order() {
     for index in ["", "a", "a!", "a00", "A00000000000000000000000000", "a1"] {
         let mut value = fixture();
         value["elements"][0]["index"] = json!(index);
-        invalid(&value, "index");
+        let scene = decode(&value).unwrap();
+        assert!(scene.elements.iter().all(|e| e.metadata.index.is_none()));
+        assert_eq!(scene.elements[0].id, "basic-rectangle");
     }
     let mut value = fixture();
     value["elements"][0]["index"] = Value::Null;
-    invalid(&value, "index");
+    assert!(
+        decode(&value)
+            .unwrap()
+            .elements
+            .iter()
+            .all(|e| e.metadata.index.is_none())
+    );
     value = fixture();
     value["elements"][0]["index"] = json!("a0V");
     assert!(decode(&value).is_ok());
@@ -631,7 +671,7 @@ fn all_resource_budgets_apply_to_decode_and_encode() {
 }
 
 #[test]
-fn total_text_budget_covers_multiple_elements_and_long_identifiers_are_bounded() {
+fn explicit_text_budget_covers_multiple_elements_and_long_ids_are_accepted() {
     let mut scene = scene();
     let text_len = match &scene.elements[3].kind {
         ElementKind::Text(text) => text.text.len(),
@@ -647,8 +687,5 @@ fn total_text_budget_covers_multiple_elements_and_long_identifiers_are_bounded()
     };
     assert!(matches!(validate(&scene, limits), Err(Error::Limit { .. })));
     scene.elements[0].id = "a".repeat(129);
-    assert!(matches!(
-        validate(&scene, Limits::default()),
-        Err(Error::Limit { .. })
-    ));
+    validate(&scene, Limits::default()).unwrap();
 }

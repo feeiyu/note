@@ -143,10 +143,10 @@ pub fn hatch_paths(element: &Element) -> Vec<Vec<Point>> {
     if crate::color::is_transparent(&element.style.background_color)
         || !matches!(
             element.style.fill_style,
-            FillStyle::Hachure | FillStyle::CrossHatch
+            FillStyle::Hachure | FillStyle::CrossHatch | FillStyle::Zigzag
         )
         || !(element.is_shape()
-            || matches!(element.kind, ElementKind::Embeddable)
+            || element.is_embed()
             || crate::linear::is_loop(element)
             || crate::freehand::is_loop(element))
     {
@@ -199,6 +199,19 @@ pub fn hatch_paths(element: &Element) -> Vec<Vec<Point>> {
             }
             intersections.sort_by(f64::total_cmp);
             for pair in intersections.as_chunks::<2>().0 {
+                if element.style.fill_style == FillStyle::Zigzag {
+                    // Rough.js zigzag: two offset starts converge on each
+                    // hatch endpoint. Bound the spread on very short chords.
+                    let spread = (gap / 2.).min((pair[1] - pair[0]) / 2.);
+                    let end = rotate_point([pair[1], y], pivot, angle);
+                    for dy in [-spread, spread] {
+                        result.push(vec![
+                            rotate_point([pair[0] + spread, y + dy], pivot, angle),
+                            end,
+                        ]);
+                    }
+                    continue;
+                }
                 result.push(vec![
                     rotate_point([pair[0], y], pivot, angle),
                     rotate_point([pair[1], y], pivot, angle),
@@ -258,6 +271,7 @@ fn outline_with_roundness(element: &Element, rounded: bool) -> Vec<Point> {
             element.kind,
             ElementKind::Rectangle
                 | ElementKind::Embeddable
+                | ElementKind::Iframe
                 | ElementKind::Diamond
                 | ElementKind::StickyNote { .. }
                 | ElementKind::Image(_)
@@ -334,15 +348,16 @@ pub fn stroke_paths(vertices: &[Point], style: StrokeStyle, width: f64) -> Vec<V
 pub fn arrowhead_paths(head: [Point; 3], style: StrokeStyle, width: f64) -> Vec<Vec<Point>> {
     [head[0], head[2]]
         .into_iter()
-        .flat_map(|outer| {
-            let wing = [outer, head[1]];
-            if style == StrokeStyle::Dotted {
-                dashed_paths(&wing, [1.5, 4. + width])
-            } else {
-                vec![wing.to_vec()]
-            }
-        })
+        .flat_map(|outer| arrowhead_wing(&[outer, head[1]], style, width))
         .collect()
+}
+
+pub fn arrowhead_wing(wing: &[Point], style: StrokeStyle, width: f64) -> Vec<Vec<Point>> {
+    if style == StrokeStyle::Dotted {
+        dashed_paths(wing, [1.5, 4. + width])
+    } else {
+        vec![wing.to_vec()]
+    }
 }
 
 fn dashed_paths(vertices: &[Point], pattern: [f64; 2]) -> Vec<Vec<Point>> {
@@ -401,9 +416,7 @@ pub fn arrowhead(element: &Element) -> Option<[Point; 3]> {
 }
 
 pub fn arrowhead_at(element: &Element, start: bool) -> Option<[Point; 3]> {
-    let ElementKind::Arrow { heads, .. } = element.kind else {
-        return None;
-    };
+    let heads = element.heads()?;
     if (if start { heads.start } else { heads.end }) != crate::Arrowhead::Arrow {
         return None;
     }
@@ -506,7 +519,10 @@ pub fn hit_with_interior(
     if crate::color::is_transparent(&element.style.background_color)
         && !matches!(
             element.kind,
-            ElementKind::Image(_) | ElementKind::Embeddable | ElementKind::StickyNote { .. }
+            ElementKind::Image(_)
+                | ElementKind::Embeddable
+                | ElementKind::Iframe
+                | ElementKind::StickyNote { .. }
         )
         && !(include_interior && (element.is_shape() || crate::linear::is_loop(element)))
     {
@@ -540,6 +556,12 @@ pub fn union<'a>(elements: impl Iterator<Item = &'a Element>) -> Option<Geometry
             height: (a.y + a.height).max(b.y + b.height) - y,
         }
     })
+}
+
+/// Moving a whole object does not change local vertices or layout metrics.
+pub fn translate(element: &mut Element, offset: Point) {
+    element.geometry.x += offset[0];
+    element.geometry.y += offset[1];
 }
 
 /// Positive scale about the selection bounds. Linear endpoint signs are retained.

@@ -22,7 +22,7 @@ impl DrawingEditor {
             element.id.clone(),
             element.attributes.link.clone().unwrap_or_default(),
         );
-        let mode = if matches!(element.kind, ElementKind::Embeddable) {
+        let mode = if element.is_embed() {
             property_input::InputMode::Embed
         } else {
             property_input::InputMode::Url
@@ -56,7 +56,7 @@ impl DrawingEditor {
             .find(|e| self.selected.contains(&e.id))
             && let Some(link) = element.attributes.link.as_deref()
         {
-            if matches!(element.kind, ElementKind::Embeddable) {
+            if element.is_embed() {
                 if let Ok(url) = drawing::links::web_url(link) {
                     cx.open_url(url.as_str());
                 }

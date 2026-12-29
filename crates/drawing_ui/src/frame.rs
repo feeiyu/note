@@ -26,7 +26,7 @@ pub(crate) fn screen_bounds(
 }
 
 fn title(frame: &Element) -> Option<&str> {
-    let ElementKind::Frame { name } = &frame.kind else {
+    let (ElementKind::Frame { name } | ElementKind::MagicFrame { name }) = &frame.kind else {
         return None;
     };
     name.as_deref().filter(|name| !name.trim().is_empty())
@@ -85,6 +85,7 @@ pub(crate) fn paint(
     let Some(value) = title(frame) else {
         return;
     };
+    let value = value.replace(char::is_control, " ");
     let color = if theme::theme(cx).is_dark {
         0xb5b5b5
     } else {
@@ -96,7 +97,7 @@ pub(crate) fn paint(
     );
     window.with_content_mask(Some(ContentMask { bounds: title }), |window| {
         let line = render::shape(
-            value,
+            &value,
             drawing::FontFamily::Helvetica,
             14.,
             rgb(color).into(),
@@ -155,14 +156,17 @@ impl DrawingEditor {
     pub(crate) fn edit_frame_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Element {
             id,
-            kind: ElementKind::Frame { name },
+            kind: ElementKind::Frame { name } | ElementKind::MagicFrame { name },
             ..
         }) = self.single_frame()
         else {
             return;
         };
         let id = id.clone();
-        let value = name.clone().unwrap_or_default();
+        let value = name
+            .as_deref()
+            .unwrap_or_default()
+            .replace(char::is_control, " ");
         self.clear_popup(cx);
         self.cancel_gesture();
         self.popup = Some(Popup::FrameName(id));
@@ -179,7 +183,7 @@ impl DrawingEditor {
         }
         let mut scene = self.document.scene().clone();
         if let Some(Element {
-            kind: ElementKind::Frame { name },
+            kind: ElementKind::Frame { name } | ElementKind::MagicFrame { name },
             ..
         }) = scene.elements.iter_mut().find(|e| e.id == id)
         {

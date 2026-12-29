@@ -8,12 +8,17 @@ pub(crate) struct Suggestion<'a> {
     pub midpoints: Vec<[f64; 2]>,
     pub active: Option<[f64; 2]>,
     pointer: [f64; 2],
+    elbow: bool,
     mode: drawing::BindMode,
 }
 
 impl Suggestion<'_> {
     pub fn binding(&self) -> PointBinding {
-        let mut binding = relations::bind_to(self.target, self.active.unwrap_or(self.pointer));
+        let point = self.active.unwrap_or(self.pointer);
+        if self.elbow {
+            return relations::bind_elbow_to(self.target, point);
+        }
+        let mut binding = relations::bind_to(self.target, point);
         if let drawing::BindingAnchor::Fixed(anchor) = &mut binding.anchor {
             anchor.mode = self.mode;
         }
@@ -68,6 +73,7 @@ pub(crate) fn suggest(
         midpoints: Vec::new(),
         active: None,
         pointer,
+        elbow,
         mode,
     };
     if modifiers.shift || modifiers.alt {

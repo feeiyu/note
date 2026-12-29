@@ -117,7 +117,7 @@ impl DrawingEditor {
             scene.elements.push(element);
         }
         if arrow {
-            relations::sync(&mut scene);
+            relations::sync_after(self.document.scene(), &mut scene);
         }
         self.commit_prepared(scene, cx);
     }

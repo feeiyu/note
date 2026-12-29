@@ -91,7 +91,57 @@ fn clipboard_extract_duplicate_and_delete_keep_resources_consistent() {
 }
 
 #[test]
-fn invalid_remote_missing_and_unsupported_image_resources_are_rejected() {
+fn repeated_4k_pixels_are_not_an_import_or_save_budget() {
+    let mut output = Cursor::new(Vec::new());
+    image::RgbaImage::new(3840, 2160)
+        .write_to(&mut output, image::ImageFormat::Png)
+        .unwrap();
+    let data = images::ImageData::parse(output.into_inner()).unwrap();
+    let mut board = scene();
+    board.files["asset"] = data.resource("asset").unwrap();
+    for n in 1..=3 {
+        let mut copy = board.elements[0].clone();
+        copy.id = format!("image-{n}");
+        if n == 3 {
+            let ElementKind::Image(i) = &mut copy.kind else {
+                unreachable!()
+            };
+            i.file_id = Some("second".into());
+            let mut second = board.files["asset"].clone();
+            second["id"] = "second".into();
+            board.files.insert("second".into(), second);
+        }
+        board.elements.push(copy);
+    }
+    let limits = Limits::default();
+    let bytes = drawing::excalidraw::encode(&board, limits).unwrap();
+    assert_eq!(drawing::excalidraw::decode(&bytes, limits).unwrap(), board);
+}
+
+#[test]
+fn oversized_images_roundtrip_without_becoming_decode_jobs_on_import() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut wide = Cursor::new(Vec::new());
+    image::RgbaImage::new(8193, 1)
+        .write_to(&mut wide, image::ImageFormat::Png)
+        .unwrap();
+    for data in [wide.into_inner(), vec![0; images::MAX_IMAGE_BYTES + 1]] {
+        let mut board = scene();
+        board.files["asset"]["dataURL"] =
+            format!("data:image/png;base64,{}", STANDARD.encode(data)).into();
+        let limits = Limits::default();
+        let bytes = drawing::excalidraw::encode_clipboard(&board, limits).unwrap();
+        let restored = drawing::excalidraw::decode_clipboard(&bytes, limits).unwrap();
+        assert_eq!(restored.files, board.files);
+        assert!(matches!(
+            images::ImageData::from_resource(&restored.files["asset"]),
+            Err(drawing::Error::Limit { .. })
+        ));
+    }
+}
+
+#[test]
+fn invalid_and_remote_rasters_fail_to_decode_without_blocking_scene_io() {
     let original = scene();
     for url in [
         "https://example.com/image.png",
@@ -100,11 +150,16 @@ fn invalid_remote_missing_and_unsupported_image_resources_are_rejected() {
     ] {
         let mut scene = original.clone();
         scene.files["asset"]["dataURL"] = url.into();
-        assert!(drawing::validate(&scene, Limits::default()).is_err());
+        assert!(images::ImageData::from_resource(&scene.files["asset"]).is_err());
+        let bytes = drawing::excalidraw::encode(&scene, Limits::default()).unwrap();
+        assert_eq!(
+            drawing::excalidraw::decode(&bytes, Limits::default()).unwrap(),
+            scene
+        );
     }
     let mut missing = original.clone();
     missing.files.clear();
-    assert!(drawing::validate(&missing, Limits::default()).is_err());
+    drawing::validate(&missing, Limits::default()).unwrap();
     let mut flipped = original.clone();
     let ElementKind::Image(image) = &mut flipped.elements[0].kind else {
         panic!()
@@ -113,7 +168,8 @@ fn invalid_remote_missing_and_unsupported_image_resources_are_rejected() {
     assert!(drawing::validate(&flipped, Limits::default()).is_err());
     let mut wrong_mime = original.clone();
     wrong_mime.files["asset"]["mimeType"] = "image/jpeg".into();
-    assert!(drawing::validate(&wrong_mime, Limits::default()).is_err());
+    drawing::validate(&wrong_mime, Limits::default()).unwrap();
+    assert!(images::ImageData::from_resource(&wrong_mime.files["asset"]).is_err());
     assert!(images::ImageData::parse(b"not an image".as_slice()).is_err());
     assert!(
         drawing::validate(
@@ -302,7 +358,7 @@ fn crop_pan_keeps_frame_fixed_and_inert_official_image_styles_are_preserved() {
 }
 
 #[test]
-fn links_on_non_image_elements_roundtrip_and_cannot_exceed_the_file_budget() {
+fn links_on_non_image_elements_roundtrip_beyond_eight_mib() {
     let mut scene = scene();
     scene.files.clear();
     scene.elements[0].kind = ElementKind::Rectangle;
@@ -319,7 +375,12 @@ fn links_on_non_image_elements_roundtrip_and_cannot_exceed_the_file_budget() {
         scene.elements.push(element.clone());
     }
     let mut document = drawing::Document::new(Scene::default());
-    assert!(document.commit(scene).is_err());
-    assert!(document.scene().elements.is_empty());
-    assert!(!document.can_undo());
+    assert!(document.commit(scene).unwrap());
+    let bytes = drawing::excalidraw::encode(document.scene(), Limits::default()).unwrap();
+    assert!(bytes.len() > 8 * 1024 * 1024);
+    assert_eq!(
+        &drawing::excalidraw::decode(&bytes, Limits::default()).unwrap(),
+        document.scene()
+    );
+    assert!(document.can_undo());
 }

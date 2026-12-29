@@ -1,7 +1,5 @@
-//! Bounded freehand samples and a shared pressure-aware outline for paint/hits.
+//! Freehand samples and a shared pressure-aware outline for paint/hits.
 use crate::{Element, ElementKind, FreeDraw, Geometry, StrokeOptions, StrokeVariability};
-
-pub const MAX_POINTS: usize = 16_384;
 
 pub fn element(id: String, points: &[[f64; 2]]) -> Element {
     let start = points[0];

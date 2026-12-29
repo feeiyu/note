@@ -10,6 +10,7 @@ serde.workspace = true
 serde_json.workspace = true
 # Native fractional scene coordinates must survive official JSON round-trips.
 serde_json.features = ["float_roundtrip"]
+svgtypes.workspace = true
 tempfile.workspace = true
 lz-str.workspace = true
 base64.workspace = true

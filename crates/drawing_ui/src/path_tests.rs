@@ -40,6 +40,148 @@ fn check_roundtrip(editor: &Entity<DrawingEditor>, visual: &VisualTestContext) {
 }
 
 #[gpui::test]
+fn bound_web_paste_duplicate_and_move_only_translate_the_graph(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    // Reduced from a web clipboard: the exit is below a wide node, only
+    // 12 units from a pinned turn. A center ray would exit to the right.
+    let payload = serde_json::json!({"type":"excalidraw/clipboard", "elements":[
+        {"id":"a","type":"rectangle","x":0,"y":0,"width":223,"height":76,"seed":910740377,
+         "boundElements":[{"type":"arrow","id":"edge"}]},
+        {"id":"b","type":"rectangle","x":186.7,"y":179,"width":222.52,"height":76,"seed":838564185,
+         "boundElements":[{"type":"arrow","id":"edge"}]},
+        {"id":"edge","type":"arrow","x":171,"y":82,"width":126.982252,"height":91,
+         "seed":1044127065,"elbowed":true,"endArrowhead":"arrow",
+         "points":[[0,0],[0,12],[126.982252,12],[126.982252,91]],
+         "startBinding":{"elementId":"a","fixedPoint":[0.766816143497758,1.0789473684210527],"mode":"orbit"},
+         "endBinding":{"elementId":"b","fixedPoint":[0.5001,-0.07894736842105263],"mode":"orbit"},
+         "fixedSegments":[{"index":2,"start":[0,12],"end":[126.982252,12]}],
+         "boundElements":[{"type":"text","id":"caption"}]},
+        // A small imported layout offset makes even a label-only reflow detectable.
+        {"id":"caption","type":"text","x":257.982252,"y":115.5,"width":80,"height":25,
+         "seed":56691257,"text":"控制请求","containerId":"edge","fontFamily":5,
+         "labelPosition":0.7912674101559424,"textAlign":"center","verticalAlign":"middle"}
+    ]}).to_string();
+    let source =
+        drawing::excalidraw::decode_clipboard(payload.as_bytes(), Limits::default()).unwrap();
+    let check = |elements: &[Element]| {
+        assert_eq!(elements.len(), 4);
+        let offset = [elements[0].geometry.x, elements[0].geometry.y];
+        for (old, new) in source.elements.iter().zip(elements) {
+            assert_ne!(new.id, old.id);
+            assert_eq!(old.metadata.seed, new.metadata.seed);
+            assert!((old.geometry.x + offset[0] - new.geometry.x).abs() < 1e-8);
+            assert!((old.geometry.y + offset[1] - new.geometry.y).abs() < 1e-8);
+            assert_eq!(old.points(), new.points());
+        }
+        let ElementKind::Arrow {
+            start_binding,
+            end_binding,
+            elbow,
+            ..
+        } = &elements[2].kind
+        else {
+            panic!()
+        };
+        assert_eq!(start_binding.as_ref().unwrap().element_id, elements[0].id);
+        assert_eq!(end_binding.as_ref().unwrap().element_id, elements[1].id);
+        assert_eq!(elements[3].container_id(), Some(elements[2].id.as_str()));
+        assert_eq!(
+            elbow.as_ref().unwrap().fixed_segments.as_ref().unwrap()[0].index,
+            2
+        );
+    };
+    visual.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(payload)));
+    visual.simulate_mouse_move(
+        screen(&editor, visual, [650., 400.]),
+        None,
+        Default::default(),
+    );
+    visual.simulate_keystrokes("ctrl-v");
+    let origin = editor.read_with(visual, |e, _| {
+        check(&e.scene().elements);
+        let a = &e.scene().elements[0].geometry;
+        [a.x, a.y]
+    });
+    visual.simulate_keystrokes("right");
+    editor.read_with(visual, |e, _| {
+        check(&e.scene().elements);
+        assert_eq!(e.scene().elements[0].geometry.x, origin[0] + 1.);
+    });
+    let start = screen(&editor, visual, [origin[0] + 80., origin[1] + 40.]);
+    drag(visual, start, start + point(px(37.), px(23.)));
+    editor.read_with(visual, |e, _| {
+        check(&e.scene().elements);
+        assert_eq!(e.scene().elements[0].geometry.y, origin[1] + 23.);
+    });
+    visual.simulate_keystrokes("ctrl-d ctrl-c ctrl-v");
+    editor.read_with(visual, |e, _| {
+        assert_eq!(e.scene().elements.len(), 12);
+        for group in e.scene().elements.chunks(4) {
+            check(group);
+        }
+    });
+    check_roundtrip(&editor, visual);
+}
+
+#[gpui::test]
+fn paste_web_elbows_with_fractional_coordinates_and_diagonal_segments(cx: &mut TestAppContext) {
+    let (editor, visual) = open(cx);
+    let mut elements: Vec<_> = (0..6)
+        .map(|i| {
+            serde_json::json!({
+                "id": format!("box-{i}"), "type":"rectangle", "x":i*50,"y":0,"width":30,"height":20
+            })
+        })
+        .collect();
+    elements.push(serde_json::json!({
+        "type":"arrow","id":"fractional","x":10,"y":50,"width":180,"height":80,
+        "elbowed":true,"points":[[0,0],[70,0.2],[70.5,80],[180,80]],
+        "fixedSegments":[{"index":2,"start":[70,0],"end":[70,80]}],
+        "endArrowhead":"arrow","startIsSpecial":true
+    }));
+    elements.push(serde_json::json!({
+        "type":"arrow","id":"diagonal","x":10,"y":150,"width":180,"height":80,
+        "elbowed":true,"points":[[0,0],[180,80]],"endArrowhead":"arrow"
+    }));
+    let payload = serde_json::json!({"type":"excalidraw/clipboard","elements":elements});
+    visual.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(payload.to_string()))
+    });
+    visual.simulate_keystrokes("ctrl-v");
+    editor.read_with(visual, |e, _| {
+        assert!(e.error.is_none(), "{:?}", e.error);
+        assert_eq!(e.scene().elements.len(), 8);
+        let mut arrow = e.scene().elements[6].clone();
+        let ElementKind::Arrow {
+            points,
+            elbow: Some(routing),
+            ..
+        } = &arrow.kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            points.as_slice(),
+            [[0., 0.], [70., 0.2], [70.5, 80.], [180., 80.]]
+        );
+        assert_eq!(routing.start_is_special, Some(true));
+        assert_eq!(routing.fixed_segments.as_ref().unwrap()[0].end, points[2]);
+        linear::move_segment(&mut arrow, 2, [500., 200.]);
+        let points = linear::vertices(&arrow);
+        assert_eq!(points[1][0], 500.);
+        assert_eq!(points[2][0], 500.);
+        let repaired = &e.scene().elements[7];
+        assert_eq!(repaired.arrow_type(), ArrowType::Elbow);
+        assert_eq!(repaired.points().unwrap().len(), 3);
+    });
+    check_roundtrip(&editor, visual);
+    visual.simulate_keystrokes("ctrl-z");
+    editor.read_with(visual, |e, _| assert!(e.scene().elements.is_empty()));
+    visual.simulate_keystrokes("ctrl-shift-z");
+    check_roundtrip(&editor, visual);
+}
+
+#[gpui::test]
 fn polygon_toggle_fill_vertex_edit_and_history(cx: &mut TestAppContext) {
     let (editor, visual) = open(cx);
     button(visual, "drawing-tool-line");
@@ -110,10 +252,10 @@ fn polygon_toggle_fill_vertex_edit_and_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn large_polygon_can_insert_up_to_its_budget_and_still_move_the_seam(cx: &mut TestAppContext) {
+fn large_polygon_can_insert_beyond_the_bucket_budget_and_move_the_seam(cx: &mut TestAppContext) {
     let (editor, visual) = open(cx);
     let mut points = vec![[400., 200.], [800., 200.], [800., 500.]];
-    let count = linear::MAX_POLYGON_POINTS - 5;
+    let count = linear::MAX_POLYGON_POINTS - 4;
     points.extend((0..count).map(|i| {
         [
             800. - 400. * (i + 1) as f64 / count as f64,
@@ -141,13 +283,12 @@ fn large_polygon_can_insert_up_to_its_budget_and_still_move_the_seam(cx: &mut Te
         cx.notify();
     });
     visual.simulate_keystrokes("ctrl-a enter");
-    assert!(visual.debug_bounds("drawing-polygon").is_none());
     let insert = control(&editor, visual, Control::Insert(1));
     drag(visual, insert, insert + point(px(0.), px(30.)));
     editor.read_with(visual, |e, _| {
-        assert_eq!(e.scene().elements[0].points().unwrap().len(), 1536);
+        assert_eq!(e.scene().elements[0].points().unwrap().len(), 1537);
         assert!(
-            !e.selection_frame()
+            e.selection_frame()
                 .unwrap()
                 .controls(e.viewport.zoom)
                 .iter()

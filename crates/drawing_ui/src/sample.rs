@@ -166,7 +166,7 @@ impl DrawingEditor {
                         sample.text(e, opacity, &mut self.rotated_text, window);
                     }
                 }
-                ElementKind::Frame { .. } => {
+                ElementKind::Frame { .. } | ElementKind::MagicFrame { .. } => {
                     if geometry::contains(&rect, point) {
                         let width = 2. / self.viewport.zoom.max(1.);
                         let mut border = geometry::outline(e);

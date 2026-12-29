@@ -150,6 +150,7 @@ impl DrawingEditor {
     }
 
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        render::register_fonts(cx);
         init_shortcuts(cx);
         let focus = cx.focus_handle();
         let subscription = cx.on_focus_out(&focus, window, |this, _, window, cx| {

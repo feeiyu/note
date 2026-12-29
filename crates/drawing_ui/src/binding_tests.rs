@@ -80,10 +80,19 @@ fn binding_hints_follow_shape_rotation_roundness_zoom_and_arrow_type() {
                         assert_eq!(suggestion.target.id, "target");
                         assert_eq!(suggestion.active, Some(right));
                         assert_eq!(suggestion.midpoints, points);
-                        assert_eq!(
-                            suggestion.binding(),
-                            relations::bind_to(&scene.elements[0], right)
-                        );
+                        let binding = suggestion.binding();
+                        if arrow_type == ArrowType::Elbow {
+                            let drawing::BindingAnchor::Fixed(anchor) = binding.anchor else {
+                                panic!()
+                            };
+                            assert!(
+                                (anchor.fixed_point[0] - (0.5 + (distance + 5.) / 160.)).abs()
+                                    < 1e-8
+                            );
+                            assert!((anchor.fixed_point[1] - 0.5).abs() < 1e-8);
+                        } else {
+                            assert_eq!(binding, relations::bind_to(&scene.elements[0], right));
+                        }
                         let inside = resolve(center, Modifiers::default()).unwrap();
                         assert!(inside.active.is_none());
                         assert_eq!(inside.midpoints, points);
