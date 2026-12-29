@@ -1,0 +1,11 @@
+--- a/gpui_platform_macos/src/platform.rs
++++ b/gpui_platform_macos/src/platform.rs
+@@ -216,7 +216,7 @@
+         let foreground_executor = ForegroundExecutor::new(Arc::new(AppleDispatcher::new()));
+
+         #[cfg(feature = "font-kit")]
+-        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
++        let text_system = Arc::new(crate::AppleTextSystem::new());
+
+         #[cfg(not(feature = "font-kit"))]
+         let text_system = {

@@ -1,0 +1,28 @@
+--- a/gpui_platform_macos/src/gpui_platform_macos.rs
++++ b/gpui_platform_macos/src/gpui_platform_macos.rs
+@@ -1,8 +1,4 @@
+-#![cfg(target_os = "macos")]
+-//! macOS platform implementation for GPUI.
+-//!
+-//! macOS screens have a y axis that goes up from the bottom of the screen and
+-//! an origin at the bottom left of the main display.
++// macOS platform implementation for GPUI.
+
+ mod display;
+ mod display_link;
+@@ -14,10 +10,12 @@
+
+ use gpui_platform_apple::metal_renderer as renderer;
+
+-/// The CoreText text system, for code that needs one without a [`MacPlatform`], which can only
+-/// be created on the main thread.
+ #[cfg(feature = "font-kit")]
+-pub use gpui_platform_apple::AppleTextSystem;
++mod open_type;
++#[cfg(feature = "font-kit")]
++mod text_system;
++#[cfg(feature = "font-kit")]
++pub use text_system::AppleTextSystem;
+
+ pub mod metal_renderer {
+     pub use gpui_platform_apple::metal_renderer::SurfaceBounds;

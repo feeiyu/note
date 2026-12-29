@@ -1,4 +1,4 @@
-use gpui::{Pixels, WrapBoundary, WrappedLine, WrappedLineLayout, px};
+use gpui::{LineLayout, Pixels, WrapBoundary, WrappedLine, WrappedLineLayout, px};
 use std::sync::Arc;
 use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
@@ -8,6 +8,61 @@ struct Stop {
     byte: usize,
     x: Pixels,
     boundary: WrapBoundary,
+}
+
+/// GPUI preserves the physical advances. Only prose needs an extra quarter
+/// em (the 14° shear across one em) at the exposed end of a synthetic span.
+/// Shift subsequent runs together, without changing the cached GPUI layout.
+pub(super) fn reserve_italics(line: &mut WrappedLine) {
+    let shaped = &line.unwrapped_layout;
+    if !shaped
+        .runs
+        .iter()
+        .any(|run| italic::is_synthetic(run.font_id))
+    {
+        return;
+    }
+    let mut runs = shaped.runs.clone();
+    let mut shift = px(0.);
+    let mut trailing = px(0.);
+    for run in &mut runs {
+        let synthetic = italic::is_synthetic(run.font_id);
+        if !synthetic {
+            shift += trailing;
+        }
+        if shift != px(0.) {
+            run.glyphs.translate(0, shift);
+        }
+        trailing = if synthetic {
+            shaped.font_size / 4.
+        } else {
+            px(0.)
+        };
+    }
+    **line = Arc::new(WrappedLineLayout {
+        unwrapped_layout: Arc::new(LineLayout {
+            width: shaped.width + shift + trailing,
+            runs,
+            ..**shaped
+        }),
+        wrap_boundaries: line.wrap_boundaries.clone(),
+        wrap_width: line.wrap_width,
+    });
+}
+
+/// A soft break *inside* a synthetic span exposes another edge on the
+/// preceding row only. At a style boundary the space is already in the layout.
+pub(super) fn overhang(line: &LineLayout, at: WrapBoundary) -> Pixels {
+    if italic::is_synthetic(line.runs[at.run_ix].font_id)
+        && (at.glyph_ix > 0
+            || line.runs[..at.run_ix]
+                .last()
+                .is_some_and(|r| italic::is_synthetic(r.font_id)))
+    {
+        line.font_size / 4.
+    } else {
+        px(0.)
+    }
 }
 
 /// Keep words intact if they fit on a fresh row; otherwise use the remaining
@@ -52,7 +107,9 @@ pub(super) fn wrap_prose(line: &mut WrappedLine, width: Pixels) {
         // source position but mustn't push a word that just fits off the row.
         let ink_end = end - usize::from(line.text[..end].ends_with(' '));
         while glyphs.next_if(|stop| stop.byte < ink_end).is_some() {}
-        let right = glyphs.peek().map_or(shaped.width, |stop| stop.x);
+        let right = glyphs.peek().map_or(shaped.width, |stop| {
+            stop.x + overhang(shaped, stop.boundary)
+        });
         while glyphs.next_if(|stop| stop.byte < end).is_some() {}
         // A line break inside a shaped cluster is not paintable.
         if glyphs.peek().map_or(line.len(), |stop| stop.byte) != end {
@@ -70,7 +127,7 @@ pub(super) fn wrap_prose(line: &mut WrappedLine, width: Pixels) {
                 let byte = first.byte + offset;
                 while word.next_if(|stop| stop.byte < byte).is_some() {}
                 if let Some(&next) = word.peek().filter(|stop| stop.byte == byte) {
-                    place(cluster, next.x);
+                    place(cluster, next.x + overhang(shaped, next.boundary));
                     cluster = next;
                 }
             }
