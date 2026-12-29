@@ -2647,7 +2647,7 @@ impl Render for Editor {
         let scrollbar_entity = cx.entity();
         let outline_width = self.panes.width(window.viewport_size().width);
         let search_bar = self.search_bar(
-            window.viewport_size().width
+            self.panes.available_width(window.viewport_size().width)
                 - if self.panes.outline_visible && !self.panes.workspace_managed {
                     outline_width + ui::scaled(panes::DIVIDER, cx)
                 } else {

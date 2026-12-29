@@ -170,7 +170,7 @@ impl Workspace {
         target: &ReviewTarget,
         cx: &App,
     ) -> Result<Option<ReviewOwner>, &'static str> {
-        let mut matches = self.tabs.iter().filter_map(|tab| {
+        let mut matches = self.documents().filter_map(|tab| {
             let editor = tab.editor.text()?;
             let e = editor.read(cx);
             let path = tab.path(cx)?;

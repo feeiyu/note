@@ -10,6 +10,19 @@ pub(super) struct ExternalState {
     generation: u64,
 }
 
+impl ExternalState {
+    pub(super) fn copy_from(&mut self, source: &Self) {
+        self.baseline.clone_from(&source.baseline);
+        self.missing = source.missing;
+        self.path_operation = source.path_operation;
+        self.pending = source
+            .pending
+            .as_ref()
+            .map(|b| Buffer::new(b.rope().clone()));
+        self.generation += 1;
+    }
+}
+
 impl Editor {
     pub fn path_operation_ready(&self) -> bool {
         self.pending_lines.is_none()
@@ -23,6 +36,7 @@ impl Editor {
         self.external.path_operation = true;
         self.comments.generation += 1;
         self.external.generation += 1;
+        self.sync_file_state(cx);
         cx.notify();
     }
 
@@ -32,6 +46,7 @@ impl Editor {
         if let Some(path) = path {
             self.path = Some(path);
         }
+        self.sync_file_state(cx);
         self.refresh_from_disk(cx);
         self.refresh_comments(cx);
         cx.notify();
@@ -72,6 +87,7 @@ impl Editor {
                             cx.notify();
                         }
                     }
+                    editor.sync_file_state(cx);
                 })
                 .ok();
         })
@@ -113,6 +129,7 @@ impl Editor {
                 self.status = i18n::t!("status.keep_local").into();
             }
         }
+        self.sync_file_state(cx);
         cx.notify();
     }
 

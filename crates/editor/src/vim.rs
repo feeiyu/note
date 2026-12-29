@@ -1094,7 +1094,7 @@ mod tests {
             visual.update(|_, cx| {
                 settings::update(cx, |value| value.vim_insert_exit = keys.into());
                 editor.update(cx, |e, cx| {
-                    e.buffer = text::Buffer::new(text::Rope::new());
+                    e.buffer = text::Buffer::new(text::Rope::new()).into();
                     e.cursor = 0;
                     e.anchor = 0;
                     e.vim_mode(Some(Mode::Insert), cx);

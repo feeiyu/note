@@ -90,9 +90,11 @@ impl Editor {
         let positions = self.cursor_history();
         let target = self.buffer.history_target_revision(redo);
         let result = if redo {
-            self.buffer.redo_with_selections(Some(positions))
+            self.buffer
+                .update(|b| b.redo_with_selections(Some(positions)))
         } else {
-            self.buffer.undo_with_selections(Some(positions))
+            self.buffer
+                .update(|b| b.undo_with_selections(Some(positions)))
         };
         let Some((change, selection)) = result else {
             return false;
@@ -123,7 +125,8 @@ impl Editor {
             text::SelectionState::Single(head, head)
         });
         self.restore_cursor_history(selection, normal);
-        self.finish_document_edit(&[edit], cx);
+        self.broadcast_edit(&[edit], change.spans(), cx);
+        self.finish_local_edit(&[edit], cx);
         true
     }
 

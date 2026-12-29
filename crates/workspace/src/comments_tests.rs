@@ -1159,3 +1159,58 @@ fn review_cards_keep_thread_actions_and_diffs_in_their_headers(cx: &mut TestAppC
     assert_eq!(fs::read_to_string(&path).unwrap(), "remaining");
     assert!(visual.debug_bounds("comment-card-0").is_none());
 }
+
+#[gpui::test]
+fn split_views_share_comments_and_rebase_the_quote_once(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let (w, v) = cx.add_window_view(Workspace::with_empty_document);
+    v.simulate_resize(size(px(1400.), px(800.)));
+    v.simulate_input("Note");
+    v.simulate_keystrokes("ctrl-k right ctrl-home shift-right shift-right ctrl-alt-m");
+    v.simulate_input("comment");
+    submit(v);
+    let id = w.read_with(v, |w, cx| {
+        let id = w.tabs[0].editor.text().unwrap().read(cx).review().threads[0].id;
+        for t in &w.tabs {
+            assert_eq!(
+                t.editor.text().unwrap().read(cx).review_location(id),
+                Some(0..2)
+            );
+        }
+        id
+    });
+    v.simulate_keystrokes("ctrl-k ctrl-left ctrl-home");
+    v.simulate_input("文");
+    w.read_with(v, |w, cx| {
+        assert_eq!(w.panes.active, 0);
+        assert_eq!(w.tabs.len(), 2);
+        assert_eq!(
+            w.tabs[0]
+                .editor
+                .text()
+                .unwrap()
+                .read(cx)
+                .markdown_snapshot()
+                .unwrap()
+                .rope
+                .to_string(),
+            "文Note"
+        );
+        for t in &w.tabs {
+            assert_eq!(
+                t.editor.text().unwrap().read(cx).review_location(id),
+                Some(3..5)
+            );
+        }
+    });
+    v.simulate_keystrokes("ctrl-k ctrl-right ctrl-z");
+    w.read_with(v, |w, cx| {
+        for t in &w.tabs {
+            assert_eq!(
+                t.editor.text().unwrap().read(cx).review_location(id),
+                Some(0..2)
+            );
+        }
+    });
+    v.update(|window, _| window.remove_window());
+}

@@ -807,8 +807,7 @@ impl Workspace {
             .as_ref()
             .is_none_or(|edit| edit.input.read(cx).focus.is_focused(window));
         let affected: Vec<_> = self
-            .tabs
-            .iter()
+            .documents()
             .filter(|tab| {
                 operation.source().is_some_and(|source| {
                     tab.path(cx).is_some_and(|path| {

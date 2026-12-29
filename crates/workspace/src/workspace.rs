@@ -1,5 +1,5 @@
-//! Window-level ownership. Each tab owns a text, drawing, comparison, or image view,
-//! including independent content, history, selection and viewport state.
+//! Each tab owns a text, drawing, comparison, or image view.
+//! Text views share a document while keeping independent selection and viewport state.
 use super::*;
 use crate::commands::RecentKind;
 use crate::document_view::DocumentRef;
@@ -19,6 +19,9 @@ mod file_open_tests;
 
 pub(super) struct Tab {
     pub id: usize,
+    pub document: usize,
+    pub pane: panes::PaneId,
+    pub pinned: bool,
     pub editor: DocumentView,
     /// Normalized at open/restore/save time, even before a view finishes loading.
     pub requested_path: Option<PathBuf>,
@@ -49,8 +52,7 @@ enum SessionExit {
 pub struct Workspace {
     pub(super) update_indicator: Entity<UpdateIndicator>,
     pub(super) tabs: Vec<Tab>,
-    /// Fixed tabs occupy the prefix of `tabs`; all document navigation uses this same order.
-    pub(super) pinned_count: usize,
+    pub(super) panes: panes::Panes,
     pub(super) active: usize,
     pub(super) history: super::navigation::History,
     empty_focus: FocusHandle,
@@ -58,8 +60,6 @@ pub struct Workspace {
     pub(super) exporting_pdf: bool,
     next_id: usize,
     next_untitled: usize,
-    pub(super) tab_scroll: ScrollHandle,
-    pub(super) pinned_scroll: ScrollHandle,
     pub(super) window_drag_pending: bool,
     pub(super) macos: Option<super::macos::Chrome>,
     pub(super) app_menu_trigger_focus: FocusHandle,
@@ -96,6 +96,7 @@ impl Workspace {
         drawing_ui::init_shortcuts(cx);
         settings_ui::init(cx);
         super::commands::init(cx);
+        panes::init(cx);
         super::docks::init(cx);
         super::project_panel::init(cx);
         super::navigation::init(cx);
@@ -111,16 +112,14 @@ impl Workspace {
         let mut workspace = Self {
             update_indicator,
             tabs: Vec::new(),
-            pinned_count: 0,
-            active: 0,
+            panes: Default::default(),
+            active: panes::EMPTY,
             history: Default::default(),
             empty_focus: cx.focus_handle(),
             empty_open_pending: false,
             exporting_pdf: false,
             next_id: 0,
             next_untitled: 1,
-            tab_scroll: ScrollHandle::new(),
-            pinned_scroll: ScrollHandle::new(),
             window_drag_pending: false,
             macos: super::macos::Chrome::new(cx),
             // Keep the welcome page's primary actions first in tab order.
@@ -269,9 +268,14 @@ impl Workspace {
                     cx,
                 );
             }
-            workspace.pinned_count = state.auxiliary.pinned_count.min(workspace.tabs.len());
+            for tab in workspace.tabs.iter_mut().take(state.auxiliary.pinned_count) {
+                tab.pinned = true;
+            }
             if let Some(tab) = workspace.tabs.get(state.active) {
                 workspace.activate(tab.id, window, cx);
+            }
+            if let Some(layout) = state.auxiliary.panes {
+                workspace.restore_panes(layout, window, cx);
             }
             workspace.history = Default::default();
             if let Some(docks) = state.auxiliary.docks {
@@ -373,7 +377,14 @@ impl Workspace {
         let mut files = self.file_views.clone();
         let mut active = 0;
         let mut pinned_count = 0;
-        for (index, tab) in self.tabs.iter().enumerate() {
+        let mut indices = std::collections::BTreeMap::new();
+        for tab in &self.tabs {
+            if let Some(&index) = indices.get(&tab.document) {
+                if tab.id == self.active {
+                    active = index;
+                }
+                continue;
+            }
             let snapshot = match tab.editor.read(cx) {
                 DocumentRef::Drawing(editor) => {
                     let mut snapshot = editor.recovery_snapshot(window)?;
@@ -416,7 +427,8 @@ impl Workspace {
                 active = documents.len();
             }
             // Discarding an untitled edit above can omit a pinned document.
-            pinned_count += usize::from(index < self.pinned_count);
+            pinned_count += usize::from(tab.pinned);
+            indices.insert(tab.document, documents.len());
             documents.push(snapshot);
         }
         Ok(super::session::Snapshot {
@@ -424,6 +436,7 @@ impl Workspace {
             active,
             documents,
             auxiliary: super::session::Auxiliary {
+                panes: self.pane_snapshot(&indices, cx),
                 pinned_count,
                 window: None,
                 files,
@@ -569,8 +582,15 @@ impl Workspace {
             if tab.requested_path.as_ref() == Some(&path) {
                 return;
             }
-            tab.requested_path = Some(path.clone());
-            if self.active == id {
+            let document = tab.document;
+            for view in self.tabs.iter_mut().filter(|t| t.document == document) {
+                view.requested_path = Some(path.clone());
+            }
+            if self
+                .tabs
+                .iter()
+                .any(|t| t.id == self.active && t.document == document)
+            {
                 self.folders.select_one(Some(path.clone()));
                 self.reveal_selected(cx);
             }
@@ -670,7 +690,7 @@ impl Workspace {
             matches!(document, DocumentView::Image(_) | DocumentView::Compare(_))
                 && document.read(cx).focus_handle().is_focused(window)
         });
-        if (!self.tabs.is_empty() && !readonly_focused)
+        if (self.active != panes::EMPTY && !readonly_focused)
             || !(event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
             || event.keystroke.modifiers.alt
             || (event.keystroke.modifiers.shift && event.keystroke.key != "tab")
@@ -696,6 +716,11 @@ impl Workspace {
             "o" => {
                 cx.stop_propagation();
                 self.open_file_dialog(window, cx);
+            }
+            "w" if self.active == panes::EMPTY && self.panes.entries.len() > 1 => {
+                self.panes.remove(self.panes.active);
+                self.focus_pane(self.panes.active, window, cx);
+                cx.stop_propagation();
             }
             "w" if readonly_focused => {
                 self.close_tab(self.active, window, cx);
@@ -802,7 +827,6 @@ impl Workspace {
             }
         }
         let new_untitled = path.is_none() && recovery.is_none();
-        let workspace = cx.weak_entity();
         let editor = cx.new(|cx| {
             let open_path = if recovery.is_none() {
                 path.clone()
@@ -815,16 +839,6 @@ impl Workspace {
                 Editor::plain_text(open_path, cx)
             };
             editor.manage_chrome();
-            if markdown {
-                editor.set_drawing_draft_source(move |path, cx| {
-                    workspace
-                        .upgrade()?
-                        .read(cx)
-                        .tabs
-                        .iter()
-                        .find_map(|tab| tab.editor.drawing()?.read(cx).draft_for_embed(path))
-                });
-            }
             if let Some(recovery) = recovery {
                 editor.restore_recovery(recovery, cx);
             } else if new_untitled {
@@ -842,6 +856,50 @@ impl Workspace {
         });
         if new_untitled {
             self.next_untitled += 1;
+        }
+        self.register_text(editor, path, window, cx);
+    }
+
+    pub(super) fn duplicate_text(
+        &mut self,
+        id: usize,
+        target: panes::PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+            return;
+        };
+        let Some(source) = tab.editor.text() else {
+            return;
+        };
+        let document = tab.document;
+        let path = tab.requested_path.clone();
+        let editor = source.update(cx, |e, cx| e.split_view(cx));
+        self.panes.active = target;
+        self.register_text(editor, path, window, cx);
+        self.tabs.last_mut().unwrap().document = document;
+    }
+
+    fn register_text(
+        &mut self,
+        editor: Entity<Editor>,
+        path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = cx.weak_entity();
+        if editor.read(cx).is_markdown() {
+            editor.update(cx, |e, _| {
+                e.set_drawing_draft_source(move |path, cx| {
+                    workspace
+                        .upgrade()?
+                        .read(cx)
+                        .tabs
+                        .iter()
+                        .find_map(|t| t.editor.drawing()?.read(cx).draft_for_embed(path))
+                })
+            });
         }
         let events = |id, window: &Window, cx: &mut Context<Self>| {
             cx.subscribe_in(
@@ -912,6 +970,12 @@ impl Workspace {
                     }
                     EditorEvent::ReviewDiff { session, change } => {
                         workspace.show_review_diff(id, *session, *change, window, cx);
+                    }
+                    EditorEvent::CommentPosted(input) => {
+                        // An asynchronous post must not steal focus from another pane.
+                        if workspace.active == id && input.is_focused(window) {
+                            workspace.focus_workspace(window, cx);
+                        }
                     }
                     EditorEvent::ShowComments { focus_draft } => {
                         if workspace.active == id {
@@ -1044,6 +1108,9 @@ impl Workspace {
         let subscription = Subscription::join(refresh, events(id, window, cx));
         self.tabs.push(Tab {
             id,
+            document: id,
+            pane: self.panes.active,
+            pinned: false,
             editor: document(view.clone()),
             requested_path,
             _subscription: subscription,
@@ -1114,8 +1181,16 @@ impl Workspace {
         if let Some(tab) = self
             .tabs
             .iter()
-            .find(|tab| tab.requested_path.as_ref() == Some(&path))
+            .filter(|tab| tab.requested_path.as_ref() == Some(&path))
+            .min_by_key(|t| t.pane != self.panes.active)
         {
+            if tab.pane != self.panes.active && tab.editor.text().is_some() {
+                if let Some(editor) = tab.editor.text() {
+                    editor.update(cx, |e, cx| e.retry_open(&path, cx));
+                }
+                self.duplicate_text(tab.id, self.panes.active, window, cx);
+                return;
+            }
             match &tab.editor {
                 DocumentView::Text(e) => e.update(cx, |e, cx| e.retry_open(&path, cx)),
                 DocumentView::Drawing(e) => e.update(cx, drawing_ui::DrawingEditor::retry_open),
@@ -1135,14 +1210,29 @@ impl Workspace {
             .and_then(|tab| tab.editor.drawing())
     }
 
-    pub(super) fn activate(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn deactivate_current(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(old) = self.tabs.iter().find(|t| t.id == self.active) {
+            if let Some(e) = old.editor.text() {
+                e.update(cx, |e, cx| e.leave_view(cx));
+            }
             old.editor.dismiss_popups(window, cx);
         }
+    }
+
+    pub(super) fn activate(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        if self.active != id {
+            self.deactivate_current(window, cx);
+        }
         self.record_tab_switch(id, cx);
+        self.panes.active = self.tabs[index].pane;
+        self.panes
+            .entries
+            .get_mut(&self.panes.active)
+            .unwrap()
+            .selected = Some(id);
         self.docks.dismiss();
         self.active = id;
         self.folders
@@ -1154,9 +1244,7 @@ impl Workspace {
     }
 
     pub(super) fn is_tab_pinned(&self, id: usize) -> bool {
-        self.tabs[..self.pinned_count]
-            .iter()
-            .any(|tab| tab.id == id)
+        self.tabs.iter().any(|tab| tab.id == id && tab.pinned)
     }
 
     /// Move to a final vector index and join the destination group, preserving the editor and focus.
@@ -1167,17 +1255,22 @@ impl Workspace {
         pinned: bool,
         cx: &mut Context<Self>,
     ) {
-        let was_pinned = from < self.pinned_count;
+        let was_pinned = self.tabs[from].pinned;
         if from == to && was_pinned == pinned {
             return;
         }
-        self.pinned_count = self.pinned_count - usize::from(was_pinned) + usize::from(pinned);
+        self.tabs[from].pinned = pinned;
         if from != to {
             let tab = self.tabs.remove(from);
             self.tabs.insert(to, tab);
         }
         self.scroll_to_tab(to);
         cx.notify();
+    }
+
+    pub(super) fn documents(&self) -> impl Iterator<Item = &Tab> {
+        let mut seen = std::collections::HashSet::new();
+        self.tabs.iter().filter(move |t| seen.insert(t.document))
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
@@ -1190,9 +1283,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(index) = self.tabs.iter().position(|tab| tab.id == self.active) {
-            let next = (index as isize + direction).rem_euclid(self.tabs.len() as isize) as usize;
-            self.activate(self.tabs[next].id, window, cx);
+        let indices = self.pane_indices(self.panes.active);
+        if let Some(index) = indices.iter().position(|i| self.tabs[*i].id == self.active) {
+            let next = (index as isize + direction).rem_euclid(indices.len() as isize) as usize;
+            self.activate(self.tabs[indices[next]].id, window, cx);
         }
     }
 
@@ -1269,7 +1363,8 @@ impl Workspace {
 
     pub(super) fn close_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_tab_pinned(id) {
-            if let Some(tab) = self.tabs.get(self.pinned_count) {
+            let pane = self.tabs.iter().find(|t| t.id == id).unwrap().pane;
+            if let Some(tab) = self.tabs.iter().find(|t| t.pane == pane && !t.pinned) {
                 self.activate(tab.id, window, cx);
             }
             return;
@@ -1286,21 +1381,31 @@ impl Workspace {
         if self.close_prompt_pending {
             return;
         }
-        if self
+        let closing = tabs.as_ref().map(|ids| {
+            ids.iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let will_close = |t: &Tab| closing.as_ref().is_none_or(|ids| ids.contains(&t.id));
+        let remaining = self
             .tabs
             .iter()
-            .filter(|tab| tabs.as_ref().is_none_or(|ids| ids.contains(&tab.id)))
-            .any(|tab| tab.editor.close_pending(cx))
-        {
-            self.show_project_error(i18n::Message::new("files.busy"), cx);
-            return;
+            .filter(|t| !will_close(t))
+            .map(|t| t.document)
+            .collect::<std::collections::HashSet<_>>();
+        let mut dirty_documents = std::collections::HashSet::new();
+        for tab in self.tabs.iter().filter(|t| will_close(t)) {
+            if tab.editor.close_pending(cx) {
+                self.show_project_error(i18n::Message::new("files.busy"), cx);
+                return;
+            }
+            if tab.editor.has_comment_draft(cx)
+                || (!remaining.contains(&tab.document) && tab.editor.read(cx).is_dirty())
+            {
+                dirty_documents.insert(tab.document);
+            }
         }
-        let dirty = self
-            .tabs
-            .iter()
-            .filter(|t| tabs.as_ref().is_none_or(|ids| ids.contains(&t.id)))
-            .filter(|t| t.editor.read(cx).is_dirty() || t.editor.has_comment_draft(cx))
-            .count();
+        let dirty = dirty_documents.len();
         if dirty == 0 {
             if let Some(ids) = tabs {
                 for id in ids {
@@ -1348,7 +1453,7 @@ impl Workspace {
         .detach();
     }
 
-    fn remove_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
@@ -1359,12 +1464,16 @@ impl Workspace {
         {
             super::session::FileView::remember(&mut self.file_views, view);
         }
+        if self.active == id
+            && let Some(editor) = self.tabs[index].editor.text()
+        {
+            editor.update(cx, |e, cx| e.leave_view(cx));
+        }
         let tab = self.tabs.remove(index);
         self.history.close(id, tab.editor.read(cx).path());
-        if index < self.pinned_count {
-            self.pinned_count -= 1;
-        }
-        if tab.editor.read(cx).path().is_some()
+        self.tab_departed(tab.pane, id, index, false);
+        if !self.tabs.iter().any(|t| t.document == tab.document)
+            && tab.editor.read(cx).path().is_some()
             && let Some(path) = &tab.requested_path
         {
             remember_path(&mut self.closed_files, path.clone());
@@ -1375,14 +1484,19 @@ impl Workspace {
         if self.tabs.is_empty() {
             // Closing a document is not a request to close its window.
             self.folders.select_one(None);
-            self.tab_scroll.set_offset(point(px(0.), px(0.)));
+            self.active = panes::EMPTY;
+            self.panes = Default::default();
             window.focus(&self.empty_focus, cx);
         } else if self.active == id {
             let next = tab
                 .review_source(cx)
                 .filter(|source| self.tabs.iter().any(|t| t.id == *source))
-                .unwrap_or_else(|| self.tabs[index.min(self.tabs.len() - 1)].id);
-            self.activate(next, window, cx);
+                .or(self.panes.entries[&self.panes.active].selected);
+            if let Some(next) = next {
+                self.activate(next, window, cx);
+            } else {
+                self.focus_pane(self.panes.active, window, cx);
+            }
         }
         cx.notify();
     }
@@ -1450,6 +1564,7 @@ impl Render for Workspace {
             self.scroll_to_tab(index);
             self.window_drag_pending = false;
             self.docks.cancel_drag();
+            self.panes.cancel_drag();
         }
         let theme = theme::theme(cx);
         let exit_progress = self
@@ -1491,6 +1606,7 @@ impl Render for Workspace {
             .when(!palette_open, |content| {
                 content
                     .on_key_down(cx.listener(Self::workspace_key_down))
+                    .on_action(cx.listener(Self::pane_action))
                     .on_action(cx.listener(Self::navigate))
                     .on_mouse_down(
                         MouseButton::Navigate(NavigationDirection::Back),
@@ -1654,7 +1770,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let theme = theme::theme(cx);
         let kind = docks::DockDocument::of(document, cx);
         self.sync_timeline(kind, cx);
         if let Some(drawing) = document.and_then(DocumentView::drawing) {
@@ -1687,42 +1802,7 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .px(ui::u(ui::panel_padding(cx)))
-                            .child(
-                                ui::panel(&theme, theme.background, cx)
-                                    .when(shared_left_border, |panel| panel.border_l_0())
-                                    .when(shared_right_border, |panel| panel.border_r_0())
-                                    .id("document-group")
-                                    .debug_selector(|| "document-group".into())
-                                    .flex_1()
-                                    .min_h_0()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(self.tab_bar(cx))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .flex()
-                                            .flex_col()
-                                            .when_some(document, |content, document| {
-                                                content.child(document.element())
-                                            })
-                                            .when(self.tabs.is_empty(), |content| {
-                                                content.child(
-                                                    div()
-                                                        .id("empty-workspace")
-                                                        .debug_selector(|| "empty-workspace".into())
-                                                        .size_full()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .text_color(rgb(theme.muted))
-                                                        .child(i18n::t!("common.no_files")),
-                                                )
-                                            }),
-                                    ),
-                            ),
+                            .child(self.pane_layout(shared_left_border, shared_right_border, cx)),
                     )
                     .children(right)
                     .children(self.dock_handles(kind, window, cx)),
@@ -2038,6 +2118,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn split_session_restores_shared_draft_and_two_independent_modes(cx: &mut TestAppContext) {
+        use crate::session::Store;
+        cx.update(theme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("session.sqlite");
+        let (workspace, v) = cx.add_window_view(Workspace::with_empty_document);
+        v.simulate_input("共享正文");
+        v.simulate_keystrokes("ctrl-k right ctrl-/ ctrl-home");
+        workspace.update_in(v, |w, window, cx| {
+            w.toggle_pin(0, cx);
+            w.add_drawing(None, window, cx);
+            w.pane_action(
+                &crate::panes::PaneAction::Split(crate::panes::Direction::Down),
+                window,
+                cx,
+            );
+            w.activate(1, window, cx);
+            let snapshot = w.session_snapshot(window, cx).unwrap();
+            assert_eq!(snapshot.documents.len(), 2);
+            assert!(snapshot.auxiliary.panes.is_some());
+            Store::open(db.clone()).unwrap().save(&snapshot).unwrap();
+            window.remove_window();
+        });
+        let (workspace, v) =
+            cx.add_window_view(|window, cx| Workspace::with_session(vec![], Ok(db), window, cx));
+        v.run_until_parked();
+        workspace.read_with(v, |w, cx| {
+            assert_eq!(w.tabs.len(), 3);
+            assert_eq!(w.panes.entries.len(), 3);
+            assert_eq!(w.panes.active, 1);
+            assert!(w.tabs[0].pinned);
+            assert_eq!(w.tabs[0].document, w.tabs[1].document);
+            let views = w.tabs[..2]
+                .iter()
+                .map(|t| t.editor.text().unwrap().read(cx).recovery_view())
+                .collect::<Vec<_>>();
+            assert_eq!(views[0].0, 4);
+            assert_eq!(views[1].0, 0);
+            assert_ne!(views[0].2, views[1].2);
+            assert!(w.tabs[2].editor.drawing().is_some());
+        });
+        v.simulate_input("新");
+        workspace.read_with(v, |w, cx| {
+            assert_eq!(
+                w.tabs[0]
+                    .editor
+                    .text()
+                    .unwrap()
+                    .read(cx)
+                    .markdown_snapshot()
+                    .unwrap()
+                    .rope
+                    .to_string(),
+                "新共享正文"
+            );
+        });
+        v.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
     fn session_checkpoint_restores_roots_active_tab_and_unsaved_text(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let directory = tempfile::tempdir().unwrap();
@@ -2091,7 +2231,7 @@ mod tests {
             assert_eq!(snapshot.roots, vec![root]);
             assert_eq!(snapshot.active, 1);
             assert_eq!(snapshot.documents.len(), 2);
-            assert_eq!(workspace.pinned_count, 1);
+            assert_eq!(workspace.pinned_count(workspace.panes.active), 1);
             let super::session::DocumentSnapshot::Text(document) = &snapshot.documents[0] else {
                 panic!("expected a text document");
             };

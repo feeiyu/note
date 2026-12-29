@@ -73,7 +73,7 @@ impl CommentSnapshot {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Session {
     saved: SavedReview,
     locations: Arc<Locations>,

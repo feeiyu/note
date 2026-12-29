@@ -27,6 +27,10 @@ pub struct RecoverySnapshot {
 }
 
 impl Editor {
+    pub fn restore_outline_folds(&mut self, folds: OutlineFolds) {
+        self.panes.tree.restore(folds);
+    }
+
     pub fn outline_folds(&self) -> OutlineFolds {
         self.panes.tree.folds.clone()
     }
@@ -132,7 +136,7 @@ impl Editor {
         self.source_mode = !self.is_markdown() || state.source_mode;
         self.vim_yank = None;
         if let Some(contents) = state.contents {
-            self.buffer = Buffer::new(contents);
+            self.buffer = Buffer::new(contents).into();
             self.edit_contexts.get_mut().take();
             self.path = state.path;
             self.saved_revision = if state.dirty { u64::MAX } else { 0 };
@@ -208,7 +212,7 @@ mod tests {
         cx.update(theme::init);
         let (editor, visual) = cx.add_window_view(|_, cx| Editor::empty(cx));
         editor.update(visual, |editor, _| {
-            editor.buffer = Buffer::new(Rope::from_str(&"x".repeat(MAX_RECOVERY_BYTES + 1)));
+            editor.buffer = Buffer::new(Rope::from_str(&"x".repeat(MAX_RECOVERY_BYTES + 1))).into();
             assert!(editor.recovery_snapshot().is_err());
             // Large clean on-disk files need metadata only.
             editor.path = Some("large.md".into());

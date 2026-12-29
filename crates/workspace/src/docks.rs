@@ -4,8 +4,6 @@ use super::*;
 use gpui::prelude::*;
 use settings::PanelPosition;
 
-const DIVIDER: f32 = 6.;
-
 #[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
 #[action(namespace = workspace, no_json)]
 pub(super) enum DockShortcut {
@@ -206,9 +204,7 @@ pub(super) struct Docks {
     focus: [FocusHandle; 2],
     drag: Option<(Panel, PanelPosition, Pixels, f32)>,
     menu: Option<Panel>,
-    hovered: Option<Panel>,
-    hover_visible: Option<Panel>,
-    hover_task: Option<Task<()>>,
+    hover: divider::Hover,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -318,9 +314,7 @@ impl Docks {
             focus: [cx.focus_handle(), cx.focus_handle()],
             drag: None,
             menu: None,
-            hovered: None,
-            hover_visible: None,
-            hover_task: None,
+            hover: divider::Hover::default(),
         };
         docks.show(Panel::Project, false);
         docks
@@ -424,9 +418,7 @@ impl Docks {
 
     pub fn cancel_drag(&mut self) {
         self.drag = None;
-        self.hovered = None;
-        self.hover_visible = None;
-        self.hover_task = None;
+        self.hover = divider::Hover::default();
     }
 
     pub fn dismiss(&mut self) {
@@ -475,7 +467,7 @@ impl Docks {
 }
 
 fn clamp_width(width: f32, available: f32, scale: f32) -> f32 {
-    let max = ((available - 260. * scale) / 2. - DIVIDER * scale).max(0.);
+    let max = ((available - 260. * scale) / 2. - divider::HIT_WIDTH * scale).max(0.);
     width.clamp((140. * scale).min(max), max)
 }
 
@@ -630,7 +622,6 @@ impl Workspace {
         width: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = theme::theme(cx);
         let entity = cx.entity().downgrade();
         let id = match panel {
             Panel::Project => "project-divider",
@@ -641,67 +632,30 @@ impl Workspace {
             Panel::Timeline => "timeline-divider",
         };
         let gap = ui::panel_padding(cx);
-        let hit_width = if gap > 0. { gap } else { DIVIDER };
-        let offset = width - ui::scaled(if gap > 0. { 0. } else { DIVIDER / 2. }, cx);
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .group(id)
+        let offset = width
+            - ui::scaled(
+                if gap > 0. {
+                    0.
+                } else {
+                    divider::HIT_WIDTH / 2.
+                },
+                cx,
+            );
+        self.docks
+            .hover
+            .handle(
+                id,
+                true,
+                self.docks.drag.is_some_and(|drag| drag.0 == panel),
+                |w| &mut w.docks.hover,
+                cx,
+            )
             .absolute()
             .top_0()
             .when(side == PanelPosition::Left, |divider| divider.left(offset))
             .when(side == PanelPosition::Right, |divider| {
                 divider.right(offset)
             })
-            .w(ui::u(hit_width))
-            .h_full()
-            .py(ui::u(gap))
-            .flex()
-            .justify_center()
-            .flex_none()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {
-                if (*hovered && workspace.docks.hovered == Some(panel))
-                    || (!*hovered && workspace.docks.hovered != Some(panel))
-                {
-                    return;
-                }
-                workspace.docks.hover_task = None;
-                workspace.docks.hover_visible = None;
-                workspace.docks.hovered = hovered.then_some(panel);
-                if *hovered {
-                    workspace.docks.hover_task = Some(cx.spawn(async move |workspace, cx| {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(250))
-                            .await;
-                        workspace
-                            .update(cx, |workspace, cx| {
-                                if workspace.docks.hovered == Some(panel) {
-                                    workspace.docks.hover_visible = Some(panel);
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                    }));
-                }
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .debug_selector(move || format!("{id}-line"))
-                    .w(px(1.))
-                    .h_full()
-                    .bg(rgb(theme.accent))
-                    .opacity(
-                        if self.docks.drag.is_some_and(|drag| drag.0 == panel)
-                            || self.docks.hover_visible == Some(panel)
-                        {
-                            1.
-                        } else {
-                            0.
-                        },
-                    ),
-            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
@@ -1283,14 +1237,14 @@ mod tests {
         visual.simulate_mouse_move(divider.center(), None, Default::default());
         visual.run_until_parked();
         workspace.read_with(visual, |workspace, _| {
-            assert_eq!(workspace.docks.hover_visible, None);
+            assert!(!workspace.docks.hover.visible("project-divider"));
         });
         visual
             .executor()
             .advance_clock(std::time::Duration::from_millis(200));
         visual.run_until_parked();
         workspace.read_with(visual, |workspace, _| {
-            assert_eq!(workspace.docks.hover_visible, None);
+            assert!(!workspace.docks.hover.visible("project-divider"));
         });
         // Moving within the handle must not restart the delay.
         visual.simulate_mouse_move(
@@ -1303,12 +1257,12 @@ mod tests {
             .advance_clock(std::time::Duration::from_millis(100));
         visual.run_until_parked();
         workspace.read_with(visual, |workspace, _| {
-            assert_eq!(workspace.docks.hover_visible, Some(Panel::Project));
+            assert!(workspace.docks.hover.visible("project-divider"));
         });
         visual.simulate_mouse_move(button, None, Default::default());
         visual.run_until_parked();
         workspace.read_with(visual, |workspace, _| {
-            assert_eq!(workspace.docks.hover_visible, None);
+            assert!(!workspace.docks.hover.visible("project-divider"));
         });
         visual.simulate_mouse_down(button, MouseButton::Right, Default::default());
         visual.simulate_mouse_up(button, MouseButton::Right, Default::default());

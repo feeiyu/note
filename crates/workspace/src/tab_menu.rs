@@ -68,6 +68,7 @@ pub(super) fn init(cx: &mut App) {
 enum TabCommand {
     Close(CloseScope),
     TogglePin,
+    Pane(panes::PaneAction),
     OpenInFileManager,
     Copy(PathCopy),
 }
@@ -85,8 +86,9 @@ impl Workspace {
         let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
-        let was_pinned = from < self.pinned_count;
-        let to = self.pinned_count - usize::from(was_pinned);
+        let pane = self.tabs[from].pane;
+        let was_pinned = self.tabs[from].pinned;
+        let to = self.pane_indices(pane)[self.pinned_count(pane) - usize::from(was_pinned)];
         self.reposition_tab(from, to, !was_pinned, cx);
     }
 
@@ -129,6 +131,10 @@ impl Workspace {
         let mut items: Vec<_> = CLOSE_ITEMS
             .iter()
             .map(|&(scope, label, _)| (TabCommand::Close(scope), label))
+            .chain(panes::ACTIONS.iter().filter_map(|&(action, label, _)| {
+                matches!(action, panes::PaneAction::Split(_))
+                    .then_some((TabCommand::Pane(action), label))
+            }))
             .chain([(TabCommand::TogglePin, "tabs.pin")])
             .collect();
         if let Some(path) = self.tab_path(target, cx) {
@@ -140,6 +146,7 @@ impl Workspace {
                     .map(|kind| (TabCommand::Copy(kind), kind.label())),
             );
         }
+
         self.tab_menu = Some(TabMenu {
             target,
             position,
@@ -157,7 +164,9 @@ impl Workspace {
         self.tabs
             .iter()
             .enumerate()
-            .filter(|(i, _)| scope == CloseScope::Current || *i >= self.pinned_count)
+            .filter(|(_, tab)| {
+                tab.pane == self.tabs[index].pane && (scope == CloseScope::Current || !tab.pinned)
+            })
             .filter(|(i, tab)| match scope {
                 CloseScope::Current => *i == index,
                 CloseScope::Others => *i != index,
@@ -263,8 +272,14 @@ impl Workspace {
                                     };
                                     div()
                                         .when(
-                                            [2, 4, CLOSE_ITEMS.len(), CLOSE_ITEMS.len() + 1]
-                                                .contains(&index),
+                                            [
+                                                2,
+                                                4,
+                                                CLOSE_ITEMS.len(),
+                                                CLOSE_ITEMS.len() + 4,
+                                                CLOSE_ITEMS.len() + 5,
+                                            ]
+                                            .contains(&index),
                                             |group| {
                                                 group.child(
                                                     div()
@@ -325,6 +340,13 @@ impl Workspace {
                 return self.close_tabs_action(&CloseTabs { scope }, window, cx);
             }
             TabCommand::TogglePin => return self.toggle_pin_action(&TogglePinTab, window, cx),
+            TabCommand::Pane(action) => {
+                let id = menu.target;
+                self.tab_menu = None;
+                self.activate(id, window, cx);
+                self.pane_action(&action, window, cx);
+                return;
+            }
             TabCommand::OpenInFileManager => {
                 if let Some(path) = self.tab_path(menu.target, cx) {
                     Self::open_path_in_file_manager(path.to_owned(), cx);
@@ -357,12 +379,12 @@ mod tests {
         workspace.update_in(visual, |workspace, window, cx| {
             workspace.open_tab_menu(0, point(px(20.), px(60.)), window, cx);
         });
-        assert!(visual.debug_bounds("tab-command-7").is_none());
+        assert!(visual.debug_bounds("tab-command-10").is_some());
         for (keys, expected) in [
             ("", None),
             ("enter", None),
             ("down", Some(0)),
-            ("up", Some(6)),
+            ("up", Some(10)),
             ("down", Some(0)),
         ] {
             visual.simulate_keystrokes(keys);
@@ -377,7 +399,7 @@ mod tests {
         });
         visual.simulate_keystrokes("up");
         workspace.read_with(visual, |workspace, _| {
-            assert_eq!(workspace.tab_menu.as_ref().unwrap().selected, Some(6));
+            assert_eq!(workspace.tab_menu.as_ref().unwrap().selected, Some(10));
         });
         visual.update(|window, _| window.remove_window());
     }
@@ -453,7 +475,7 @@ mod tests {
             workspace.read_with(visual, |workspace, cx| {
                 let menu = workspace.tab_menu.as_ref().unwrap();
                 assert!(matches!(
-                    menu.items[7],
+                    menu.items[11],
                     (TabCommand::OpenInFileManager, "files.open_in_file_manager")
                 ));
                 assert_eq!(workspace.tab_path(menu.target, cx), Some(target.as_path()));
@@ -461,7 +483,7 @@ mod tests {
             if use_keyboard {
                 visual.simulate_keystrokes("up enter");
             } else {
-                let row = visual.debug_bounds("tab-command-8").unwrap().center();
+                let row = visual.debug_bounds("tab-command-12").unwrap().center();
                 visual.simulate_click(row, Default::default());
             }
             workspace.read_with(visual, |workspace, cx| {
@@ -496,7 +518,7 @@ mod tests {
         visual.simulate_keystrokes("up enter");
         workspace.read_with(visual, |w, cx| {
             assert_eq!(w.active, 3);
-            assert_eq!(w.pinned_count, 2);
+            assert_eq!(w.pinned_count(w.panes.active), 2);
             assert_eq!(
                 w.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
                 [3, 1, 0, 2]
@@ -517,7 +539,7 @@ mod tests {
         visual.simulate_click(pin, Default::default());
         workspace.read_with(visual, |w, _| {
             assert_eq!(w.active, 0);
-            assert_eq!(w.pinned_count, 1);
+            assert_eq!(w.pinned_count(w.panes.active), 1);
             assert_eq!(w.tabs[1].id, 1);
         });
         visual.simulate_keystrokes("ctrl-k u ctrl-w");
@@ -535,7 +557,7 @@ mod tests {
         visual.run_until_parked();
         workspace.read_with(visual, |w, _| {
             assert!(w.tabs.is_empty());
-            assert_eq!(w.pinned_count, 0);
+            assert_eq!(w.pinned_count(w.panes.active), 0);
         });
         visual.update(|window, _| window.remove_window());
     }

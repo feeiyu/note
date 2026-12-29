@@ -193,7 +193,9 @@ impl Workspace {
             rescan || changed.iter().any(|change| path.starts_with(change))
         };
         let drawing_changed = rescan || changed.iter().any(|path| drawing_ui::is_drawing(path));
+        let mut seen = BTreeSet::new();
         for tab in &self.tabs {
+            let first = seen.insert(tab.document);
             let refresh = tab.editor.read(cx).path().is_some_and(path_changed);
             match &tab.editor {
                 DocumentView::Drawing(editor) if refresh => {
@@ -214,10 +216,10 @@ impl Workspace {
                     {
                         editor.update(cx, |editor, cx| editor.invalidate_drawing(None, cx));
                     }
-                    if refresh {
+                    if first && refresh {
                         editor.update(cx, |editor, cx| editor.refresh_from_disk(cx));
                     }
-                    if comments_changed {
+                    if first && comments_changed {
                         editor.update(cx, |editor, cx| editor.refresh_comments(cx));
                     }
                 }

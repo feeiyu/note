@@ -51,8 +51,17 @@ impl Session {
     }
 }
 
+fn decode_panes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<super::panes::Layout>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Auxiliary {
+    #[serde(default, deserialize_with = "decode_panes")]
+    pub panes: Option<super::panes::Layout>,
     #[serde(default)]
     pub pinned_count: usize,
     pub window: Option<WindowState>,

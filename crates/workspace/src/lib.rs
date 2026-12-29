@@ -5,6 +5,7 @@ mod commands;
 #[cfg(test)]
 mod comments_tests;
 mod compare;
+mod divider;
 mod docks;
 mod document_view;
 mod export_pdf;
@@ -15,6 +16,7 @@ pub mod local_history;
 mod macos;
 mod markdown_link;
 mod navigation;
+mod panes;
 mod project_actions;
 mod project_panel;
 mod project_search;

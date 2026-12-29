@@ -256,7 +256,15 @@ impl Workspace {
             .tabs
             .iter()
             .position(|t| t.id == review.source)
-            .map(|index| (index + 1).max(self.pinned_count));
+            .filter(|i| self.tabs[*i].pane == self.panes.active)
+            .map(|index| {
+                (index + 1).max(
+                    self.tabs
+                        .iter()
+                        .rposition(|t| t.pane == self.panes.active && t.pinned)
+                        .map_or(0, |i| i + 1),
+                )
+            });
         let view = cx.new(|cx| {
             let mut view = Compare::new(inputs, window, cx);
             view.review = Some(review);

@@ -61,10 +61,14 @@ impl PaneLayout {
         width.clamp((140. * scale).min(max), max)
     }
 
+    pub(super) fn available_width(&self, fallback: Pixels) -> Pixels {
+        self.bounds.map_or(fallback, |bounds| bounds.size.width)
+    }
+
     pub fn width(&self, fallback: Pixels) -> Pixels {
         px(Self::clamp_scaled(
             self.preferred * self.scale,
-            f32::from(self.bounds.map_or(fallback, |bounds| bounds.size.width)),
+            f32::from(self.available_width(fallback)),
             self.scale,
             self.padding,
         ))

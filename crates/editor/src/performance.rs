@@ -515,7 +515,7 @@ mod tests {
         let buffer = text::Buffer::open(&fixture).unwrap();
         let (editor, visual) = cx.add_window_view(|window, cx| {
             let mut editor = Editor::empty(cx);
-            editor.buffer = buffer;
+            editor.buffer = buffer.into();
             editor.reset_language_worker();
             editor.waiting_for_first_analysis = true;
             editor

@@ -22,7 +22,9 @@ Markdown 的渲染与源码模式共享同一份缓冲区，不维护需要反�
 | [`ui`](../crates/ui/README.md) · [`theme`](../crates/theme) | 公共控件与图标；语义界面颜色与语法配色 |
 | [`settings`](../crates/settings) · [`settings_ui`](../crates/settings_ui) · [`i18n`](../crates/i18n) · [`release_channel`](../crates/release_channel) | 配置存储、设置窗口、本地化资源与发布渠道标识 |
 
-每个文本标签持有独立的编辑器实例。工作区通过文档接口读取路径、标题和未保存状态，
+[中央窗格树](pane-split.md)管理各类文档的布局和焦点。每个文本标签持有独立的编辑器实例，
+同一文档的多个视图通过[共享缓冲区](../crates/editor/src/split.rs)复用正文和撤销栈。
+工作区通过文档接口读取路径、标题和未保存状态，
 通过事件处理打开或关闭标签等请求，不直接操作文档的选区或撤销历史。
 纯文本文件复用编辑器的源码显示和输入，在不启动 Markdown 语法分析的情况下工作。
 `editor` 负责选择可见行和管理滚动条，`PaintedRow` 将源码字节映射到显示文本。

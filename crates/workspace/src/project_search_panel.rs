@@ -489,7 +489,7 @@ impl Workspace {
         let mut busy = BTreeSet::new();
         let mut locked = Vec::new();
         let mut open_documents = HashMap::<_, Vec<_>>::new();
-        for tab in &self.tabs {
+        for tab in self.documents() {
             if let Some(path) = tab.path(cx) {
                 let path = super::workspace::canonical_path(path.to_owned());
                 open_documents.entry(path).or_default().push(&tab.editor);

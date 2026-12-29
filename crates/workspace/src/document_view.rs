@@ -127,7 +127,7 @@ impl DocumentView {
     }
     pub fn close_pending(&self, cx: &App) -> bool {
         matches!(self, Self::Drawing(entity) if entity.read(cx).is_busy())
-            || matches!(self, Self::Text(entity) if entity.read(cx).comments_saving())
+            || matches!(self, Self::Text(entity) if entity.read(cx).comments_saving() || entity.read(cx).split_close_pending())
     }
     pub fn has_comment_draft(&self, cx: &App) -> bool {
         self.text()

@@ -55,6 +55,7 @@ mod selection;
 mod setext;
 mod shortcuts;
 mod source_gutter;
+mod split;
 mod surface;
 mod table;
 mod toc;
@@ -130,6 +131,7 @@ pub enum EditorEvent {
         session: note_comments::Uuid,
         change: Option<note_comments::Uuid>,
     },
+    CommentPosted(FocusHandle),
     ShowComments {
         focus_draft: bool,
     },
@@ -147,7 +149,7 @@ pub struct Editor {
     tab_width: usize,
     source_gutter: Pixels,
     markdown_content_width_limit: Option<u16>,
-    pub(crate) buffer: Buffer,
+    pub(crate) buffer: split::ViewBuffer,
     pub(crate) focus: FocusHandle,
     pub(crate) anchor: usize,
     pub(crate) cursor: usize,
@@ -352,7 +354,7 @@ impl Editor {
             tab_width: usize::from(preferences.tab_size),
             source_gutter: px(GUTTER),
             markdown_content_width_limit: preferences.markdown_content_width,
-            buffer,
+            buffer: buffer.into(),
             focus: cx.focus_handle(),
             anchor: 0,
             cursor: 0,
@@ -1003,7 +1005,11 @@ impl Editor {
     }
 
     fn finish_document_edit(&mut self, edits: &[text::InputEdit], cx: &mut Context<Self>) {
-        self.compact_history(cx);
+        self.broadcast_edit(edits, edits.iter().map(text::EditSpan::from), cx);
+        self.finish_local_edit(edits, cx);
+    }
+
+    fn invalidate_after_edit(&mut self, edits: &[text::InputEdit]) {
         self.pending_select_all = None;
         self.transfers.rebase(edits);
         // All editor-facing invalidations are for the final document. During
@@ -1023,6 +1029,11 @@ impl Editor {
         self.publish_embedded();
         self.vim_yank = None;
         self.reconcile_preview_edit();
+    }
+
+    fn finish_local_edit(&mut self, edits: &[text::InputEdit], cx: &mut Context<Self>) {
+        self.compact_history(cx);
+        self.invalidate_after_edit(edits);
         let snapshot = self.buffer.snapshot();
         // Undoing confirmation restores an editable opening, not a hidden header.
         if !self.source_mode
@@ -1182,6 +1193,7 @@ impl Editor {
         }
         self.clear_multi_cursor();
         self.loading = true;
+        self.start_shared_load(cx);
         self.pending_select_all = None;
         self.waiting_for_first_analysis = false;
         self.painted.clear();
@@ -1201,7 +1213,7 @@ impl Editor {
                     match result {
                         Ok(buffer) => {
                             editor.external.baseline = Some(buffer.rope().clone());
-                            editor.buffer = buffer;
+                            editor.buffer.update(|b| *b = buffer);
                             editor.edit_contexts.get_mut().take();
                             editor.reset_search_results();
                             editor.path = Some(path);
@@ -1260,6 +1272,7 @@ impl Editor {
                             editor.status = i18n::t!("status.open_failed", error = error);
                         }
                     }
+                    editor.complete_shared_load(cx);
                     cx.notify();
                 })
                 .ok();
@@ -1306,6 +1319,7 @@ impl Editor {
             return;
         }
         if self.comments.defer_document_save(save_as) {
+            self.sync_comments(cx);
             return;
         }
         if self.saving || self.loading || self.external.path_operation {
@@ -1318,6 +1332,7 @@ impl Editor {
         }
         if save_as || self.path.is_none() {
             self.saving = true;
+            self.sync_file_state(cx);
             let source = self.path.as_deref();
             let dialog = cx.prompt_for_new_path(
                 source
@@ -1333,6 +1348,7 @@ impl Editor {
                 entity
                     .update(cx, |editor, cx| {
                         editor.saving = false;
+                        editor.sync_file_state(cx);
                         match result {
                             Ok(Ok(Some(path))) => editor.save_to(path, cx),
                             Ok(Ok(None)) => {}
@@ -1358,6 +1374,7 @@ impl Editor {
         self.finish_lines(cx);
         let source = self.path.clone();
         self.saving = true;
+        self.sync_file_state(cx);
         self.status = i18n::t!("status.saving").into();
         let snapshot = self.buffer.snapshot();
         let revision = snapshot.revision;
@@ -1419,6 +1436,8 @@ impl Editor {
                             editor.refresh_comments(cx);
                         }
                     }
+                    editor.sync_file_state(cx);
+                    editor.sync_comments(cx);
                     editor.refresh_from_disk(cx);
                     cx.notify();
                 })

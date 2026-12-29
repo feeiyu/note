@@ -139,6 +139,18 @@ pub(super) struct Comments {
 }
 
 impl Comments {
+    // Share immutable review/anchor snapshots, keeping the composer, hover
+    // and sidebar scroll position local to each editor.
+    pub(super) fn sync_from(&mut self, source: &Self) {
+        if !Arc::ptr_eq(self.session.review(), source.session.review())
+            || !Arc::ptr_eq(self.session.locations(), source.session.locations())
+        {
+            self.session = source.session.clone();
+            self.rebuild_highlights();
+        }
+        self.state = source.state;
+    }
+
     pub(super) fn restore(&mut self, snapshot: CommentSnapshot) {
         self.session = Session::restore(snapshot);
         self.state = SidecarState::Ready;
@@ -297,6 +309,7 @@ impl Editor {
     /// user intentionally deleting every single anchor.
     pub(super) fn relocate_comments(&mut self, cx: &mut Context<Self>) {
         self.comments.session.reset_locations();
+        self.sync_comments(cx);
         self.comments.rebuild_highlights();
         self.dismiss_comment_navigation();
         self.refresh_comments(cx);
@@ -354,11 +367,13 @@ impl Editor {
                                 cx.emit(EditorEvent::ReviewHistoryChanged);
                             }
                             editor.comments.state = SidecarState::Ready;
+                            editor.sync_comments(cx);
                             cx.notify();
                         }
                         Ok(None) => {}
                         Err(error) => {
                             editor.comments.state = SidecarState::Unavailable;
+                            editor.sync_comments(cx);
                             editor.comment_error(error, cx);
                         }
                     }
@@ -656,6 +671,7 @@ impl Editor {
         let path = self.comment_path();
         self.comments.generation += 1;
         self.comments.state = SidecarState::Writing;
+        self.sync_comments(cx);
         self.comments.notice = None;
         let draft_revision = self
             .comments
@@ -691,7 +707,9 @@ impl Editor {
                             {
                                 let was_new = matches!(draft.target, Target::New { .. });
                                 if draft.input.read(cx).revision() == rev {
+                                    let input = draft.input.read(cx).focus.clone();
                                     editor.comments.draft = None;
+                                    cx.emit(EditorEvent::CommentPosted(input));
                                 } else if let Some(saved) =
                                     key.get(editor.comments.session.review())
                                 {
@@ -717,6 +735,7 @@ impl Editor {
                             Err(error)
                         }
                     };
+                    editor.sync_comments(cx);
                     if let SidecarState::WritingThenSave { save_as } = previous {
                         editor.save_document(save_as, cx);
                     } else {

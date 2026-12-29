@@ -20,13 +20,13 @@ pub(super) fn app_icon_bounds(cx: &App) -> Bounds<Pixels> {
 }
 
 #[derive(Clone)]
-struct DraggedTab {
-    workspace: EntityId,
-    id: usize,
+pub(super) struct DraggedTab {
+    pub workspace: EntityId,
+    pub id: usize,
     name: String,
     file_icon: ui::Icon,
     dirty: bool,
-    pinned: bool,
+    pub pinned: bool,
     size: Size<Pixels>,
 }
 
@@ -41,7 +41,7 @@ impl Render for DraggedTab {
             .items_center()
             .px_2()
             .gap_2()
-            .rounded_t(ui::u(8.))
+            .when(ui::card_layout(cx), |tab| tab.rounded_t(ui::u(8.)))
             .bg(rgb(theme.background))
             .text_color(rgb(theme.text))
             .text_size(ui::u(12.))
@@ -62,37 +62,28 @@ impl Workspace {
         self.update_indicator.clone()
     }
 
-    // Move the existing tab, not its editor state. IDs and the active document
-    // remain stable; session snapshots already serialize tabs in vector order.
-    fn move_tab(
-        &mut self,
-        drag: &DraggedTab,
-        insertion: usize,
-        pinned: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if drag.workspace != cx.entity_id() {
-            return;
-        }
-        let Some(from) = self.tabs.iter().position(|tab| tab.id == drag.id) else {
-            return;
-        };
-        let insertion = insertion.min(self.tabs.len());
-        let to = insertion - usize::from(from < insertion);
-        self.reposition_tab(from, to, pinned, cx);
-    }
-
     fn tab_scroll_position(&self, index: usize) -> (&ScrollHandle, usize) {
-        if index < self.pinned_count {
-            (&self.pinned_scroll, index)
-        } else {
-            (&self.tab_scroll, index - self.pinned_count)
-        }
+        let tab = &self.tabs[index];
+        let entry = &self.panes.entries[&tab.pane];
+        let local = self.tabs[..index]
+            .iter()
+            .filter(|t| t.pane == tab.pane && t.pinned == tab.pinned)
+            .count();
+        (
+            if tab.pinned {
+                &entry.pinned
+            } else {
+                &entry.tabs
+            },
+            local,
+        )
     }
 
     pub(super) fn scroll_to_tab(&self, index: usize) {
-        let (scroll, local_index) = self.tab_scroll_position(index);
-        scroll.scroll_to_item(local_index);
+        if index < self.tabs.len() {
+            let (scroll, local) = self.tab_scroll_position(index);
+            scroll.scroll_to_item(local);
+        }
     }
 
     fn window_title(&self, cx: &App) -> String {
@@ -252,19 +243,23 @@ impl Workspace {
     fn file_tab(
         &self,
         index: usize,
+        position: usize,
+        local_index: usize,
         active_index: Option<usize>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let theme = theme::theme(cx);
+        let cards = ui::card_layout(cx);
         // Tint each hovered surface separately so the close target stands out
         // from the tab, even in themes where `hover` and `tab_bar` match.
         let inactive_hover_tint = rgb(theme.text).opacity(0.08);
         let tab = &self.tabs[index];
         let id = tab.id;
-        let pinned = index < self.pinned_count;
+        let pinned = tab.pinned;
+        let pane = tab.pane;
         let group: SharedString = format!("file-tab-{id}").into();
         let editor = tab.editor.read(cx);
-        let active = active_index == Some(index);
+        let active = active_index == Some(position);
         let dirty = editor.is_dirty();
         let reveal_close_on_hover = match (active, dirty) {
             (true, false) => None,
@@ -293,8 +288,12 @@ impl Workspace {
             size: Size::default(),
         };
         let owner = cx.entity().downgrade();
-        let (scroll, local_index) = self.tab_scroll_position(index);
-        let scroll = scroll.clone();
+        let entry = &self.panes.entries[&pane];
+        let scroll = if pinned {
+            entry.pinned.clone()
+        } else {
+            entry.tabs.clone()
+        };
         div()
             .id(("file-tab", id))
             .group(group)
@@ -320,17 +319,17 @@ impl Workspace {
             .items_center()
             .px_2()
             .gap_2()
-            .rounded_t(ui::u(8.))
+            .when(cards, |tab| tab.rounded_t(ui::u(8.)))
             .text_color(rgb(if active { theme.text } else { theme.muted }))
             .when(active, |tab| tab.bg(rgb(theme.background)))
             .when(!active, |tab| {
                 tab.hover(|style| style.bg(inactive_hover_tint))
             })
             .when(
-                active_index.is_some_and(|active| active + 1 == index),
+                cards && active_index.is_some_and(|active| active + 1 == position),
                 |tab| tab.child(active_tab_foot(true, theme.background)),
             )
-            .when(active_index == Some(index + 1), |tab| {
+            .when(cards && active_index == Some(position + 1), |tab| {
                 tab.child(active_tab_foot(false, theme.background))
             })
             .cursor_pointer()
@@ -352,7 +351,17 @@ impl Workspace {
                 cx.listener(move |workspace, drag: &DraggedTab, window, cx| {
                     let (scroll, local_index) = workspace.tab_scroll_position(index);
                     let after = tab_drop_after(scroll, local_index, window.mouse_position().x);
-                    workspace.move_tab(drag, index + usize::from(after), pinned, cx);
+                    workspace.transfer_tab(
+                        drag.id,
+                        panes::TabDestination {
+                            pane,
+                            insertion: position + usize::from(after),
+                            pinned,
+                            keep_empty: false,
+                        },
+                        window,
+                        cx,
+                    );
                 }),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -441,10 +450,21 @@ impl Workspace {
     }
 
     /// Tabs belong to the document column, not the draggable title bar.
-    pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn tab_bar(
+        &self,
+        pane: panes::PaneId,
+        edges: Edges<bool>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = theme::theme(cx);
-        let active_index = self.tabs.iter().position(|tab| tab.id == self.active);
-        let all_pinned = self.pinned_count == self.tabs.len();
+        let cards = ui::card_layout(cx);
+        let indices = self.pane_indices(pane);
+        let entry = &self.panes.entries[&pane];
+        let active_index = indices
+            .iter()
+            .position(|i| Some(self.tabs[*i].id) == entry.selected);
+        let pinned = self.pinned_count(pane);
+        let all_pinned = pinned == indices.len();
         div()
             .id("file-tabs")
             .debug_selector(|| "file-tabs".into())
@@ -453,13 +473,23 @@ impl Workspace {
             .flex()
             .min_w_0()
             .bg(rgb(theme.tab_bar))
-            .when(ui::card_layout(cx), |bar| bar.rounded_t(ui::u(7.)))
-            .on_click(cx.listener(|workspace, event: &ClickEvent, window, cx| {
-                if event.click_count() == 2 {
-                    workspace.add_tab(None, window, cx);
-                }
-            }))
-            .when(self.pinned_count > 0, |bar| {
+            .when(cards && edges.top && edges.left, |bar| {
+                bar.rounded_tl(ui::u(7.))
+            })
+            .when(cards && edges.top && edges.right, |bar| {
+                bar.rounded_tr(ui::u(7.))
+            })
+            .on_click(
+                cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                    if workspace.panes.active != pane {
+                        workspace.focus_pane(pane, window, cx);
+                    }
+                    if event.click_count() == 2 {
+                        workspace.add_tab(None, window, cx);
+                    }
+                }),
+            )
+            .when(pinned > 0, |bar| {
                 bar.child(
                     div()
                         .id("pinned-tabs")
@@ -470,9 +500,9 @@ impl Workspace {
                         .flex()
                         .gap(ui::u(TAB_GAP))
                         .overflow_x_scroll()
-                        .track_scroll(&self.pinned_scroll)
+                        .track_scroll(&entry.pinned)
                         .children(
-                            (0..self.pinned_count).map(|i| self.file_tab(i, active_index, cx)),
+                            (0..pinned).map(|i| self.file_tab(indices[i], i, i, active_index, cx)),
                         ),
                 )
             })
@@ -485,10 +515,10 @@ impl Workspace {
                     .flex()
                     .gap(ui::u(TAB_GAP))
                     .overflow_x_scroll()
-                    .track_scroll(&self.tab_scroll)
+                    .track_scroll(&entry.tabs)
                     .children(
-                        (self.pinned_count..self.tabs.len())
-                            .map(|i| self.file_tab(i, active_index, cx)),
+                        (pinned..indices.len())
+                            .map(|i| self.file_tab(indices[i], i, i - pinned, active_index, cx)),
                     )
                     // Keep blank space reachable even when the tabs overflow.
                     .child(
@@ -502,7 +532,7 @@ impl Workspace {
                             .flex_1()
                             .flex_shrink_0()
                             .when(
-                                active_index.is_some_and(|i| i + 1 == self.tabs.len()),
+                                cards && active_index.is_some_and(|i| i + 1 == indices.len()),
                                 |blank| blank.child(active_tab_foot(true, theme.background)),
                             )
                             .can_drop({
@@ -514,9 +544,21 @@ impl Workspace {
                                 }
                             })
                             .child(tab_insertion_line(cx.entity_id(), None, theme))
-                            .on_drop(cx.listener(|workspace, drag: &DraggedTab, _, cx| {
-                                workspace.move_tab(drag, workspace.tabs.len(), false, cx);
-                            })),
+                            .on_drop(cx.listener(
+                                move |workspace, drag: &DraggedTab, window, cx| {
+                                    workspace.transfer_tab(
+                                        drag.id,
+                                        panes::TabDestination {
+                                            pane,
+                                            insertion: usize::MAX,
+                                            pinned: false,
+                                            keep_empty: false,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
                     ),
             )
     }
@@ -901,7 +943,9 @@ mod tests {
         let pinned = visual.debug_bounds("file-tab-0").unwrap();
         workspace.update_in(visual, |w, window, cx| w.activate(18, window, cx));
         visual.run_until_parked();
-        workspace.read_with(visual, |w, _| assert!(w.tab_scroll.offset().x < px(0.)));
+        workspace.read_with(visual, |w, _| {
+            assert!(w.panes.entries[&w.panes.active].tabs.offset().x < px(0.))
+        });
         assert_eq!(visual.debug_bounds("file-tab-0"), Some(pinned));
         assert!(
             visual
@@ -990,7 +1034,7 @@ mod tests {
             });
             visual.run_until_parked();
             workspace.read_with(visual, |workspace, cx| {
-                assert_eq!(workspace.pinned_count, pinned);
+                assert_eq!(workspace.pinned_count(workspace.panes.active), pinned);
                 assert_eq!(
                     workspace.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
                     expected
@@ -1180,6 +1224,41 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("tab-bar-empty").is_none());
         assert!(visual.debug_bounds("welcome-page").is_some());
+        visual.update(|window, _| window.remove_window());
+    }
+
+    #[gpui::test]
+    fn tabs_follow_card_layout_in_nested_splits(cx: &mut gpui::TestAppContext) {
+        use gpui::{Styled, px, size};
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+        });
+        let (workspace, visual) = cx.add_window_view(super::Workspace::with_empty_document);
+        visual.simulate_resize(size(px(1400.), px(900.)));
+        visual.simulate_keystrokes("ctrl-k right ctrl-k down");
+        for cards in [true, false, true] {
+            visual.update(|_, cx| settings::update(cx, |s| s.interface.card_layout = cards));
+            visual.run_until_parked();
+            let left = visual.debug_bounds("editor-pane-0").unwrap();
+            let top = visual.debug_bounds("editor-pane-1").unwrap();
+            let bottom = visual.debug_bounds("editor-pane-2").unwrap();
+            assert_eq!(left.right(), top.left());
+            assert_eq!(left.right(), bottom.left());
+            assert_eq!(top.bottom(), bottom.top());
+            let column = visual.debug_bounds("split-divider-[]-1").unwrap();
+            let row = visual.debug_bounds("split-divider-[1]-1").unwrap();
+            assert_eq!(column.size.width, px(if cards { 5. } else { 6. }));
+            assert!(column.left() < top.left() && column.right() > top.left());
+            assert!(row.top() < bottom.top() && row.bottom() > bottom.top());
+            workspace.update_in(visual, |workspace, _, cx| {
+                let mut tab = workspace.file_tab(0, 0, 0, Some(0), cx);
+                let corners = &tab.style().corner_radii;
+                assert_eq!(corners.top_left.is_some(), cards);
+                assert_eq!(corners.top_right.is_some(), cards);
+            });
+        }
         visual.update(|window, _| window.remove_window());
     }
 

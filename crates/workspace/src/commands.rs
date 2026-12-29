@@ -338,11 +338,27 @@ impl Category {
                     .group(),
                 I::new("app_menu.next_match", SearchMatch(false)).binding(),
             ],
-            Self::Window => vec![
-                I::new("app_menu.minimize", Minimize),
-                I::new("app_menu.zoom_window", Zoom),
-                I::new("app_menu.close_window", CloseWindow).group(),
-            ],
+            Self::Window => {
+                let mut items = vec![
+                    I::new("app_menu.minimize", Minimize),
+                    I::new("app_menu.zoom_window", Zoom),
+                ];
+                items.extend(
+                    panes::ACTIONS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(action, label, _))| {
+                            let item = I::new(label, Pane(action)).binding();
+                            if matches!(i, 0 | 4 | 8) {
+                                item.group()
+                            } else {
+                                item
+                            }
+                        }),
+                );
+                items.push(I::new("app_menu.close_window", CloseWindow).group());
+                items
+            }
             Self::Help => vec![
                 I::new("app_menu.about", About),
                 I::new("update.check", CheckUpdates),
@@ -511,6 +527,7 @@ pub(super) enum Command {
     Fullscreen,
     Jump(Navigate),
     Cycle(isize),
+    Pane(panes::PaneAction),
     Minimize,
     Zoom,
     CloseWindow,
@@ -561,7 +578,10 @@ impl Command {
                         .is_empty()
             }
             Jump(direction) => workspace.can_navigate(*direction, cx),
-            Cycle(_) => document.is_some() && workspace.tabs.len() > 1,
+            Cycle(_) => {
+                document.is_some() && workspace.pane_indices(workspace.panes.active).len() > 1
+            }
+            Pane(action) => workspace.pane_action_enabled(*action, cx),
             TogglePinTab => document.is_some(),
             Edit(command, canvas) => {
                 matches!(document, Some(DocumentView::Compare(view)) if view.read(cx).supports(*command))
@@ -669,6 +689,7 @@ impl Workspace {
     ) {
         use Command::*;
         match command {
+            Pane(action) => self.pane_action(&action, window, cx),
             Settings => self.open_settings(&settings_ui::OpenSettings, window, cx),
             NewFile => self.add_tab(None, window, cx),
             NewWhiteboard => self.add_drawing(None, window, cx),
