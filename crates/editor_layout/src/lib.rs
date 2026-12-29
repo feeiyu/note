@@ -17,18 +17,18 @@ use std::sync::Arc;
 
 const LINE_HEIGHT: f32 = settings::DEFAULT_LINE_HEIGHT as f32;
 
-/// Some installations ship DejaVu Sans without its oblique faces. Selecting
-/// Italic then silently resolves to the upright face; use a real italic face
-/// from a proportional fallback instead. GPUI caches these font resolutions.
-fn italic_font(mut requested: Font, resolves_distinct: impl Fn(&Font) -> bool) -> Font {
+/// Keep the requested family when the platform supplies native or synthetic
+/// italics. A missing family can still resolve both styles to the same default
+/// face, so try a proportional fallback in that case.
+fn italic_font(mut requested: Font, available: impl Fn(&Font) -> bool) -> Font {
     requested.style = FontStyle::Italic;
-    if resolves_distinct(&requested) {
+    if available(&requested) {
         return requested;
     }
     for family in ["Liberation Sans", "Noto Sans", "Arial", ".SystemUIFont"] {
         let mut candidate = requested.clone();
         candidate.family = family.into();
-        if resolves_distinct(&candidate) {
+        if available(&candidate) {
             return candidate;
         }
     }
@@ -122,7 +122,19 @@ struct VisualLine {
     bytes: Range<usize>,
     x: Pixels,
     shift: Pixels,
+    trailing: Pixels,
     fragments: Vec<inline_code::Fragment>,
+}
+
+impl VisualLine {
+    fn x_for_index(&self, line: &LineLayout, byte: usize) -> Pixels {
+        let x = line.x_for_index(byte) - self.x + self.shift;
+        if byte == self.bytes.end {
+            x + self.trailing
+        } else {
+            x
+        }
+    }
 }
 
 /// Repaint the original visual line through the cursor's cell. Shaping a
@@ -444,8 +456,15 @@ impl TextLayout {
                     run.font = italic_font(run.font, |candidate| {
                         let mut upright = candidate.clone();
                         upright.style = FontStyle::Normal;
-                        window.text_system().resolve_font(candidate)
-                            != window.text_system().resolve_font(&upright)
+                        let system = window.text_system();
+                        let id = system.resolve_font(candidate);
+                        // An italic-only family (e.g. Z003) legitimately resolves
+                        // both requests to the same physical italic face.
+                        id != system.resolve_font(&upright)
+                            || (cfg!(any(target_os = "linux", target_os = "macos"))
+                                && system
+                                    .get_font_for_id(id)
+                                    .is_some_and(|f| f.family == candidate.family))
                     });
                 }
                 if link || underline {
@@ -533,6 +552,7 @@ impl TextLayout {
         }
         if !code || !inline_code.is_empty() {
             for line in &mut lines {
+                wrap::reserve_italics(line);
                 wrap::wrap_prose(line, width);
             }
         }
@@ -611,7 +631,7 @@ impl TextLayout {
                     .map(|b| line.runs()[b.run_ix].glyphs[b.glyph_ix].index),
             );
             stops.push(line.len());
-            for bytes in stops.windows(2) {
+            for (row, bytes) in stops.windows(2).enumerate() {
                 let x = line.unwrapped_layout.x_for_index(bytes[0]);
                 let actual = line.unwrapped_layout.x_for_index(bytes[1]) - x;
                 // Match GPUI's paint origin even if a final separator hangs
@@ -627,6 +647,10 @@ impl TextLayout {
                     bytes: bytes[0]..bytes[1],
                     x,
                     shift,
+                    trailing: line
+                        .wrap_boundaries
+                        .get(row)
+                        .map_or(px(0.), |&at| wrap::overhang(&line.unwrapped_layout, at)),
                     fragments: Vec::new(),
                 });
             }
@@ -815,7 +839,7 @@ impl TextLayout {
             .saturating_sub(visual.start)
             .clamp(visual.bytes.start, visual.bytes.end);
         point(
-            self.lines[visual.line].unwrapped_layout.x_for_index(local) - visual.x + visual.shift,
+            visual.x_for_index(&self.lines[visual.line].unwrapped_layout, local),
             px(index as f32 * self.line_height),
         )
     }
@@ -1065,8 +1089,8 @@ impl TextLayout {
                     return None;
                 }
                 let line = &self.lines[visual.line].unwrapped_layout;
-                let left = line.x_for_index(start - visual.start) - visual.x + visual.shift;
-                let mut right = line.x_for_index(end - visual.start) - visual.x + visual.shift;
+                let left = visual.x_for_index(line, start - visual.start);
+                let mut right = visual.x_for_index(line, end - visual.start);
                 if selected_line_end {
                     // Zed extends selected non-final rows by twice the corner
                     // radius, giving newline-only selections a visible width.
@@ -2128,6 +2152,70 @@ mod tests {
         assert_eq!(fallback.weight, FontWeight::BOLD);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[gpui::test]
+    fn synthetic_italic_highlight_ends_before_upright_text_and_covers_wraps(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::TextLayout;
+        use gpui::{Point, px};
+        use language::{Alignment, Projection};
+
+        let system = gpui_platform::current_text_system();
+        let family = if cfg!(target_os = "macos") {
+            "PingFang SC"
+        } else {
+            "Noto Sans CJK SC"
+        };
+        if cfg!(target_os = "linux") && system.font_id(&font(family)).is_err() {
+            return;
+        }
+        let mut cx =
+            gpui::TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, system);
+        cx.update(theme::init);
+        let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
+        visual.update(|window, _| {
+            let mut layout = |source: &str, width| {
+                let projection = Projection::markdown(source, false);
+                TextLayout::with_typography(
+                    &projection.rich,
+                    0,
+                    false,
+                    false,
+                    width,
+                    Alignment::Left,
+                    window,
+                    &theme::LIGHT,
+                    &settings::Typography {
+                        buffer_font_family: family.into(),
+                        ..Default::default()
+                    },
+                )
+            };
+            let plain = layout("中文斜体正文", px(600.));
+            let edge = "中文斜体".len();
+            let extra = plain.lines[0].unwrapped_layout.font_size / 4.;
+            for source in ["==*中文斜体*==正文", "==***中文斜体***==正文"] {
+                let row = layout(source, px(600.));
+                let rect = row.selection(0..edge, Point::default())[0];
+                assert_eq!(row.position(3), plain.position(3));
+                assert_eq!(rect.right(), plain.position(edge).x + extra);
+                assert_eq!(rect.right(), row.position(edge).x);
+                assert_eq!(row.index_at(row.position(edge)), edge);
+
+                // Two upright glyphs would fit, but their slanted ink would not.
+                let wrapped = layout(source, plain.position(6).x);
+                let rects = wrapped.selection(0..edge, Point::default());
+                assert_eq!(rects.len(), 4);
+                for (i, rect) in rects.iter().enumerate() {
+                    assert_eq!(rect.right(), plain.position(3).x + extra);
+                    assert_eq!(rect.right(), wrapped.position_at_wrap((i + 1) * 3, true).x);
+                }
+            }
+        });
+        cx.quit();
+    }
+
     #[gpui::test]
     fn nested_markdown_attributes_are_passed_to_the_shaper(cx: &mut gpui::TestAppContext) {
         use super::TextLayout;
@@ -2136,12 +2224,22 @@ mod tests {
         cx.update(theme::init);
         let (_, visual) = cx.add_window_view(|_, _| gpui::Empty);
         visual.update(|window, _| {
-            for source in [
-                "***both***",
-                "<b><em>both</em></b>",
-                "[***both***](https://example.com)",
+            for (source, weight) in [
+                ("***both***", FontWeight::BOLD),
+                ("<b><em>both</em></b>", FontWeight::BOLD),
+                ("[***both***](https://example.com)", FontWeight::BOLD),
+                ("*中文斜体*", FontWeight::NORMAL),
+                ("***加粗斜体***", FontWeight::BOLD),
+                ("==*高亮斜体*==", FontWeight::NORMAL),
+                ("==***加粗高亮斜体***==", FontWeight::BOLD),
             ] {
                 let projection = language::Projection::markdown(source, false);
+                if source.starts_with("==") {
+                    assert!(projection.rich.spans.iter().any(|span| {
+                        span.style == language::Style::Highlight
+                            && span.bytes == (0..projection.rich.text.len())
+                    }));
+                }
                 let layout = TextLayout::new(
                     &projection.rich,
                     0,
@@ -2153,7 +2251,7 @@ mod tests {
                     &theme::LIGHT,
                 );
                 let actual = &layout.shaping_runs[0].font;
-                assert_eq!(actual.weight, FontWeight::BOLD, "{source}");
+                assert_eq!(actual.weight, weight, "{source}");
                 assert_eq!(actual.style, FontStyle::Italic, "{source}");
                 assert!(layout.position(projection.rich.text.len()).x > px(0.));
             }

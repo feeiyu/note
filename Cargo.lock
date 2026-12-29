@@ -1589,6 +1589,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "diffy"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b545b8c50194bdd008283985ab0b31dba153cfd5b3066a92770634fbc0d7d291"
+dependencies = [
+ "nu-ansi-term",
+]
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1824,6 +1833,8 @@ name = "editor_layout"
 version = "0.0.1"
 dependencies = [
  "gpui",
+ "gpui_italic",
+ "gpui_platform",
  "language",
  "media",
  "settings",
@@ -2733,6 +2744,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_italic"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "unicode-properties",
+]
+
+[[package]]
 name = "gpui_platform"
 version = "0.3.0"
 source = "git+https://github.com/zed-industries/gpui?rev=1d0324f0ad2f57579df13f097c7cf337ffb16bc5#1d0324f0ad2f57579df13f097c7cf337ffb16bc5"
@@ -2853,7 +2872,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/zed-industries/gpui?rev=1d0324f0ad2f57579df13f097c7cf337ffb16bc5#1d0324f0ad2f57579df13f097c7cf337ffb16bc5"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2862,11 +2880,14 @@ dependencies = [
  "core-foundation",
  "core-foundation-sys",
  "core-graphics",
+ "core-text",
  "ctor",
+ "diffy",
  "dispatch2",
  "foreign-types 0.5.0",
  "futures",
  "gpui",
+ "gpui_italic",
  "gpui_platform_apple",
  "gpui_scheduler",
  "gpui_util",
@@ -2875,18 +2896,22 @@ dependencies = [
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-text",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
  "parking_lot",
+ "pathfinder_geometry",
  "raw-window-handle",
  "semver",
  "serde_json",
  "smallvec",
  "strum",
  "uuid",
+ "zed-font-kit",
 ]
 
 [[package]]
@@ -2975,13 +3000,14 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/zed-industries/gpui?rev=1d0324f0ad2f57579df13f097c7cf337ffb16bc5#1d0324f0ad2f57579df13f097c7cf337ffb16bc5"
 dependencies = [
  "anyhow",
  "bytemuck",
  "cosmic-text",
+ "diffy",
  "etagere",
  "gpui",
+ "gpui_italic",
  "gpui_util",
  "itertools 0.14.0",
  "js-sys",
@@ -5080,6 +5106,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0a437a9308232ce794b1e7fdf540d38ea37efc3c73492640c13b4c8568b8f108"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "nu-ansi-term"
+version = "0.50.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

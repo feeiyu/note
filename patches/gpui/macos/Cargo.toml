@@ -1,0 +1,65 @@
+[package]
+name = "gpui_platform_macos"
+version = "0.3.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+build = "../build.rs"
+
+[lib]
+path = "../lib.rs"
+test = false
+doctest = false
+
+[features]
+default = ["gpui/default"]
+bench-support = ["gpui/bench-support", "headless-renderer", "gpui_platform_apple/bench-support"]
+test-support = ["gpui/test-support", "headless-renderer", "gpui_platform_apple/test-support"]
+headless-renderer = ["gpui/headless-renderer", "gpui_platform_apple/headless-renderer"]
+runtime_shaders = ["gpui_platform_apple/runtime_shaders"]
+font-kit = ["dep:font-kit", "dep:core-text", "dep:objc2-core-text", "dep:pathfinder_geometry"]
+
+[build-dependencies]
+diffy = "0.4"
+
+[dependencies]
+gpui.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+italic.workspace = true
+core-text = { version = "21", optional = true }
+objc2-core-text = { version = "0.3.2", default-features = false, optional = true, features = ["std", "CTFont", "CTFontDescriptor", "CTParagraphStyle"] }
+pathfinder_geometry = { version = "0.5", optional = true }
+font-kit = { git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", package = "zed-font-kit", default-features = false, optional = true, features = ["source"] }
+gpui_platform_apple = { git = "https://github.com/zed-industries/gpui", rev = "1d0324f0ad2f57579df13f097c7cf337ffb16bc5" }
+gpui_scheduler = { git = "https://github.com/zed-industries/gpui", rev = "1d0324f0ad2f57579df13f097c7cf337ffb16bc5" }
+gpui_util = { git = "https://github.com/zed-industries/gpui", rev = "1d0324f0ad2f57579df13f097c7cf337ffb16bc5" }
+accesskit = { version = "0.25.2", features = ["enumn"] }
+accesskit_macos = "0.27.3"
+anyhow.workspace = true
+block2 = "0.6"
+core-foundation = "0.10"
+core-foundation-sys = "0.8.6"
+core-graphics = "0.24"
+ctor = "1.0.12"
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "block2", "objc2"] }
+foreign-types = "0.5"
+futures = "0.3.34"
+image.workspace = true
+itertools = "0.14.0"
+log.workspace = true
+objc2 = "0.6"
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSDocumentController", "NSDragging", "NSDraggingItem", "NSEvent", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSScroller", "NSTrackingArea", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-quartz-core", "objc2-uniform-type-identifiers"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGDirectDisplay", "CGColor", "objc2"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["CVBuffer", "CVImageBuffer", "CVHostTime"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSAttributedString", "NSBundle", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSNull", "NSObjCRuntime", "NSObject", "NSProcessInfo", "NSRange", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSValue", "objc2-core-foundation", "std"] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+parking_lot = "0.12.1"
+raw-window-handle = "0.6"
+semver = { version = "1.0", features = ["serde"] }
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+strum = { version = "0.28", features = ["derive"] }
+uuid = { workspace = true, features = ["serde"] }

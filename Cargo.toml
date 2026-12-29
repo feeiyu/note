@@ -109,6 +109,12 @@ html5ever = "0.40.1"
 pulldown-cmark = { git = "https://github.com/pulldown-cmark/pulldown-cmark", rev = "a9dc6d93641238c5256e6e7a6a6ed072483c6e5e", default-features = false, features = ["std"] }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "1d0324f0ad2f57579df13f097c7cf337ffb16bc5" }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "1d0324f0ad2f57579df13f097c7cf337ffb16bc5", default-features = false, features = ["font-kit", "wayland", "x11"] }
+italic = { package = "gpui_italic", path = "patches/gpui/italic" }
+
+# Patch only the two native text backends. See patches/gpui/README.md.
+[patch."https://github.com/zed-industries/gpui"]
+gpui_renderer_wgpu = { path = "patches/gpui/wgpu" }
+gpui_platform_macos = { path = "patches/gpui/macos" }
 
 [profile.release]
 lto = "thin"

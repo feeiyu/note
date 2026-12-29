@@ -9,6 +9,7 @@ test-support = []
 
 [dependencies]
 gpui.workspace = true
+italic.workspace = true
 language.workspace = true
 media.workspace = true
 settings.workspace = true
@@ -21,3 +22,4 @@ unicode-segmentation.workspace = true
 [dev-dependencies]
 gpui.workspace = true
 gpui.features = ["test-support"]
+gpui_platform = { workspace = true, features = ["text-system"] }
