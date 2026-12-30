@@ -326,6 +326,34 @@ impl ScanOptions {
             inclusions: settings.file_scan_inclusions.clone(),
         }
     }
+
+    pub(super) fn filters(&self) -> std::io::Result<ScanFilters> {
+        fn compile(patterns: &[String]) -> std::io::Result<globset::GlobSet> {
+            let mut builder = globset::GlobSetBuilder::new();
+            for pattern in patterns {
+                builder.add(globset::Glob::new(pattern).map_err(std::io::Error::other)?);
+            }
+            builder.build().map_err(std::io::Error::other)
+        }
+        Ok(ScanFilters {
+            exclusions: compile(&self.exclusions)?,
+            inclusions: compile(&self.inclusions)?,
+        })
+    }
+}
+
+pub(super) struct ScanFilters {
+    exclusions: globset::GlobSet,
+    inclusions: globset::GlobSet,
+}
+
+impl ScanFilters {
+    pub(super) fn allows(&self, path: &std::path::Path, ignored: bool) -> bool {
+        let name = path.file_name().unwrap_or_default();
+        !self.exclusions.is_match(path)
+            && !self.exclusions.is_match(name)
+            && (!ignored || self.inclusions.is_match(path) || self.inclusions.is_match(name))
+    }
 }
 
 #[cfg(test)]
@@ -334,16 +362,7 @@ fn read_directory(path: &std::path::Path) -> std::io::Result<Vec<Entry>> {
 }
 
 fn scan_directory(path: &std::path::Path, options: &ScanOptions) -> std::io::Result<Vec<Entry>> {
-    let mut exclusions = globset::GlobSetBuilder::new();
-    for pattern in &options.exclusions {
-        exclusions.add(globset::Glob::new(pattern).map_err(std::io::Error::other)?);
-    }
-    let exclusions = exclusions.build().map_err(std::io::Error::other)?;
-    let mut inclusions = globset::GlobSetBuilder::new();
-    for pattern in &options.inclusions {
-        inclusions.add(globset::Glob::new(pattern).map_err(std::io::Error::other)?);
-    }
-    let inclusions = inclusions.build().map_err(std::io::Error::other)?;
+    let filters = options.filters()?;
     // Both passes are shallow. Keep ignored entries visible (muted) by default,
     // independently of exclusions, matching Zed's project-panel policy.
     let visible = ignore::WalkBuilder::new(path)
@@ -366,16 +385,8 @@ fn scan_directory(path: &std::path::Path, options: &ScanOptions) -> std::io::Res
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         let path = entry.path();
-        let name = entry.file_name();
-        if exclusions.is_match(&path) || exclusions.is_match(&name) {
-            continue;
-        }
         let ignored = !visible.contains(&path);
-        if options.hide_gitignore
-            && ignored
-            && !inclusions.is_match(&path)
-            && !inclusions.is_match(&name)
-        {
+        if !filters.allows(&path, options.hide_gitignore && ignored) {
             continue;
         }
         let kind = entry.file_type()?;

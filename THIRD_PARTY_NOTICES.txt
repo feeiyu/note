@@ -1,3 +1,10 @@
+nucleo-matcher
+==============
+
+Note uses the unmodified nucleo-matcher 0.3.1 under the Mozilla Public
+License 2.0. Source: https://crates.io/crates/nucleo-matcher/0.3.1
+License: https://www.mozilla.org/MPL/2.0/
+
 Excalidraw draw-to-shape recognition and arrowhead sizing
 ========================================================
 

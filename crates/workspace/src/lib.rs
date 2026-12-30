@@ -10,6 +10,7 @@ mod docks;
 mod document_history;
 mod document_view;
 mod export_pdf;
+mod file_finder;
 mod file_icons;
 mod fs_watch;
 mod image_view;

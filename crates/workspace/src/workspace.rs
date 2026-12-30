@@ -65,7 +65,7 @@ pub struct Workspace {
     pub(super) macos: Option<super::macos::Chrome>,
     pub(super) app_menu_trigger_focus: FocusHandle,
     pub(super) app_menu: Option<super::app_menu::AppMenu>,
-    pub(super) command_palette: Option<super::command_palette::Palette>,
+    pub(super) palette: Option<super::command_palette::Palette>,
     pub(super) recent_commands: Vec<String>,
     pub(super) tab_menu: Option<super::tab_menu::TabMenu>,
     close_prompt_pending: bool,
@@ -103,6 +103,7 @@ impl Workspace {
         super::navigation::init(cx);
         super::tab_menu::init(cx);
         super::command_palette::init(cx);
+        super::file_finder::init(cx);
         super::project_search_panel::init(cx);
         let update_indicator = cx.new(|_| UpdateIndicator::default());
         cx.subscribe(
@@ -126,7 +127,7 @@ impl Workspace {
             // Keep the welcome page's primary actions first in tab order.
             app_menu_trigger_focus: cx.focus_handle().tab_index(1).tab_stop(true),
             app_menu: None,
-            command_palette: None,
+            palette: None,
             recent_commands: Vec::new(),
             tab_menu: None,
             close_prompt_pending: false,
@@ -616,6 +617,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_checked_path(kind, path, None, window, cx);
+    }
+
+    pub(super) fn open_checked_path(
+        &mut self,
+        kind: RecentKind,
+        path: PathBuf,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.recent_open_pending {
             return;
         }
@@ -647,7 +659,9 @@ impl Workspace {
                         Ok(path) => {
                             match kind {
                                 RecentKind::Folder => workspace.add_resolved_folder(path, cx),
-                                RecentKind::File => workspace.open_file_tab(path, true, window, cx),
+                                RecentKind::File => {
+                                    workspace.open_file_at_line(path, line, window, cx)
+                                }
                             }
                             workspace.focus_workspace(window, cx);
                         }
@@ -663,6 +677,24 @@ impl Workspace {
                 .ok();
         })
         .detach();
+    }
+
+    pub(super) fn open_file_at_line(
+        &mut self,
+        path: PathBuf,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.active;
+        self.open_file_tab(path, true, window, cx);
+        if let Some(line) = line
+            && let Some(editor) = self.active_menu_document().and_then(DocumentView::text)
+        {
+            editor.update(cx, |editor, cx| {
+                editor.reveal_search_result(line, 0..0, previous == self.active, cx)
+            });
+        }
     }
 
     fn workspace_key_down(
@@ -1602,16 +1634,16 @@ impl Render for Workspace {
         if self.macos.is_some() {
             self.sync_macos(window, cx);
         }
-        let palette_open = self.command_palette.is_some();
+        let palette_open = self.palette.is_some();
         let content = div()
             .size_full()
             .relative()
             // A modal input should not trigger workspace chords or entry-page shortcuts.
-            .key_context(if palette_open {
-                "CommandPalette"
-            } else {
-                "Workspace"
-            })
+            .key_context(
+                self.palette
+                    .as_ref()
+                    .map_or("Workspace", |palette| palette.context()),
+            )
             .track_focus(&self.empty_focus)
             .on_drop(cx.listener(Self::open_dropped_files))
             .on_action(
@@ -1620,6 +1652,7 @@ impl Render for Workspace {
                 }),
             )
             .on_action(cx.listener(Self::toggle_command_palette))
+            .on_action(cx.listener(Self::show_file_finder))
             .on_action(cx.listener(Self::close_tabs_action))
             .on_action(cx.listener(Self::toggle_pin_action))
             .when(!palette_open, |content| {
@@ -1674,7 +1707,7 @@ impl Render for Workspace {
             })
             .child(self.title_bar(window, cx))
             .children(self.app_menu_backdrop(cx))
-            .children(self.command_palette_view(window, cx));
+            .children(self.palette_view(window, cx));
         if let Some(page) = self.entry_page() {
             let workspace = cx.entity().downgrade();
             let page = onboarding::render(

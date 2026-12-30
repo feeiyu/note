@@ -313,7 +313,10 @@ impl Category {
                 I::text("onboarding.vim", TextCommand::ToggleVim).key("F6"),
             ],
             Self::Go => vec![
-                I::new("app_menu.go_back", Jump(Navigate::Back)).binding(),
+                I::new("workspace.file_finder", FileFinder).binding(),
+                I::new("app_menu.go_back", Jump(Navigate::Back))
+                    .binding()
+                    .group(),
                 I::new("app_menu.go_forward", Jump(Navigate::Forward)).binding(),
                 I::new("app_menu.previous_tab", Cycle(-1))
                     .key("Ctrl+Shift+Tab")
@@ -504,6 +507,7 @@ pub(super) enum Command {
     NewFile,
     NewWhiteboard,
     OpenFile,
+    FileFinder,
     OpenFolder,
     ReopenClosed,
     OpenRecent(RecentKind, PathBuf),
@@ -547,7 +551,7 @@ impl Command {
                 .map(|editor| editor.read(cx))
         };
         match self {
-            NewFile | NewWhiteboard | OpenFile | OpenFolder => {
+            NewFile | NewWhiteboard | OpenFile | OpenFolder | FileFinder => {
                 workspace.entry_page() != Some(onboarding::Page::FirstRun)
             }
             OpenRecent(..) => {
@@ -696,6 +700,7 @@ impl Workspace {
             NewFile => self.add_tab(None, window, cx),
             NewWhiteboard => self.add_drawing(None, window, cx),
             OpenFile => self.open_file_dialog(window, cx),
+            FileFinder => self.show_file_finder(&crate::file_finder::Open, window, cx),
             OpenFolder => self.open_folder(&crate::project_panel::OpenFolder, window, cx),
             OpenRecent(kind, path) => self.open_recent(kind, path, window, cx),
             ReopenClosed => {

@@ -1,6 +1,7 @@
-//! A one-shot picker over the same commands as the application menu.
+//! The command palette and file finder share one modal input, selection and focus lifecycle.
 use super::*;
 use crate::commands::{Category, Command, Item, MenuAction};
+use crate::file_finder::{FileAction, FileFinder};
 use gpui::prelude::*;
 use std::ops::Range;
 use text_input::TextInput;
@@ -29,14 +30,24 @@ fn toggle_key() -> &'static str {
 pub(super) struct Palette {
     input: Entity<TextInput>,
     return_focus: Option<FocusHandle>,
-    candidates: Vec<Candidate>,
-    query: String,
-    matches: Vec<Match>,
-    selected: usize,
-    scroll: ScrollHandle,
+    pub list: List,
+    pub query: String,
+    pub selected: usize,
+    pub moved: bool,
+    pub scroll: ScrollHandle,
     _input_observer: Subscription,
     _blur: Subscription,
     _activation: Subscription,
+}
+
+pub(super) enum List {
+    Commands(Commands),
+    Files(FileFinder),
+}
+
+pub(super) struct Commands {
+    candidates: Vec<Candidate>,
+    matches: Vec<Match>,
 }
 
 struct Candidate {
@@ -194,12 +205,9 @@ fn fuzzy(text: &str, query: &[char]) -> Option<(Score, Vec<Range<usize>>)> {
     Some((Score(3, end + 1 - start - query.len(), start), highlights))
 }
 
-impl Palette {
-    fn search(&mut self, query: String, recent: &[String]) {
-        let pattern: Vec<_> = normalized(&query).map(|(ch, _)| ch).collect();
-        self.query = query;
-        self.selected = 0;
-        self.scroll = ScrollHandle::new();
+impl Commands {
+    fn search(&mut self, query: &str, recent: &[String]) {
+        let pattern: Vec<_> = normalized(query).map(|(ch, _)| ch).collect();
         self.matches = self
             .candidates
             .iter()
@@ -219,6 +227,66 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// File names and directories are displayed separately but matched together.
+    pub fn highlighted(
+        text: SharedString,
+        start: usize,
+        ranges: &[Range<usize>],
+        accent: u32,
+    ) -> StyledText {
+        let end = start + text.len();
+        let style = HighlightStyle {
+            color: Some(rgb(accent).into()),
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        };
+        StyledText::new(text).with_highlights(
+            ranges
+                .iter()
+                .filter(|range| range.start >= start && range.end <= end)
+                .map(|range| (range.start - start..range.end - start, style)),
+        )
+    }
+
+    pub fn context(&self) -> &'static str {
+        match self.list {
+            List::Commands(_) => "CommandPalette",
+            List::Files(_) => "FileFinder",
+        }
+    }
+
+    pub fn select_next(&mut self, backwards: bool) {
+        let len = match &self.list {
+            List::Commands(commands) => commands.matches.len(),
+            List::Files(files) => {
+                let Some(matches) = files.current_matches(&self.query) else {
+                    return;
+                };
+                matches.len()
+            }
+        };
+        if len > 0 {
+            self.moved = true;
+            let step = if backwards { len - 1 } else { 1 };
+            self.selected = (self.selected + step) % len;
+            self.scroll.scroll_to_item(self.selected);
+        }
+    }
+
+    pub fn fill_path(
+        &self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        self.input.update(cx, |input, cx| {
+            let range = 0..input.text.len_utf16_cu();
+            input.replace_text_in_range(Some(range), &i18n::display_path(path), window, cx);
+        });
+    }
+}
+
 impl Workspace {
     pub(super) fn toggle_command_palette(
         &mut self,
@@ -226,11 +294,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.command_palette.is_some() {
-            self.dismiss_command_palette(window, cx);
-            return;
+        if let Some(palette) = &self.palette {
+            let is_command_palette = matches!(palette.list, List::Commands(_));
+            self.dismiss_palette(window, cx);
+            if is_command_palette {
+                return;
+            }
         }
 
+        let mut commands = Commands {
+            candidates: Vec::new(),
+            matches: Vec::new(),
+        };
+        for category in Category::TOP_LEVEL {
+            Candidate::collect(category, self, cx, &mut commands.candidates);
+        }
+        commands.search("", &self.recent_commands);
+        self.show_palette(List::Commands(commands), window, cx);
+    }
+
+    pub(super) fn show_palette(&mut self, list: List, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_app_menu(window, cx);
         if self.tab_menu.take().is_some() || self.folders.menu.is_some() {
             self.focus_workspace(window, cx);
@@ -239,52 +322,58 @@ impl Workspace {
         self.docks.dismiss();
         self.window_drag_pending = false;
         let return_focus = window.focused(cx);
-        let input =
-            cx.new(|cx| TextInput::standalone("", cx).localized("command_palette.placeholder"));
+        let placeholder = match list {
+            List::Commands(_) => "command_palette.placeholder",
+            List::Files(_) => "file_finder.placeholder",
+        };
+        let input = cx.new(|cx| TextInput::standalone("", cx).localized(placeholder));
         let focus = input.read(cx).focus.clone();
         let input_observer = cx.observe(&input, |workspace, input, cx| {
-            let Some(palette) = &mut workspace.command_palette else {
+            let Some(palette) = &mut workspace.palette else {
                 return;
             };
             let query = input.read(cx).text.to_string();
             if query != palette.query {
-                palette.search(query, &workspace.recent_commands);
-                cx.notify();
+                palette.query = query;
+                palette.moved = false;
+                match &mut palette.list {
+                    List::Commands(commands) => {
+                        palette.selected = 0;
+                        palette.scroll = ScrollHandle::new();
+                        commands.search(&palette.query, &workspace.recent_commands);
+                        cx.notify();
+                    }
+                    List::Files(files) => files.search(&palette.query),
+                }
             }
         });
         let blur = cx.on_focus_out(&focus, window, |workspace, _, _, cx| {
-            workspace.command_palette = None;
+            workspace.palette = None;
             cx.notify();
         });
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
             if !window.is_window_active() {
-                workspace.dismiss_command_palette(window, cx);
+                workspace.dismiss_palette(window, cx);
             }
         });
-        let mut candidates = Vec::new();
-        for category in Category::TOP_LEVEL {
-            Candidate::collect(category, self, cx, &mut candidates);
-        }
-        let mut palette = Palette {
+        self.palette = Some(Palette {
             input,
             return_focus,
-            candidates,
+            list,
             query: String::new(),
-            matches: Vec::new(),
             selected: 0,
+            moved: false,
             scroll: ScrollHandle::new(),
             _input_observer: input_observer,
             _blur: blur,
             _activation: activation,
-        };
-        palette.search(String::new(), &self.recent_commands);
-        self.command_palette = Some(palette);
+        });
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    fn dismiss_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(palette) = self.command_palette.take() {
+    pub(super) fn dismiss_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = self.palette.take() {
             self.restore_workspace_focus(palette.return_focus, window, cx);
             cx.notify();
         }
@@ -296,10 +385,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(palette) = &self.command_palette else {
+        let Some(Palette {
+            list: List::Commands(commands),
+            ..
+        }) = &self.palette
+        else {
             return;
         };
-        let item = &palette.candidates[candidate].item;
+        let item = &commands.candidates[candidate].item;
         let MenuAction::Run(command) = &item.action else {
             return;
         };
@@ -313,7 +406,7 @@ impl Workspace {
             self.recent_commands.insert(0, item.id.clone());
             self.recent_commands.truncate(12);
         }
-        self.dismiss_command_palette(window, cx);
+        self.dismiss_palette(window, cx);
         self.run_app_menu_command(command, window, cx);
     }
 
@@ -327,42 +420,61 @@ impl Workspace {
         if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
             return;
         }
+        let Some(palette) = &mut self.palette else {
+            return;
+        };
         match key.key.as_str() {
-            "escape" | "tab" => self.dismiss_command_palette(window, cx),
-            "enter" => {
-                if let Some(result) = self
-                    .command_palette
-                    .as_ref()
-                    .and_then(|palette| palette.matches.get(palette.selected))
-                {
-                    self.confirm_palette_command(result.candidate, window, cx);
-                }
+            "tab" if matches!(palette.list, List::Files(_)) => {
+                self.file_action(FileAction::CompletePath, window, cx);
             }
-            "up" | "down" => {
-                let Some(palette) = &mut self.command_palette else {
-                    return;
-                };
-                let len = palette.matches.len();
-                if len > 0 {
-                    let step = if key.key == "up" { len - 1 } else { 1 };
-                    palette.selected = (palette.selected + step) % len;
-                    palette.scroll.scroll_to_item(palette.selected);
-                    cx.notify();
+            "escape" | "tab" => self.dismiss_palette(window, cx),
+            "enter" => match &palette.list {
+                List::Commands(commands) => {
+                    if let Some(result) = commands.matches.get(palette.selected) {
+                        let candidate = result.candidate;
+                        self.confirm_palette_command(candidate, window, cx);
+                    }
                 }
+                List::Files(_) => self.file_action(FileAction::Open, window, cx),
+            },
+            "up" | "down" => {
+                palette.select_next(key.key == "up");
+                cx.notify();
             }
             _ => return, // Leave printable characters to GPUI's text input handler.
         }
         cx.stop_propagation();
     }
 
-    pub(super) fn command_palette_view(
+    pub(super) fn palette_view(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let palette = self.command_palette.as_ref()?;
+        let palette = self.palette.as_ref()?;
         let theme = theme::theme(cx);
         let height = window.viewport_size().height;
+        let (id, title, empty, rows) = match &palette.list {
+            List::Commands(commands) => (
+                "command-palette",
+                i18n::t!("command_palette.title"),
+                i18n::t!("command_palette.no_matches"),
+                commands
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, result)| {
+                        Self::palette_row(commands, ix == palette.selected, result, cx)
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            List::Files(files) => (
+                "file-finder",
+                i18n::t!("workspace.file_finder"),
+                files.empty_message(),
+                files.rows(palette.selected, cx),
+            ),
+        };
         Some(
             deferred(
                 div()
@@ -375,19 +487,23 @@ impl Workspace {
                     .px(ui::u(12.))
                     .pt(ui::scaled(80., cx).min(height * 0.16))
                     .on_any_mouse_down(cx.listener(|workspace, _, window, cx| {
-                        workspace.dismiss_command_palette(window, cx);
+                        workspace.dismiss_palette(window, cx);
                         cx.stop_propagation();
                     }))
                     .child(
                         div()
-                            .id("command-palette")
-                            .debug_selector(|| "command-palette".into())
-                            .aria_label(i18n::t!("command_palette.title"))
+                            .id(id)
+                            .debug_selector(move || id.into())
+                            .aria_label(title)
                             .occlude()
                             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                             .on_key_down(cx.listener(Self::palette_key_down))
+                            .on_modifiers_changed(cx.listener(Self::file_finder_modifiers_changed))
                             .w_full()
-                            .max_w(ui::u(560.))
+                            .max_w(ui::u(match palette.list {
+                                List::Commands(_) => 560.,
+                                List::Files(_) => 720.,
+                            }))
                             .max_h(ui::scaled(440., cx).min(height * 0.76))
                             .flex()
                             .flex_col()
@@ -410,22 +526,20 @@ impl Workspace {
                             )
                             .child(
                                 div()
-                                    .id("command-palette-results")
+                                    .id("palette-results")
                                     .min_h_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&palette.scroll)
-                                    .when(palette.matches.is_empty(), |list| {
+                                    .when(rows.is_empty(), |list| {
                                         list.child(
                                             div()
-                                                .debug_selector(|| "command-palette-empty".into())
+                                                .debug_selector(move || format!("{id}-empty"))
                                                 .p(ui::u(12.))
                                                 .text_color(rgb(theme.muted))
-                                                .child(i18n::t!("command_palette.no_matches")),
+                                                .child(empty),
                                         )
                                     })
-                                    .children(palette.matches.iter().enumerate().map(
-                                        |(ix, result)| Self::palette_row(palette, ix, result, cx),
-                                    )),
+                                    .children(rows),
                             ),
                     ),
             )
@@ -435,29 +549,18 @@ impl Workspace {
     }
 
     fn palette_row(
-        palette: &Palette,
-        ix: usize,
+        commands: &Commands,
+        selected: bool,
         result: &Match,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = theme::theme(cx);
         let candidate = result.candidate;
-        let row = &palette.candidates[candidate];
+        let row = &commands.candidates[candidate];
         let shortcut = row.item.shortcut(cx);
         let selector = format!("command-palette-item-{}", row.item.id);
         let label = |label: &Label, ranges: &[Range<usize>]| {
-            StyledText::new(label.text.clone()).with_highlights(ranges.iter().cloned().map(
-                |range| {
-                    (
-                        range,
-                        HighlightStyle {
-                            color: Some(rgb(theme.accent).into()),
-                            font_weight: Some(FontWeight::BOLD),
-                            ..Default::default()
-                        },
-                    )
-                },
-            ))
+            Palette::highlighted(label.text.clone(), 0, ranges, theme.accent)
         };
         div()
             .id(("command-palette-row", candidate))
@@ -467,7 +570,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(ui::u(8.))
-            .map(ui::menu_item(&theme, ix == palette.selected))
+            .map(ui::menu_item(&theme, selected))
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 cx.stop_propagation();
                 workspace.confirm_palette_command(candidate, window, cx);
@@ -558,7 +661,9 @@ mod tests {
 
         open(visual);
         workspace.read_with(visual, |workspace, _| {
-            let palette = workspace.command_palette.as_ref().unwrap();
+            let super::List::Commands(palette) = &workspace.palette.as_ref().unwrap().list else {
+                panic!()
+            };
             let first = &palette.candidates[palette.matches[0].candidate];
             assert_eq!(first.item.id, "files.new_whiteboard");
             assert!(first.english.is_none());
@@ -656,7 +761,10 @@ mod tests {
             open(visual);
             visual.simulate_input(query);
             workspace.read_with(visual, |workspace, _| {
-                let palette = workspace.command_palette.as_ref().unwrap();
+                let super::List::Commands(palette) = &workspace.palette.as_ref().unwrap().list
+                else {
+                    panic!()
+                };
                 assert_eq!(palette.matches.len(), 1);
                 let result = &palette.matches[0];
                 let candidate = &palette.candidates[result.candidate];

@@ -123,7 +123,7 @@ fn context_label(context: Option<&str>) -> &str {
     match context {
         None => t!("shortcuts.global"),
         Some("Settings") => t!("settings.title"),
-        Some("Workspace") => t!("shortcuts.workspace"),
+        Some("Workspace" | "Workspace || FileFinder") => t!("shortcuts.workspace"),
         Some("Editor") => t!("settings.editor"),
         Some("Editor && VimControl") => t!("shortcuts.vim_control"),
         Some("Editor && DocumentFocus") => t!("shortcuts.document"),

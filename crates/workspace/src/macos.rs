@@ -308,7 +308,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.command_palette.is_some() || window.has_active_prompt() {
+        if self.palette.is_some() || window.has_active_prompt() {
             return;
         }
         // Recheck context at selection time, including dynamic Recent entries.

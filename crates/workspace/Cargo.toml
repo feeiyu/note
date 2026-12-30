@@ -30,6 +30,7 @@ ui.workspace = true
 gpui.workspace = true
 profiling = { workspace = true, optional = true, features = ["profile-with-tracing"] }
 notify.workspace = true
+nucleo-matcher.workspace = true
 ignore.workspace = true
 imara-diff.workspace = true
 language.workspace = true

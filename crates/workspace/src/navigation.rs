@@ -97,6 +97,21 @@ impl History {
 }
 
 impl Workspace {
+    /// Tab switches don't reorder the persisted "Open Recent" menu. Prefer actual
+    /// visits in this window when offering a quick switch back to another file.
+    pub(super) fn visited_files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.history.back.iter().rev().filter_map(|entry| {
+            let Target::Tab(id) = entry.target else {
+                return None;
+            };
+            self.tabs
+                .iter()
+                .find(|tab| tab.id == id)?
+                .requested_path
+                .as_ref()
+        })
+    }
+
     fn current_location(&self, cx: &mut App) -> Option<Entry> {
         let document = self.active_menu_document()?;
         let point = document
