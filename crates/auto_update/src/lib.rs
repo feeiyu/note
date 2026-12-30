@@ -1,41 +1,72 @@
 //! Blocking update operations. The UI runs these on its background executor.
 mod install;
+mod sources;
 
 use anyhow::{Context, Result, ensure};
-use release_channel::{CHANNEL, Channel};
+use release_channel::{CHANNEL, Channel, UpdateSource};
 use reqwest::blocking::Client;
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use sources::Source;
 use std::{
     fs::File,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
-
-const RELEASES: &str = "https://api.github.com/repos/feeiyu/note/releases";
-const DOWNLOAD: &str = "https://github.com/feeiyu/note/releases/download";
 
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
     body: Option<String>,
-    draft: bool,
+    draft: Option<bool>,
+    release_status: Option<String>,
     prerelease: bool,
     assets: Vec<Asset>,
 }
 
 #[derive(Deserialize)]
 struct Asset {
+    #[serde(rename = "type")]
+    kind: Option<String>,
     name: String,
-    size: u64,
+    size: Option<u64>,
     digest: Option<String>,
 }
 
+impl Asset {
+    fn metadata(&self) -> Result<(u64, &str)> {
+        let size = self
+            .size
+            .filter(|&n| n > 0)
+            .context("invalid release asset size")?;
+        let digest = self
+            .digest
+            .as_deref()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .context("missing or invalid release asset SHA-256 digest")?;
+        Ok((size, digest))
+    }
+
+    fn equivalent(&self, other: &Self) -> bool {
+        let (Ok((size, hash)), Ok((other_size, other_hash))) = (self.metadata(), other.metadata())
+        else {
+            return false;
+        };
+        self.name == other.name && size == other_size && hash.eq_ignore_ascii_case(other_hash)
+    }
+}
+
 impl Release {
-    fn version(&self, channel: Channel) -> Option<Version> {
-        if self.draft || channel == Channel::Dev || self.prerelease != (channel == Channel::Preview)
+    fn version(&self, source: Source, channel: Channel) -> Option<Version> {
+        // GitCode omits `draft` and marks its preview releases with `pre`.
+        if self.draft.unwrap_or(source == Source::GitHub)
+            || self.release_status.as_deref() == Some("draft")
+            || (self.release_status.as_deref() == Some("pre") && !self.prerelease)
+            || channel == Channel::Dev
+            || self.prerelease != (channel == Channel::Preview)
         {
             return None;
         }
@@ -55,10 +86,13 @@ struct Candidate {
     tag: String,
     notes: String,
     asset: Asset,
+    primary: Source,
+    fallback: Option<Source>,
 }
 
 fn latest_on_page(
     releases: Vec<Release>,
+    source: Source,
     channel: Channel,
     newer_than: &Version,
     target: &str,
@@ -67,18 +101,26 @@ fn latest_on_page(
     releases
         .into_iter()
         .filter_map(|release| {
-            let version = release.version(channel)?;
+            let version = release.version(source, channel)?;
             if version <= *newer_than {
                 return None;
             }
             let tag = release.tag_name;
             let filename = format!("note-{tag}-{target}.{extension}");
-            let asset = release.assets.into_iter().find(|a| a.name == filename)?;
+            let asset = release.assets.into_iter().find(|a| {
+                a.name == filename
+                    && match source {
+                        Source::GitHub => a.kind.is_none(),
+                        Source::GitCode => a.kind.as_deref() == Some("attach"),
+                    }
+            })?;
             Some(Candidate {
                 version,
                 tag,
                 notes: release.body.unwrap_or_default(),
                 asset,
+                primary: source,
+                fallback: None,
             })
         })
         .max_by(|a, b| a.version.cmp(&b.version))
@@ -116,7 +158,7 @@ pub enum Check {
 }
 
 pub struct Available {
-    candidate: Candidate,
+    candidate: Box<Candidate>,
     client: Client,
     installation: install::Installation,
 }
@@ -135,7 +177,7 @@ fn update_client(proxy: Option<&str>, no_proxy: Option<reqwest::NoProxy>) -> Res
     Ok(builder.build()?)
 }
 
-pub fn check(current_version: &str, proxy: Option<&str>) -> Result<Check> {
+pub fn check(current_version: &str, proxy: Option<&str>, source: UpdateSource) -> Result<Check> {
     if CHANNEL == Channel::Dev {
         return Ok(Check::Unsupported);
     }
@@ -144,36 +186,11 @@ pub fn check(current_version: &str, proxy: Option<&str>) -> Result<Check> {
     };
     let current = Version::parse(current_version)?;
     let client = update_client(proxy, reqwest::NoProxy::from_env())?;
-    let mut latest: Option<Candidate> = None;
-    // GitHub lists by creation time, not version, and /latest excludes previews.
-    for page in 1.. {
-        let response = client
-            .get(RELEASES)
-            .query(&[("per_page", 100), ("page", page)])
-            .send()?
-            .error_for_status()?;
-        let releases: Vec<Release> = serde_json::from_reader(response)?;
-        let last_page = releases.len() < 100;
-        let newer_than = latest
-            .as_ref()
-            .map_or(&current, |candidate| &candidate.version);
-        if let Some(candidate) = latest_on_page(
-            releases,
-            CHANNEL,
-            newer_than,
-            env!("NOTE_TARGET"),
-            installation.extension(),
-        ) {
-            latest = Some(candidate);
-        }
-        if last_page {
-            break;
-        }
-    }
+    let latest = sources::check(source, client.clone(), current, installation.extension())?;
     Ok(match latest {
         None => Check::UpToDate,
         Some(candidate) => Check::Available(Available {
-            candidate,
+            candidate: Box::new(candidate),
             client,
             installation,
         }),
@@ -195,13 +212,6 @@ impl Available {
             client,
             installation,
         } = self;
-        let Candidate { tag, asset, .. } = candidate;
-        let name = asset.name;
-        let digest = asset
-            .digest
-            .as_deref()
-            .and_then(|s| s.strip_prefix("sha256:"))
-            .context("GitHub release asset has no SHA-256 digest")?;
         let mut staging = tempfile::Builder::new();
         #[cfg(unix)]
         {
@@ -209,16 +219,11 @@ impl Available {
             staging.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let staging = staging.prefix("note-update-").tempdir()?;
-        let package = staging.path().join(&name);
-        let response = client
-            .get(format!("{DOWNLOAD}/{tag}/{name}"))
-            .send()?
-            .error_for_status()?;
-        copy_verified(
-            response,
-            File::create(&package)?,
-            asset.size,
-            digest,
+        let package = staging.path().join(&candidate.asset.name);
+        download_package(
+            &candidate,
+            &package,
+            |url| Ok(client.get(url).send()?.error_for_status()?),
             on_progress,
         )?;
         Ok(Download {
@@ -226,6 +231,49 @@ impl Available {
             installation,
             _staging: staging,
         })
+    }
+}
+
+// Only errors from opening or reading the HTTP response permit a second attempt.
+#[derive(Debug)]
+struct NetworkFailure;
+
+impl std::fmt::Display for NetworkFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("update download failed")
+    }
+}
+
+fn download_package<R: Read>(
+    candidate: &Candidate,
+    package: &Path,
+    mut fetch: impl FnMut(String) -> Result<R>,
+    mut on_progress: impl FnMut(u8) -> Result<()>,
+) -> Result<()> {
+    let Candidate { tag, asset, .. } = candidate;
+    let (size, digest) = asset.metadata()?;
+    let mut attempt = |source: Source| {
+        // A dropped progress receiver cancels the download, even if the first
+        // request failed before reporting any bytes. Restart from byte zero.
+        on_progress(0)?;
+        let response = fetch(source.download_url(tag, &asset.name)).context(NetworkFailure)?;
+        copy_verified(
+            response,
+            File::create(package)?,
+            size,
+            digest,
+            &mut on_progress,
+        )
+    };
+    match (attempt(candidate.primary), candidate.fallback) {
+        (Err(error), Some(backup)) if error.is::<NetworkFailure>() => {
+            log::warn!(
+                "Update from {:?} failed, retrying with {backup:?}: {error:#}",
+                candidate.primary
+            );
+            attempt(backup).with_context(|| format!("download from {backup:?}"))
+        }
+        (result, _) => result.with_context(|| format!("download from {:?}", candidate.primary)),
     }
 }
 
@@ -241,7 +289,7 @@ fn copy_verified(
     let mut reported = None;
     let mut buf = [0; 64 * 1024];
     loop {
-        let len = input.read(&mut buf)?;
+        let len = input.read(&mut buf).context(NetworkFailure)?;
         if len == 0 {
             break;
         }
@@ -257,7 +305,7 @@ fn copy_verified(
     }
     ensure!(count > 0 && count == size, "incomplete update download");
     ensure!(
-        hex::encode(sha.finalize()) == digest,
+        hex::encode(sha.finalize()).eq_ignore_ascii_case(digest),
         "update checksum mismatch"
     );
     output.flush()?;
@@ -331,20 +379,21 @@ mod tests {
             let mut release = Release {
                 tag_name: tag.into(),
                 body: None,
-                draft: false,
+                draft: Some(false),
+                release_status: None,
                 prerelease: pre,
                 assets: vec![],
             };
             for channel in [Channel::Stable, Channel::Preview, Channel::Dev] {
                 assert_eq!(
-                    release.version(channel).is_some(),
+                    release.version(Source::GitHub, channel).is_some(),
                     expected == Some(channel),
                     "{tag}"
                 );
             }
-            release.draft = true;
-            assert_eq!(release.version(Channel::Stable), None);
-            assert_eq!(release.version(Channel::Preview), None);
+            release.draft = Some(true);
+            assert_eq!(release.version(Source::GitHub, Channel::Stable), None);
+            assert_eq!(release.version(Source::GitHub, Channel::Preview), None);
         }
     }
 
@@ -362,11 +411,13 @@ mod tests {
             .map(|(tag, suffix)| Release {
                 tag_name: tag.into(),
                 body: Some(format!("## Notes for {tag}")),
-                draft: false,
+                draft: Some(false),
+                release_status: None,
                 prerelease: tag.ends_with("-pre"),
                 assets: vec![Asset {
+                    kind: None,
                     name: format!("note-{tag}-{suffix}"),
-                    size: 1,
+                    size: Some(1),
                     digest: None,
                 }],
             })
@@ -375,6 +426,7 @@ mod tests {
         let select = |channel, version| {
             latest_on_page(
                 releases(),
+                Source::GitHub,
                 channel,
                 &Version::parse(version).unwrap(),
                 "linux",
@@ -404,6 +456,7 @@ mod tests {
             );
             let candidate = latest_on_page(
                 serde_json::from_str(&json).unwrap(),
+                Source::GitHub,
                 Channel::Stable,
                 &Version::new(1, 0, 0),
                 "linux",

@@ -6,7 +6,7 @@ mod shortcuts_page;
 use gpui::prelude::*;
 use gpui::*;
 use i18n::t;
-use settings::{Appearance, PreviewEditMode, PreviewEditTrigger, PreviewKind};
+use settings::{Appearance, PreviewEditMode, PreviewEditTrigger, PreviewKind, UpdateSource};
 use text_input::TextInput;
 use theme::BlockMargin;
 use ui::{platform_window, window_frame, window_icon};
@@ -328,6 +328,7 @@ impl Page {
                 Field::UiSize,
                 Field::UiScale,
                 Field::AutoUpdate,
+                Field::UpdateSource,
             ],
             Self::Network => &[Field::Proxy],
             Self::Images => &[
@@ -407,6 +408,7 @@ impl Page {
 enum Field {
     Language,
     AutoUpdate,
+    UpdateSource,
     Proxy,
     ThemeFamily,
     Theme,
@@ -505,6 +507,7 @@ impl Field {
                 Self::Theme
                     | Self::ThemeFamily
                     | Self::Language
+                    | Self::UpdateSource
                     | Self::CodeIndentStyle
                     | Self::ImageCopyMode
                     | Self::Uploader
@@ -580,6 +583,7 @@ impl Field {
         match self {
             Self::Language => "language",
             Self::AutoUpdate => "auto_update",
+            Self::UpdateSource => "update_source",
             Self::Proxy => "proxy",
             Self::ThemeFamily => "theme_family",
             Self::Theme => "theme",
@@ -653,6 +657,7 @@ impl Field {
         match self {
             Self::Language => "language.title",
             Self::AutoUpdate => "settings.auto_update",
+            Self::UpdateSource => "settings.update_source",
             Self::Proxy => "settings.proxy",
             Self::ThemeFamily => "common.theme",
             Self::Theme => "settings.theme_mode",
@@ -726,6 +731,7 @@ impl Field {
         match self {
             Self::Language => "language.description",
             Self::AutoUpdate => "settings.auto_update_description",
+            Self::UpdateSource => "settings.update_source_description",
             Self::Proxy => "settings.proxy_description",
             Self::ThemeFamily => "settings.theme_description",
             Self::Theme => "settings.theme_mode_description",
@@ -821,6 +827,7 @@ impl Field {
                 | Self::Theme
                 | Self::ThemeFamily
                 | Self::AutoUpdate
+                | Self::UpdateSource
                 | Self::CardLayout
                 | Self::UiFont
                 | Self::UiSize
@@ -1046,6 +1053,11 @@ impl Field {
                 ("auto-update-off", t!("common.off")),
                 ("auto-update-on", t!("common.on")),
             ],
+            Self::UpdateSource => &[
+                ("update-source-auto", t!("settings.update_source_auto")),
+                ("update-source-github", "GitHub"),
+                ("update-source-gitcode", "GitCode"),
+            ],
             Self::MathPrediction => &[("math-off", t!("common.off")), ("math-on", t!("common.on"))],
             Self::MathColor => &[("math-color-auto", "auto")],
             Self::VimInsertExit => &[("vim-insert-exit", "j k")],
@@ -1130,6 +1142,11 @@ impl Field {
             Self::ToolbarShortcutHints => usize::from(value.toolbar_shortcut_hints),
             Self::CursorAnimation => usize::from(value.cursor_animation),
             Self::AutoUpdate => usize::from(value.auto_update),
+            Self::UpdateSource => match value.update_source {
+                UpdateSource::Auto => 0,
+                UpdateSource::GitHub => 1,
+                UpdateSource::GitCode => 2,
+            },
             Self::CursorTrailStrength => (value.cursor_trail_strength * 100.).round() as usize,
             Self::UiFont => names
                 .iter()
@@ -1313,6 +1330,13 @@ impl Field {
             Self::ToolbarShortcutHints => value.toolbar_shortcut_hints = index == 1,
             Self::CursorAnimation => value.cursor_animation = index == 1,
             Self::AutoUpdate => value.auto_update = index == 1,
+            Self::UpdateSource => {
+                value.update_source = [
+                    UpdateSource::Auto,
+                    UpdateSource::GitHub,
+                    UpdateSource::GitCode,
+                ][index]
+            }
             Self::Proxy => value.proxy.clone_from(&defaults.proxy),
             Self::CursorTrailStrength => value.cursor_trail_strength = index as f32 / 100.,
             Self::UiFont => {
@@ -4153,6 +4177,7 @@ mod tests {
         for (field, index, selector) in [
             (Field::VimMode, 1, "settings-choice-vim_mode"),
             (Field::AutoUpdate, 0, "settings-choice-auto_update"),
+            (Field::UpdateSource, 2, "settings-choice-update_source"),
             (
                 Field::StickyNoteVimMode,
                 1,
@@ -4204,6 +4229,7 @@ mod tests {
                     .debug_bounds(match field {
                         Field::CodeIndentStyle => "code-indent-tab",
                         Field::Theme => "theme-light",
+                        Field::UpdateSource => "update-source-gitcode",
                         _ => unreachable!(),
                     })
                     .unwrap();
@@ -4223,6 +4249,7 @@ mod tests {
             let value = settings::get(cx);
             assert!(value.vim_mode && value.source_mode);
             assert!(!value.auto_update);
+            assert_eq!(value.update_source, settings::UpdateSource::GitCode);
             assert!(!value.sticky_note_markdown);
             assert!(value.sticky_note_vim_mode);
             assert_eq!(value.tab_size, 2);

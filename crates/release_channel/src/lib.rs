@@ -7,6 +7,16 @@ pub enum Channel {
     Dev,
 }
 
+/// The download preference is independent of the build's fixed release channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateSource {
+    #[default]
+    Auto,
+    GitHub,
+    GitCode,
+}
+
 impl Channel {
     pub const fn name(self) -> &'static str {
         match self {

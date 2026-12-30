@@ -123,10 +123,13 @@ impl Updater {
             indicator.ready_version().map(str::to_owned)
         });
         let current = ready.clone().unwrap_or_else(|| self.version.to_owned());
-        let proxy = cx.update(|cx| settings::get(cx).proxy.clone());
+        let (source, proxy) = cx.update(|cx| {
+            let settings = settings::get(cx);
+            (settings.update_source, settings.proxy.clone())
+        });
         let check = cx
             .background_executor()
-            .spawn(async move { auto_update::check(&current, proxy.url()) })
+            .spawn(async move { auto_update::check(&current, proxy.url(), source) })
             .await;
         let manual = self.phase.get() == Phase::Manual;
         let asset = match check {
@@ -161,8 +164,8 @@ impl Updater {
         indicator.update(cx, |view, cx| {
             view.downloading(asset.version().to_string(), asset.release_notes(), cx)
         });
-        // The worker only reports changed whole percentages (at most 101
-        // messages). Dropping the receiver also stops the next progress write.
+        // Only whole percentages are reported. Dropping the receiver stops
+        // the next progress write, including the reset before a retry.
         let (tx, rx) = async_channel::unbounded();
         let download = cx
             .background_executor()

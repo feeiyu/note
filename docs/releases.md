@@ -333,23 +333,40 @@ publication after all builds succeed.
 
 ## In-app updates
 
-Installed Stable and Preview builds check `feeiyu/note` GitHub Releases on
-startup and hourly thereafter by default. Disable **Settings → Appearance →
-Automatic updates** (`"auto_update": false`) to turn off background checks and
-downloads. The switch applies immediately and does not disable manual checks.
-Each selects the highest newer numeric version
-with both the matching tag and GitHub prerelease flag, skipping drafts. Dev
-never checks or downloads. See **Help → About** to identify a running build.
+Installed Stable and Preview builds check for updates on startup and hourly
+thereafter by default. Disable **Settings → Appearance → Automatic updates**
+(`"auto_update": false`) to turn off background checks and downloads. The switch
+applies immediately and does not disable manual checks. Dev never checks or
+downloads. See **Help → About** to identify a running build.
 Choose **Help → Check for Updates** in the title bar, or search for **Check for
 Updates** in the command palette (`Ctrl+Shift+P`, `Cmd+Shift+P` on macOS), to
 check immediately. A manual check reports when no newer build is available,
 when checking fails, or when the installation does not support updates.
 
-Note downloads only the package for the installed format and Rust target. It
-checks the byte count and SHA-256 digest from GitHub's release asset metadata
-before enabling **Restart to Update**. While the package is downloading, the
+**Settings → Appearance → Update source** applies to the next check and its
+download. Both sources work without signing in and use the same
+[update proxy](settings.md).
+
+- **Automatic** (`"update_source": "auto"`, also the default for older settings)
+  checks the public `feeiyu/note` release lists on [GitHub](https://github.com/feeiyu/note/releases)
+  and [GitCode](https://gitcode.com/feeiyu/note/releases) in parallel. If one site
+  fails or times out, Note uses the other. If both fail, the check fails.
+- **GitHub** (`"github"`) or **GitCode** (`"gitcode"`) uses only that site, even
+  if it is unavailable or missing a release.
+
+Note selects the highest newer version matching the installed channel, target
+and package format, not the first response. It skips drafts and requires the
+tag and prerelease flag to agree. If both sites offer the same version, Note
+uses the faster response and can restart a failed network download from the
+other site **only** when the filename, byte count and SHA-256 digest match.
+If the metadata conflicts, Automatic uses GitHub only. Note never retries with
+an older version or combines partial downloads.
+
+Note verifies the downloaded byte count and SHA-256 against the selected
+release's metadata before enabling **Restart to Update**. Missing or invalid
+verification data stops the update. While the package is downloading, the
 title bar shows a progress ring. Hover over the ring or **Restart to Update**
-to see the version, download status and the selected GitHub Release's Markdown
+to see the version, download status and the selected release's Markdown
 notes. Note chooses English or Simplified Chinese using the current interface
 language, including **System**. Switching languages does not trigger another
 download. Older single-language releases display their original text.

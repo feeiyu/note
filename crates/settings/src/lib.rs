@@ -9,6 +9,7 @@ pub mod shortcuts;
 mod units;
 pub use i18n::{Language, Locale};
 pub use proxy::ProxySetting;
+pub use release_channel::UpdateSource;
 pub use units::{
     BuiltinUnitRule, OutputUnit, UnitRule, default_unit_rules, validate as validate_unit_rules,
 };
@@ -219,6 +220,7 @@ pub struct PreviewEditing {
 pub struct Settings {
     pub language: Language,
     pub auto_update: bool,
+    pub update_source: UpdateSource,
     pub proxy: ProxySetting,
     pub theme: Appearance,
     pub theme_family: String,
@@ -281,6 +283,7 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             auto_update: true,
+            update_source: UpdateSource::default(),
             proxy: ProxySetting::default(),
             theme: Appearance::default(),
             theme_family: "One".into(),
@@ -1037,6 +1040,25 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_source_defaults_to_auto_and_round_trips_independently_of_polling() {
+        let mut settings: Settings = serde_json::from_str(r#"{"auto_update":false}"#).unwrap();
+        assert_eq!(settings.update_source, UpdateSource::Auto);
+        for (source, key) in [
+            (UpdateSource::Auto, "auto"),
+            (UpdateSource::GitHub, "github"),
+            (UpdateSource::GitCode, "gitcode"),
+        ] {
+            settings.update_source = source;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["update_source"], key);
+            let loaded: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(loaded.update_source, source);
+            assert!(!loaded.auto_update);
+        }
+        assert!(serde_json::from_str::<Settings>(r#"{"update_source":"other"}"#).is_err());
+    }
 
     #[gpui::test]
     fn preview_edit_settings_have_independent_defaults_and_persist(cx: &mut gpui::TestAppContext) {
