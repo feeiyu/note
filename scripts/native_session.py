@@ -139,8 +139,10 @@ class Session:
         window, = opened
         picker = Session(window, self.document, self.images)
         picker.type("One Light")  # Only the appearance page and its theme field match.
-        picker.key("Tab", "Tab", "Return")
-        picker.key("Up", "Up", *(["Down"] * index), "Return", "Escape")
+        # The picker is the last tab stop, even when a Reset button precedes it.
+        picker.key("shift+Tab", "Return")
+        # Arrow navigation wraps, so start from the first option explicitly.
+        picker.key("Home", *(["Down"] * index), "Return", "Escape")
 
 
 @contextmanager
