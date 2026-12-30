@@ -247,46 +247,46 @@ fn auxiliary_window_kind(cx: &App) -> WindowKind {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    General,
     Appearance,
     Editor,
     Images,
-    Typography,
     ThemeStyle,
-    Network,
     Shortcuts,
 }
 
 impl Page {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 6] = [
+        Self::General,
         Self::Appearance,
         Self::Editor,
         Self::Images,
-        Self::Typography,
         Self::ThemeStyle,
-        Self::Network,
         Self::Shortcuts,
     ];
 
     fn title(self) -> &'static str {
+        t!(self.title_key())
+    }
+
+    fn title_key(self) -> &'static str {
         match self {
-            Self::Appearance => t!("settings.appearance"),
-            Self::Images => t!("settings.images"),
-            Self::Editor => t!("settings.editor"),
-            Self::Typography => t!("settings.typography"),
-            Self::ThemeStyle => t!("settings.theme_style"),
-            Self::Network => t!("settings.network"),
-            Self::Shortcuts => t!("shortcuts.title"),
+            Self::General => "settings.general",
+            Self::Appearance => "settings.appearance",
+            Self::Editor => "settings.editor",
+            Self::Images => "settings.images",
+            Self::ThemeStyle => "settings.theme_style",
+            Self::Shortcuts => "shortcuts.title",
         }
     }
 
     fn id(self) -> &'static str {
         match self {
+            Self::General => "general",
             Self::Appearance => "appearance",
-            Self::Images => "images",
             Self::Editor => "editor",
-            Self::Typography => "typography",
+            Self::Images => "images",
             Self::ThemeStyle => "theme-style",
-            Self::Network => "network",
             Self::Shortcuts => "shortcuts",
         }
     }
@@ -312,13 +312,14 @@ impl Page {
                     || settings.image_uploader == settings::ImageUploader::Custom)
                 && (*field != Field::AutoUpload
                     || settings.image_uploader != settings::ImageUploader::Disabled)
-                && (field.matches(query) || field.matches_theme_name(query, cx))
+                && (field.matches(self, query) || field.matches_theme_name(query, cx))
         })
     }
 
     fn fields(self) -> impl Iterator<Item = Field> {
         let fixed: &[Field] = match self {
             Self::Shortcuts => &[],
+            Self::General => &[Field::AutoUpdate, Field::UpdateSource, Field::Proxy],
             Self::Appearance => &[
                 Field::Language,
                 Field::ThemeFamily,
@@ -327,20 +328,30 @@ impl Page {
                 Field::UiFont,
                 Field::UiSize,
                 Field::UiScale,
-                Field::AutoUpdate,
-                Field::UpdateSource,
-            ],
-            Self::Network => &[Field::Proxy],
-            Self::Images => &[
-                Field::ImageCopyMode,
-                Field::ImageCustomPath,
-                Field::Uploader,
-                Field::PicgoPath,
-                Field::UploadCommand,
-                Field::AutoUpload,
             ],
             Self::Editor => &[
                 Field::SourceMode,
+                Field::VimMode,
+                Field::VimInsertExit,
+                Field::StickyNoteVimMode,
+                Field::BufferFont,
+                Field::BufferSize,
+                Field::CodeFont,
+                Field::CodeSize,
+                Field::MermaidFont,
+                Field::SvgFont,
+                Field::PdfFont,
+                Field::MarkdownContentWidthMode,
+                Field::MarkdownContentWidth,
+                Field::SectionNumberDepth,
+                Field::TableVerticalBorders,
+                Field::StickyNoteMarkdown,
+                Field::CodeIndentStyle,
+                Field::TabSize,
+                Field::CursorBlink,
+                Field::CursorAnimation,
+                Field::CursorTrailStrength,
+                Field::ToolbarShortcutHints,
                 Field::PreviewTrigger(PreviewEditTrigger::Caret),
                 Field::PreviewTrigger(PreviewEditTrigger::VimI),
                 Field::PreviewTrigger(PreviewEditTrigger::Enter),
@@ -349,33 +360,18 @@ impl Page {
                 Field::PreviewMode(PreviewKind::Mermaid),
                 Field::PreviewMode(PreviewKind::Formula),
                 Field::PreviewMode(PreviewKind::Drawing),
-                Field::MarkdownContentWidthMode,
-                Field::MarkdownContentWidth,
-                Field::SectionNumberDepth,
-                Field::StickyNoteMarkdown,
-                Field::StickyNoteVimMode,
-                Field::VimMode,
-                Field::VimInsertExit,
-                Field::CodeIndentStyle,
-                Field::TabSize,
-                Field::CursorBlink,
-                Field::ToolbarShortcutHints,
-                Field::CursorAnimation,
-                Field::CursorTrailStrength,
-                Field::TableVerticalBorders,
                 Field::MathPrediction,
                 Field::MathFont,
                 Field::MathSize,
                 Field::MathColor,
             ],
-            Self::Typography => &[
-                Field::BufferFont,
-                Field::BufferSize,
-                Field::CodeFont,
-                Field::CodeSize,
-                Field::MermaidFont,
-                Field::SvgFont,
-                Field::PdfFont,
+            Self::Images => &[
+                Field::ImageCopyMode,
+                Field::ImageCustomPath,
+                Field::Uploader,
+                Field::PicgoPath,
+                Field::UploadCommand,
+                Field::AutoUpload,
             ],
             Self::ThemeStyle => &[
                 Field::LineHeight,
@@ -809,67 +805,40 @@ impl Field {
         }
     }
 
-    fn matches(self, query: &str) -> bool {
-        if self == Self::Language {
-            let text = format!(
-                "language system en zh-cn 简体中文 English {} {} {} {}",
-                settings::Locale::English.text("language.title"),
-                settings::Locale::English.text("language.description"),
-                settings::Locale::SimplifiedChinese.text("language.title"),
-                settings::Locale::SimplifiedChinese.text("common.system"),
-            )
-            .to_lowercase();
-            return query.split_whitespace().all(|word| text.contains(word));
+    fn matches(self, page: Page, query: &str) -> bool {
+        use settings::Locale::{English, SimplifiedChinese};
+
+        if query.is_empty() {
+            return true;
         }
-        let category = if matches!(
-            self,
-            Self::Language
-                | Self::Theme
-                | Self::ThemeFamily
-                | Self::AutoUpdate
-                | Self::UpdateSource
-                | Self::CardLayout
-                | Self::UiFont
-                | Self::UiSize
-                | Self::UiScale
-        ) {
-            "外观 appearance 深色 浅色"
-        } else if self == Self::Proxy {
-            "网络 network"
-        } else if Page::Images.fields().any(|field| field == self) {
-            "图片 图床 images upload"
-        } else if matches!(
-            self,
-            Self::BufferFont
+        let aliases = match (page, self) {
+            // Keep the former page names searchable alongside the current titles.
+            (_, Self::Proxy) => "网络 network",
+            (
+                _,
+                Self::BufferFont
                 | Self::BufferSize
                 | Self::CodeFont
                 | Self::CodeSize
                 | Self::MermaidFont
                 | Self::SvgFont
-                | Self::PdfFont
-                | Self::LineHeight
-                | Self::CodeLineHeight
-                | Self::HeadingLineHeight
-                | Self::ListLineHeight
-                | Self::QuoteLineHeight
-                | Self::TableLineHeight
-                | Self::QuotePadding
-                | Self::QuoteBorderWidth
-                | Self::CodePadding
-                | Self::CodeVerticalPadding
-                | Self::BlockMargin(_)
-        ) {
-            "主题 排版 typography theme override 字体 font"
-        } else {
-            "编辑器 editor"
+                | Self::PdfFont,
+            ) => "排版 typography 字体 font",
+            (_, Self::Language) => "zh-cn",
+            (Page::Appearance, _) => "深色 浅色",
+            (Page::Images, _) => "图床 upload",
+            (Page::ThemeStyle, _) => "override 字体 font",
+            _ => "",
         };
         let text = format!(
-            "{category} {} {} {} {} {} {} {}",
+            "{aliases} {} {} {} {} {} {} {} {} {}",
+            English.text(page.title_key()),
+            SimplifiedChinese.text(page.title_key()),
             self.key(),
-            settings::Locale::English.text(self.title_key()),
-            settings::Locale::English.text(self.description_key()),
-            settings::Locale::SimplifiedChinese.text(self.title_key()),
-            settings::Locale::SimplifiedChinese.text(self.description_key()),
+            English.text(self.title_key()),
+            English.text(self.description_key()),
+            SimplifiedChinese.text(self.title_key()),
+            SimplifiedChinese.text(self.description_key()),
             "system on off 跟随系统 开启 关闭 继承正文 inherit",
             self.options(&[])
                 .iter()
@@ -1479,7 +1448,7 @@ impl SettingsWindow {
             focus,
             search,
             last_query: String::new(),
-            page: Page::Appearance,
+            page: Page::ALL[0],
             scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
             drag_pending: false,
@@ -2731,6 +2700,11 @@ mod tests {
     use super::{CloseSettings, Field, Page, SIDEBAR_WIDTH, SettingsWindow, centered_bounds, open};
     use gpui::{Bounds, IntoElement, TestAppContext, point, px, size};
 
+    fn click_nav(visual: &mut gpui::VisualTestContext, selector: &'static str) {
+        let item = visual.debug_bounds(selector).unwrap();
+        visual.simulate_click(item.center(), Default::default());
+    }
+
     /// A double click on the row at `position`, as the platform reports it.
     fn double_click(visual: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) {
         let modifiers = gpui::Modifiers::default();
@@ -2948,17 +2922,19 @@ mod tests {
             i18n::set_language(language);
             let locale = language.resolve();
             for page in Page::ALL {
+                assert_ne!(page.title(), page.title_key());
                 for field in page.fields() {
                     assert_ne!(locale.text(field.title_key()), field.title_key());
                     assert_ne!(
                         locale.text(field.description_key()),
                         field.description_key()
                     );
-                    assert!(field.matches(field.key()));
+                    assert!(field.matches(page, field.key()));
+                    assert!(field.matches(page, &page.title().to_lowercase()));
                 }
             }
-            assert!(Field::CursorBlink.matches("cursor blink"));
-            assert!(Field::CursorBlink.matches("光标 闪烁"));
+            assert!(Field::CursorBlink.matches(Page::Editor, "cursor blink"));
+            assert!(Field::CursorBlink.matches(Page::Editor, "光标 闪烁"));
             assert_eq!(
                 Field::HeadingLineHeight.number_index("Inherit text"),
                 Some(0)
@@ -2996,8 +2972,8 @@ mod tests {
             });
             view.read_with(visual, |view, cx| assert_eq!(view.query(cx), "language"));
         }
-        assert!(Field::Language.matches("界面语言"));
-        assert!(Field::Language.matches("interface language"));
+        assert!(Field::Language.matches(Page::Appearance, "界面语言"));
+        assert!(Field::Language.matches(Page::Appearance, "interface language"));
         visual.update(|window, cx| {
             settings::init_at(path, cx);
             assert_eq!(settings::get(cx).language, settings::Language::System);
@@ -3014,6 +2990,7 @@ mod tests {
         });
         let (_, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
         visual.simulate_resize(size(px(1200.), px(900.)));
+        click_nav(visual, "settings-nav-appearance");
         for scale in [100, 125, 150] {
             visual.update(|_, cx| settings::update(cx, |value| value.interface.ui_scale = scale));
             let button = visual.debug_bounds("open-themes-folder").unwrap();
@@ -3061,6 +3038,7 @@ mod tests {
         });
         let (_, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
         visual.simulate_resize(size(px(900.), px(750.)));
+        click_nav(visual, "settings-nav-appearance");
         let button = visual.debug_bounds("open-themes-folder").unwrap();
         visual.simulate_click(button.center(), Default::default());
         assert!(visual.opened_path().is_none());
@@ -3339,18 +3317,17 @@ mod tests {
                     overrides.markdown.apply(&mut style);
                 }
                 assert!(!field.is_modified(&value, &fonts, style, base), "{field:?}");
-                assert!(field.matches(field.key()));
+                assert!(field.matches(page, field.key()));
             }
         }
         assert_eq!(
             Field::TabSize.options(&fonts).len(),
             settings::TAB_SIZES.count()
         );
-        assert!(Page::Editor.fields().any(|field| field.matches("光标")));
-        assert!(Field::Theme.matches("system"));
-        assert!(Field::CursorBlink.matches("光标 闪烁"));
-        assert!(!Field::CursorAnimation.matches("cursor_blink"));
-        assert!(!Field::TabSize.matches("vim_mode"));
+        assert!(Field::Theme.matches(Page::Appearance, "system"));
+        assert!(Field::CursorBlink.matches(Page::Editor, "光标 闪烁"));
+        assert!(!Field::CursorAnimation.matches(Page::Editor, "cursor_blink"));
+        assert!(!Field::TabSize.matches(Page::Editor, "vim_mode"));
     }
 
     #[test]
@@ -3378,6 +3355,7 @@ mod tests {
             settings::init_at(dir.path().join("settings.json"), cx);
         });
         let (_, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        click_nav(visual, "settings-nav-appearance");
         for (width, font_size) in [(900., 14), (800., 13), (626., 13)] {
             visual.update(|_, cx| {
                 settings::update(cx, |value| value.interface.ui_font_size = font_size)
@@ -3403,6 +3381,7 @@ mod tests {
         visual.draw(point(px(0.), px(0.)), size(px(900.), px(750.)), |_, _| {
             view.clone().into_any_element()
         });
+        click_nav(visual, "settings-nav-appearance");
         let trigger = visual.debug_bounds("settings-choice-ui_font_size").unwrap();
         let stepper = visual.debug_bounds("settings-number-ui_font_size").unwrap();
         let next_row = visual.debug_bounds("settings-number-ui_scale").unwrap();
@@ -3758,12 +3737,21 @@ mod tests {
             settings::init_at(path.clone(), cx);
         });
         let (view, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
-        assert!(visual.debug_bounds("settings-choice-proxy").is_none());
-        let network = visual.debug_bounds("settings-nav-network").unwrap();
-        visual.simulate_click(network.center(), Default::default());
-        assert!(visual.debug_bounds("settings-choice-proxy").is_some());
+        let update_controls = [
+            "settings-choice-auto_update",
+            "settings-choice-update_source",
+            "settings-choice-proxy",
+        ];
+        for selector in update_controls {
+            assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+        }
+        click_nav(visual, "settings-nav-appearance");
+        for selector in update_controls {
+            assert!(visual.debug_bounds(selector).is_none(), "{selector}");
+        }
         visual.simulate_keystrokes("ctrl-f");
         visual.simulate_input("网络 proxy");
+        visual.update(|_, cx| assert!(view.read(cx).page == Page::General));
         let trigger = visual.debug_bounds("settings-choice-proxy").unwrap();
         visual.simulate_click(trigger.center(), Default::default());
         let proxy = "https://user:p%40ss@127.0.0.1:7890";
@@ -4413,6 +4401,66 @@ mod tests {
         assert_eq!(bounds.bottom(), visible.bottom());
         let small = Bounds::new(point(px(100.), px(30.)), size(px(800.), px(600.)));
         assert_eq!(centered_bounds(parent, Some(small)), small);
+    }
+
+    #[gpui::test]
+    fn general_opens_first_and_editor_starts_with_modes_and_fonts(cx: &mut TestAppContext) {
+        use settings::PreviewEditTrigger::{Caret, DoubleClick, Enter, VimI};
+
+        cx.update(theme::init);
+        let (view, visual) = cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+        visual.simulate_resize(size(px(900.), px(750.)));
+        let general = visual.debug_bounds("settings-nav-general").unwrap();
+        let appearance = visual.debug_bounds("settings-nav-appearance").unwrap();
+        assert!(general.bottom() <= appearance.top());
+        assert!(visual.debug_bounds("settings-nav-network").is_none());
+        assert!(visual.debug_bounds("settings-nav-typography").is_none());
+        visual.update(|_, cx| {
+            assert!(view.read(cx).page == Page::General);
+            for query in ["general", "通用"] {
+                assert!(Page::General.matching_fields(query, cx).eq([
+                    Field::AutoUpdate,
+                    Field::UpdateSource,
+                    Field::Proxy,
+                ]));
+            }
+        });
+
+        click_nav(visual, "settings-nav-editor");
+        let fonts = [
+            Field::BufferFont,
+            Field::BufferSize,
+            Field::CodeFont,
+            Field::CodeSize,
+            Field::MermaidFont,
+            Field::SvgFont,
+            Field::PdfFont,
+        ];
+        visual.update(|window, cx| {
+            let page = view.read(cx).page;
+            assert!(page == Page::Editor);
+            let mut fields = page.matching_fields("", cx);
+            for field in [
+                Field::SourceMode,
+                Field::VimMode,
+                Field::VimInsertExit,
+                Field::StickyNoteVimMode,
+            ]
+            .into_iter()
+            .chain(fonts)
+            {
+                assert_eq!(fields.next(), Some(field));
+            }
+            let mut triggers =
+                fields.skip_while(|field| !matches!(field, Field::PreviewTrigger(_)));
+            for trigger in [Caret, VimI, Enter, DoubleClick] {
+                assert_eq!(triggers.next(), Some(Field::PreviewTrigger(trigger)));
+            }
+            for query in ["editor typography", "编辑器 排版"] {
+                assert!(page.matching_fields(query, cx).eq(fonts));
+            }
+            window.remove_window();
+        });
     }
 
     #[gpui::test]

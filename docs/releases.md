@@ -334,7 +334,7 @@ publication after all builds succeed.
 ## In-app updates
 
 Installed Stable and Preview builds check for updates on startup and hourly
-thereafter by default. Disable **Settings → Appearance → Automatic updates**
+thereafter by default. Disable **Settings → General → Automatic updates**
 (`"auto_update": false`) to turn off background checks and downloads. The switch
 applies immediately and does not disable manual checks. Dev never checks or
 downloads. See **Help → About** to identify a running build.
@@ -343,7 +343,7 @@ Updates** in the command palette (`Ctrl+Shift+P`, `Cmd+Shift+P` on macOS), to
 check immediately. A manual check reports when no newer build is available,
 when checking fails, or when the installation does not support updates.
 
-**Settings → Appearance → Update source** applies to the next check and its
+**Settings → General → Update source** applies to the next check and its
 download. Both sources work without signing in and use the same
 [update proxy](settings.md).
 

@@ -13,13 +13,14 @@ Press **Esc**, **Ctrl+W** (**Cmd+W** on macOS), or use the window close button
 to close settings without closing or changing your documents.
 
 The sidebar (226 logical pixels at default UI sizing, capped in narrow windows)
-contains search and Appearance, Editor, Images, Typography, Theme Style, Network, and Keyboard Shortcuts
-category navigation. Search matches
-Chinese labels and English keys (for example `theme`, `vim_mode`, `tab_size`); **Ctrl+F / Cmd+F**
+lists General, Appearance, Editor, Images, Theme typography, and Keyboard Shortcuts.
+Settings opens on **General**, with automatic updates, the update source, and the update proxy.
+**Editor** starts with the default WYSIWYG mode, Vim options, and document fonts and sizes.
+Search matches English and Chinese labels and setting keys (for example `theme`, `vim_mode`, `tab_size`); **Ctrl+F / Cmd+F**
 focuses the search field. The right pane contains the user-settings scope,
 category title, and rows with descriptions on the left and controls on the right.
 When a value differs from its default, a **Reset to default** arrow appears
-beside the control. It resets that setting only. In Theme Style it removes
+beside the control. It resets that setting only. In Theme typography it removes
 the individual override for the active light or dark variant.
 
 Controls follow the setting's type:
@@ -34,9 +35,9 @@ Controls follow the setting's type:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `auto_update` | `true` | **Appearance → Automatic updates**. Check and download in the background on Stable and Preview. Installing always requires clicking the title bar button. Manual checks still work when disabled. |
-| `update_source` | `"auto"` | **Appearance → Update source**. Starting with the next automatic or manual check, `"auto"` checks GitHub and GitCode in parallel for the newest compatible version. Choose `"github"` or `"gitcode"` to use only that source for checks and downloads. [How Note chooses a package](releases.md#in-app-updates) |
-| `proxy` | `""` | **Network → Update proxy**. Used for both manual and background checks and their package downloads, starting with the next check. Leave blank to keep environment proxy discovery. Examples: `http://127.0.0.1:7890`, `socks5h://localhost:1080`. A bare `host:port` uses HTTP. Supports HTTP, HTTPS, SOCKS4/4a and SOCKS5/5h; `NO_PROXY` exclusions still apply. For HTTP or HTTPS proxy authentication, use `http://username:password@host:port` or `https://username:password@host:port`. Percent-encode reserved characters in credentials (e.g. `@` as `%40`). Credentials are stored in plain text in `settings.json`. |
+| `auto_update` | `true` | **General → Automatic updates**. Check and download in the background on Stable and Preview. Installing always requires clicking the title bar button. Manual checks still work when disabled. |
+| `update_source` | `"auto"` | **General → Update source**. Starting with the next automatic or manual check, `"auto"` checks GitHub and GitCode in parallel for the newest compatible version. Choose `"github"` or `"gitcode"` to use only that source for checks and downloads. [How Note chooses a package](releases.md#in-app-updates) |
+| `proxy` | `""` | **General → Update proxy**. Used for both manual and background checks and their package downloads, starting with the next check. Leave blank to keep environment proxy discovery. Examples: `http://127.0.0.1:7890`, `socks5h://localhost:1080`. A bare `host:port` uses HTTP. Supports HTTP, HTTPS, SOCKS4/4a and SOCKS5/5h; `NO_PROXY` exclusions still apply. For HTTP or HTTPS proxy authentication, use `http://username:password@host:port` or `https://username:password@host:port`. Percent-encode reserved characters in credentials (e.g. `@` as `%40`). Credentials are stored in plain text in `settings.json`. |
 | `theme_family` | `"One"` | `"One"`, `"Ayu"`, `"Gruvbox"` or a [local theme](themes.md#添加自定义主题) name. Each file in `themes/` beside `settings.json` supplies both light and dark palettes. Restart to discover new or edited files. |
 | `theme` | `"light"` | `"dark"`, `"light"` or `"system"` within the selected family. The legacy `"github_markdown"` value is an alias for `"light"`. |
 | `ui_font_family` | `".SystemUIFont"` | UI font for custom title bars, tabs, sidebars, menus, search fields and dialogs; installed-font picker and system fallback |
@@ -93,7 +94,7 @@ On Chinese systems the default body font is PingFang SC on macOS, Microsoft
 YaHei on Windows and Noto Sans CJK SC on Linux. Otherwise Note uses the macOS
 system font, Segoe UI or Noto Sans, respectively. Saved font names take precedence.
 
-Under **Typography / 排版**, the default code font (`null`) uses monospace for
+Under **Editor / 编辑器**, the default code font (`null`) uses monospace for
 source, code blocks and inline code (Menlo on macOS, Consolas on Windows,
 DejaVu Sans Mono on Linux). An explicit code font
 applies to all three. Mermaid, SVG and PDF body fonts default to **Follow body
