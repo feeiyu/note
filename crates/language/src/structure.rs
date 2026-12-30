@@ -229,6 +229,10 @@ impl EffectiveStructure {
             // Synthetic byte offsets never escape: only row-based semantic
             // fields are copied. Code highlighting and source mapping stay raw.
             let effective = block_context_raw(tree, source, row).0;
+            // On a prefix-only final row the raw content position is EOF,
+            // outside the quote. The normalized newline keeps it inside.
+            block.quote_depth = effective.quote_depth;
+            block.alert = effective.alert;
             block.list_depth = effective.list_depth;
             block.heading = effective.heading;
             block.heading_underline = effective.heading_underline;

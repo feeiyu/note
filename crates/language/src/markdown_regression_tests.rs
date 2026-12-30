@@ -246,6 +246,19 @@ fn empty_quote_rows_keep_depth_and_caret_mapping() {
 }
 
 #[test]
+fn trailing_blank_quote_rows_keep_the_alert_border() {
+    for ending in ["", "\n", "\n\n> ordinary"] {
+        let source = format!("> [!NOTE]\n> \n> hello\n> \n> {ending}");
+        let rows = project_document(&source);
+        for (index, row) in rows[..5].iter().enumerate() {
+            assert_eq!(row.quote_depth, 1, "{source:?}, row {index}");
+            assert_eq!(row.alert, Some(AlertKind::Note), "{source:?}, row {index}");
+        }
+        assert!(rows[5..].iter().all(|row| row.alert.is_none()));
+    }
+}
+
+#[test]
 fn unspaced_quote_openers_and_nonempty_unspaced_text_stay_literal() {
     for eol in ["\n", "\r\n"] {
         for (line, text, depth) in [
