@@ -174,6 +174,48 @@ fn keyboard_selection_and_dismissal_are_scoped_to_one_search(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn filtered_files_use_menu_navigation_and_tab_completes_the_path(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for name in ["guide.md", "guide-a.md", "guide-b.md"] {
+        write(&root, name);
+    }
+    let (workspace, visual) =
+        cx.add_window_view(|window, cx| Workspace::new(vec![root], window, cx));
+    let paths = search(&workspace, visual, "guide");
+    assert_eq!(paths.len(), 3);
+    for (key, expected) in [
+        ("ctrl-p", 2),
+        ("ctrl-n", 0),
+        ("end", 2),
+        ("shift-tab", 2),
+        ("ctrl-c", 2),
+        ("pageup", 0),
+        ("ctrl-n", 1),
+    ] {
+        visual.simulate_keystrokes(key);
+        workspace.read_with(visual, |w, _| {
+            let palette = w.palette.as_ref().unwrap();
+            assert_eq!(palette.selected, expected, "{key}");
+            assert_eq!(palette.query, "guide");
+            assert!(w.tabs.is_empty());
+        });
+    }
+    visual.simulate_keystrokes("tab");
+    workspace.read_with(visual, |w, _| {
+        assert_eq!(
+            w.palette.as_ref().unwrap().query,
+            i18n::display_path(&paths[1])
+        );
+    });
+    visual.simulate_keystrokes("escape");
+    workspace.read_with(visual, |w, _| {
+        assert!(w.palette.is_none() && w.tabs.is_empty())
+    });
+}
+
+#[gpui::test]
 fn directories_follow_file_names_and_show_absolute_paths_outside_project(cx: &mut TestAppContext) {
     cx.update(theme::init);
     let temp = tempfile::tempdir().unwrap();
@@ -361,6 +403,7 @@ fn pending_query_keeps_list_and_selection_but_never_opens_a_stale_row(cx: &mut T
         std::mem::replace(&mut files.requests, paused)
     });
     visual.simulate_input(".md");
+    visual.simulate_keystrokes("home");
     assert_eq!(visual.debug_bounds("file-finder"), Some(bounds));
     assert!(visual.debug_bounds("file-finder-row-1").is_some());
     assert!(visual.debug_bounds("file-finder-empty").is_none());
@@ -420,7 +463,7 @@ fn history_marks_open_and_closed_files_and_promotes_only_name_matches(cx: &mut T
 }
 
 #[gpui::test]
-fn recent_files_cycle_and_confirm_only_after_repeated_shortcut(cx: &mut TestAppContext) {
+fn ctrl_p_always_selects_previous_and_releasing_ctrl_never_opens_a_file(cx: &mut TestAppContext) {
     cx.update(theme::init);
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();
@@ -432,14 +475,24 @@ fn recent_files_cycle_and_confirm_only_after_repeated_shortcut(cx: &mut TestAppC
     });
     visual.run_until_parked();
     visual.simulate_keystrokes("ctrl-tab");
-    assert_eq!(search(&workspace, visual, ""), [c, b.clone(), a]);
+    assert_eq!(search(&workspace, visual, ""), [c, b.clone(), a.clone()]);
     assert!(visual.debug_bounds("file-finder-history-0").is_some());
+    for expected in [2, 1] {
+        visual.simulate_keystrokes("ctrl-p");
+        workspace.read_with(visual, |w, _| {
+            assert_eq!(w.palette.as_ref().unwrap().selected, expected);
+        });
+    }
     visual.simulate_event(ModifiersChangedEvent::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("file-finder").is_some());
-    visual.simulate_keystrokes(KEY);
-    visual.simulate_event(ModifiersChangedEvent::default());
-    visual.run_until_parked();
+    workspace.read_with(visual, |w, cx| {
+        assert_eq!(w.palette.as_ref().unwrap().selected, 1);
+        assert_eq!(
+            w.active_menu_document().unwrap().read(cx).path(),
+            Some(a.as_path())
+        );
+    });
+    visual.simulate_keystrokes("enter");
     assert!(visual.debug_bounds("file-finder").is_none());
     workspace.read_with(visual, |w, cx| {
         assert_eq!(

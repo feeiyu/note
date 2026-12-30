@@ -92,6 +92,7 @@ pub fn init(cx: &mut App) {
         return;
     }
     cx.set_global(Initialized);
+    ui::menu::init_shortcuts(cx);
     cx.bind_keys([KeyBinding::new(
         "escape",
         DismissSettingsControl,
@@ -1902,6 +1903,35 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    fn option_menu_command(
+        &mut self,
+        command: &ui::menu::Command,
+        matches: &[usize],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ui::menu::Command::*;
+        let Some(field) = self.options_open else {
+            return;
+        };
+        match *command {
+            Select(selection) => {
+                if let Some(index) = selection.index(Some(self.menu_cursor), matches.len()) {
+                    self.menu_cursor = index;
+                    self.option_scroll.scroll_to_item(index);
+                    cx.notify();
+                }
+            }
+            Confirm => {
+                if let Some(&index) = matches.get(self.menu_cursor) {
+                    self.save_choice(field, index, cx);
+                    self.dismiss_control(&DismissSettingsControl, window, cx);
+                }
+            }
+            Cancel => self.dismiss_control(&DismissSettingsControl, window, cx),
+        }
+    }
+
     fn commit_number(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = self.number_open else {
             return;
@@ -2285,8 +2315,7 @@ impl SettingsWindow {
                                 div()
                                     .id("settings-options")
                                     .track_focus(&self.menu_focus)
-                                    .key_context("SettingsControl")
-                                    .on_action(cx.listener(Self::dismiss_control))
+                                    .key_context(ui::menu::CONTEXT)
                                     .w(ui::u(
                                         if field.is_font() {
                                             320.
@@ -2308,42 +2337,9 @@ impl SettingsWindow {
                                         this.options_open = None;
                                         cx.notify();
                                     }))
-                                    .on_key_down(cx.listener(
-                                        move |this, event: &KeyDownEvent, window, cx| {
-                                            match event.keystroke.key.as_str() {
-                                                "escape" => {
-                                                    this.options_open = None;
-                                                    window.focus(
-                                                        &this.search.read(cx).focus.clone(),
-                                                        cx,
-                                                    );
-                                                }
-                                                "up" => {
-                                                    this.menu_cursor =
-                                                        this.menu_cursor.saturating_sub(1)
-                                                }
-                                                "down" => {
-                                                    this.menu_cursor = (this.menu_cursor + 1).min(
-                                                        matching_indices.len().saturating_sub(1),
-                                                    )
-                                                }
-                                                "enter" => {
-                                                    if let Some(&index) =
-                                                        matching_indices.get(this.menu_cursor)
-                                                    {
-                                                        this.save_choice(field, index, cx);
-                                                        this.options_open = None;
-                                                        window.focus(
-                                                            &this.search.read(cx).focus.clone(),
-                                                            cx,
-                                                        );
-                                                    }
-                                                }
-                                                _ => return,
-                                            }
-                                            this.option_scroll.scroll_to_item(this.menu_cursor);
-                                            cx.stop_propagation();
-                                            cx.notify();
+                                    .on_action(cx.listener(
+                                        move |this, command, window, cx| {
+                                            this.option_menu_command(command, &matching_indices, window, cx);
                                         },
                                     ))
                                     .when(field.is_font(), |menu| {
@@ -4116,13 +4112,13 @@ mod tests {
             .unwrap();
         visual.simulate_click(trigger.center(), Default::default());
         visual.simulate_input("no-such-font");
-        visual.simulate_keystrokes("enter");
+        visual.simulate_keystrokes("ctrl-n end ctrl-p enter");
         visual.update(|_, cx| assert_eq!(view.read(cx).options_open, Some(Field::BufferFont)));
         visual.simulate_keystrokes("ctrl-a");
         visual.simulate_input("MONO");
         assert!(visual.debug_bounds("buffer_font_family-0").is_none());
         assert!(visual.debug_bounds("buffer_font_family-1").is_some());
-        visual.simulate_keystrokes("down enter");
+        visual.simulate_keystrokes("ctrl-p enter");
         visual.update(|_, cx| {
             assert_eq!(
                 settings::get(cx).typography.buffer_font_family,

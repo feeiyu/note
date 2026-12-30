@@ -2683,6 +2683,11 @@ impl Render for Editor {
             .on_action(cx.listener(Self::normal_before))
             .on_action(cx.listener(Self::run_shortcut))
             .on_action(cx.listener(Self::zoom_document))
+            .when(self.context_menu.is_some(), |editor| {
+                editor
+                    .on_action(cx.listener(Self::menu_command))
+                    .on_action(cx.listener(Self::navigate_submenu))
+            })
             .on_key_down(cx.listener(Self::key_down))
             .child(
                 div()

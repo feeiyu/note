@@ -93,6 +93,10 @@ impl Editor {
         context.add("Editor");
         if self.focus.is_focused(window) {
             context.add("DocumentFocus");
+            if self.context_menu.is_some() {
+                context.add(ui::menu::CONTEXT);
+                context.add(ui::menu::SUBMENU_CONTEXT);
+            }
         }
         if self.standalone_document_focused(window) {
             if !self.vim.accepts_text() && self.context_menu.is_none() && self.marked.is_none() {

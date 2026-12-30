@@ -519,6 +519,11 @@ impl Render for TextInput {
             .h(ui::u(TEXT_HEIGHT))
             .cursor(CursorStyle::IBeam)
             .track_focus(&self.focus)
+            // Bound menu actions run before `key`. Don't submit or dismiss
+            // the picker while the input method is composing a candidate.
+            .when(self.marked.is_some(), |input| {
+                input.on_action(|_: &ui::menu::Command, _, _| {})
+            })
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, action: &Edit, _, cx| this.edit(action, cx)))
             .on_mouse_down(

@@ -3,6 +3,7 @@
 use super::*;
 use commands::{Category, Command, Item, MenuAction};
 use gpui::prelude::*;
+use ui::menu::{Command as MenuCommand, Submenu};
 
 pub(super) struct AppMenu {
     focus: FocusHandle,
@@ -25,6 +26,12 @@ impl MenuPanel {
             selected: None,
             scroll: ScrollHandle::new(),
         }
+    }
+
+    fn selected_action(&self, workspace: &Workspace, cx: &App) -> Option<(usize, MenuAction)> {
+        let index = self.selected?;
+        let item = self.category.items(workspace, cx).into_iter().nth(index)?;
+        Some((index, item.action))
     }
 }
 
@@ -181,62 +188,27 @@ impl Workspace {
         }
     }
 
-    fn app_menu_key_down(
+    fn app_menu_command(
         &mut self,
-        event: &KeyDownEvent,
+        command: &MenuCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(menu) = self.app_menu.as_ref() else {
             return;
         };
-        cx.stop_propagation();
-        if event.keystroke.modifiers.control
-            || event.keystroke.modifiers.platform
-            || event.keystroke.modifiers.alt
-        {
-            return;
-        }
         let depth = menu.panels.len() - 1;
         let panel = &menu.panels[depth];
-        let selected_item = || {
-            panel.selected.and_then(|i| {
-                panel
-                    .category
-                    .items(self, cx)
-                    .into_iter()
-                    .nth(i)
-                    .map(|item| (i, item))
-            })
-        };
-        match event.keystroke.key.as_str() {
-            "escape" | "left" if depth > 0 => {
+        match *command {
+            MenuCommand::Cancel if depth > 0 => {
                 self.app_menu.as_mut().unwrap().panels.pop();
                 cx.notify();
             }
-            "right" => {
-                if let Some((i, item)) = selected_item()
-                    && item.action.submenu().is_some()
-                {
-                    self.activate_menu_row(depth, i, item.action, window, cx);
-                } else if depth == 0 {
-                    self.select_app_menu_category(panel.category.adjacent(false), cx);
-                }
-            }
-            "escape" | "tab" => self.dismiss_app_menu(window, cx),
-            "left" => {
-                self.select_app_menu_category(panel.category.adjacent(true), cx);
-            }
-            "up" | "down" => {
+            MenuCommand::Cancel => self.dismiss_app_menu(window, cx),
+            MenuCommand::Select(selection) => {
                 let items = panel.category.items(self, cx);
-                let len = items.len();
-                let up = event.keystroke.key == "up";
-                let step = if up { len - 1 } else { 1 };
-                let first = panel
-                    .selected
-                    .map_or(if up { len - 1 } else { 0 }, |index| (index + step) % len);
-                let selected = (0..len)
-                    .map(|offset| (first + offset * step) % len)
+                let selected = selection
+                    .indices(panel.selected, items.len())
                     .find(|&index| items[index].action.enabled(self, cx));
                 let panel = &mut self.app_menu.as_mut().unwrap().panels[depth];
                 panel.selected = selected;
@@ -245,12 +217,32 @@ impl Workspace {
                 }
                 cx.notify();
             }
-            "enter" | "space" => {
-                if let Some((i, item)) = selected_item() {
-                    self.activate_menu_row(depth, i, item.action, window, cx);
+            MenuCommand::Confirm => {
+                if let Some((index, action)) = panel.selected_action(self, cx) {
+                    self.activate_menu_row(depth, index, action, window, cx);
                 }
             }
-            _ => {}
+        }
+    }
+
+    fn app_menu_submenu(&mut self, command: &Submenu, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &self.app_menu else {
+            return;
+        };
+        let depth = menu.panels.len() - 1;
+        let panel = &menu.panels[depth];
+        match command {
+            Submenu::Parent if depth > 0 => self.app_menu_command(&MenuCommand::Cancel, window, cx),
+            Submenu::Parent => self.select_app_menu_category(panel.category.adjacent(true), cx),
+            Submenu::Child => {
+                if let Some((index, action)) = panel.selected_action(self, cx)
+                    && action.submenu().is_some()
+                {
+                    self.activate_menu_row(depth, index, action, window, cx);
+                } else if depth == 0 {
+                    self.select_app_menu_category(panel.category.adjacent(false), cx);
+                }
+            }
         }
     }
 
@@ -269,8 +261,16 @@ impl Workspace {
                 div()
                     .id("app-menu")
                     .debug_selector(|| "app-menu".into())
+                    .key_context("Menu Submenu")
                     .track_focus(&menu.focus)
-                    .on_key_down(cx.listener(Self::app_menu_key_down))
+                    .on_action(cx.listener(Self::app_menu_command))
+                    .on_action(cx.listener(Self::app_menu_submenu))
+                    .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
+                            workspace.app_menu_command(&MenuCommand::Confirm, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }))
                     .flex()
                     .flex_col()
                     .items_start()
@@ -1061,7 +1061,7 @@ mod tests {
             visual.debug_bounds("app-menu-dropdown").unwrap().left(),
             visual.debug_bounds("app_menu.edit").unwrap().left()
         );
-        visual.simulate_keystrokes("left up up up");
+        visual.simulate_keystrokes("left end ctrl-p up");
         assert_eq!(
             visual.debug_bounds("app-menu-dropdown").unwrap().left(),
             visual.debug_bounds("app_menu.file").unwrap().left()

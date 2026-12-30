@@ -5,6 +5,7 @@ use crate::file_finder::{FileAction, FileFinder};
 use gpui::prelude::*;
 use std::ops::Range;
 use text_input::TextInput;
+use ui::menu::{Command as MenuCommand, Selection};
 
 actions!(command_palette, [Toggle]);
 
@@ -16,6 +17,7 @@ pub(super) fn init(cx: &mut App) {
         return;
     }
     cx.set_global(Initialized);
+    ui::menu::init_shortcuts(cx);
     cx.bind_keys([KeyBinding::new(toggle_key(), Toggle, None)]);
 }
 
@@ -256,7 +258,7 @@ impl Palette {
         }
     }
 
-    pub fn select_next(&mut self, backwards: bool) {
+    fn select(&mut self, selection: Selection) {
         let len = match &self.list {
             List::Commands(commands) => commands.matches.len(),
             List::Files(files) => {
@@ -266,11 +268,10 @@ impl Palette {
                 matches.len()
             }
         };
-        if len > 0 {
+        if let Some(index) = selection.index(Some(self.selected), len) {
             self.moved = true;
-            let step = if backwards { len - 1 } else { 1 };
-            self.selected = (self.selected + step) % len;
-            self.scroll.scroll_to_item(self.selected);
+            self.selected = index;
+            self.scroll.scroll_to_item(index);
         }
     }
 
@@ -410,25 +411,22 @@ impl Workspace {
         self.run_app_menu_command(command, window, cx);
     }
 
-    fn palette_key_down(
+    fn palette_command(
         &mut self,
-        event: &KeyDownEvent,
+        command: &MenuCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = &event.keystroke;
-        if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
-            return;
-        }
         let Some(palette) = &mut self.palette else {
             return;
         };
-        match key.key.as_str() {
-            "tab" if matches!(palette.list, List::Files(_)) => {
-                self.file_action(FileAction::CompletePath, window, cx);
+        match *command {
+            MenuCommand::Select(selection) => {
+                palette.select(selection);
+                cx.notify();
             }
-            "escape" | "tab" => self.dismiss_palette(window, cx),
-            "enter" => match &palette.list {
+            MenuCommand::Cancel => self.dismiss_palette(window, cx),
+            MenuCommand::Confirm => match &palette.list {
                 List::Commands(commands) => {
                     if let Some(result) = commands.matches.get(palette.selected) {
                         let candidate = result.candidate;
@@ -437,13 +435,7 @@ impl Workspace {
                 }
                 List::Files(_) => self.file_action(FileAction::Open, window, cx),
             },
-            "up" | "down" => {
-                palette.select_next(key.key == "up");
-                cx.notify();
-            }
-            _ => return, // Leave printable characters to GPUI's text input handler.
         }
-        cx.stop_propagation();
     }
 
     pub(super) fn palette_view(
@@ -497,8 +489,24 @@ impl Workspace {
                             .aria_label(title)
                             .occlude()
                             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                            .on_key_down(cx.listener(Self::palette_key_down))
-                            .on_modifiers_changed(cx.listener(Self::file_finder_modifiers_changed))
+                            .key_context(ui::menu::CONTEXT)
+                            .on_action(cx.listener(Self::palette_command))
+                            .on_key_down(cx.listener(
+                                |workspace, event: &KeyDownEvent, window, cx| {
+                                    // Never insert a literal tab into the query. Only a
+                                    // plain Tab in the file finder completes a path.
+                                    if event.keystroke.key == "tab" {
+                                        cx.stop_propagation();
+                                        if !event.keystroke.modifiers.modified() {
+                                            workspace.file_action(
+                                                FileAction::CompletePath,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                },
+                            ))
                             .w_full()
                             .max_w(ui::u(match palette.list {
                                 List::Commands(_) => 560.,
@@ -609,7 +617,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{Workspace, fuzzy, normalized, toggle_key};
-    use gpui::{TestAppContext, VisualTestContext, px};
+    use gpui::{EntityInputHandler, TestAppContext, VisualTestContext, px};
 
     fn open(visual: &mut VisualTestContext) {
         visual.simulate_keystrokes(toggle_key());
@@ -843,6 +851,113 @@ mod tests {
         visual.simulate_keystrokes(toggle_key());
         assert!(visual.debug_bounds("command-palette").is_none());
         visual.update(|window, _| assert!(original_focus.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn menu_shortcuts_navigate_without_editing_the_query_or_reaching_the_workspace(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        let focus = visual.update(|window, cx| window.focused(cx).unwrap());
+        open(visual);
+        visual.simulate_input("e");
+        let last = workspace.read_with(visual, |w, _| {
+            let super::List::Commands(commands) = &w.palette.as_ref().unwrap().list else {
+                panic!();
+            };
+            assert!(commands.matches.len() > 2);
+            commands.matches.len() - 1
+        });
+        for (key, expected) in [
+            ("ctrl-n", 1),
+            ("tab", 1),
+            ("shift-tab", 1),
+            ("ctrl-c", 1),
+            ("ctrl-p", 0),
+            ("ctrl-p", last),
+            ("ctrl-n", 0),
+            ("end", last),
+            ("home", 0),
+            ("pagedown", last),
+            ("pageup", 0),
+            ("shift-pagedown", last),
+            ("shift-pageup", 0),
+            #[cfg(target_os = "macos")]
+            ("cmd-down", last),
+            #[cfg(target_os = "macos")]
+            ("cmd-up", 0),
+        ] {
+            visual.simulate_keystrokes(key);
+            workspace.read_with(visual, |w, _| {
+                let palette = w.palette.as_ref().unwrap();
+                assert_eq!(palette.selected, expected, "{key}");
+                assert_eq!(palette.query, "e");
+                assert_eq!(w.tabs.len(), 1);
+            });
+        }
+        visual.simulate_input("xyz-no-such-command");
+        visual.simulate_keystrokes("ctrl-n end ctrl-p enter");
+        assert!(visual.debug_bounds("command-palette-empty").is_some());
+        visual.simulate_keystrokes("ctrl-a ctrl-c");
+        visual.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("exyz-no-such-command")
+            );
+        });
+        visual.simulate_keystrokes("escape");
+        visual.update(|window, _| assert!(focus.is_focused(window)));
+        visual.simulate_keystrokes("ctrl-n");
+        assert_eq!(workspace.read_with(visual, |w, _| w.tabs.len()), 2);
+    }
+
+    #[gpui::test]
+    fn composing_a_query_does_not_confirm_or_dismiss_the_palette(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        open(visual);
+        let input = workspace.read_with(visual, |w, _| w.palette.as_ref().unwrap().input.clone());
+        input.update_in(visual, |input, window, cx| {
+            input.replace_and_mark_text_in_range(None, "new", Some(3..3), window, cx);
+        });
+        visual.simulate_keystrokes("enter escape");
+        assert!(visual.debug_bounds("command-palette").is_some());
+        input.update_in(visual, |input, window, cx| input.unmark_text(window, cx));
+        visual.simulate_keystrokes("escape");
+        assert!(visual.debug_bounds("command-palette").is_none());
+    }
+
+    #[gpui::test]
+    fn menu_shortcut_overrides_replace_defaults_only_in_the_menu(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            settings::init_at(dir.path().join("settings.json"), cx);
+            settings::update(cx, |settings| {
+                settings
+                    .key_bindings
+                    .insert("menu.select_next".into(), Some("ctrl-j".into()));
+                settings
+                    .key_bindings
+                    .insert("menu.select_previous".into(), None);
+            });
+        });
+        let (workspace, visual) = cx.add_window_view(Workspace::with_empty_document);
+        open(visual);
+        for key in ["ctrl-j", "ctrl-n", "down", "up", "ctrl-p"] {
+            visual.simulate_keystrokes(key);
+            workspace.read_with(visual, |w, _| {
+                assert_eq!(w.palette.as_ref().unwrap().selected, 1, "{key}");
+            });
+        }
+        visual.simulate_keystrokes("escape");
+        visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-p"
+        } else {
+            "ctrl-p"
+        });
+        assert!(visual.debug_bounds("file-finder").is_some());
     }
 
     #[gpui::test]

@@ -404,7 +404,7 @@ fn menu_follows_right_clicked_id_and_skips_protected_delete(cx: &mut TestAppCont
     w.read_with(visual, |w, _| assert_eq!(w.timeline.selected, Some(id)));
     click(visual, "timeline-delete");
     assert!(visual.debug_bounds("timeline-context-menu").is_some());
-    visual.simulate_keystrokes("up");
+    visual.simulate_keystrokes("end");
     w.read_with(visual, |w, _| {
         assert_eq!(w.timeline.menu.as_ref().unwrap().highlighted, Some(3))
     });

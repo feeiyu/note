@@ -6,6 +6,7 @@ pub mod content_zoom;
 mod icon;
 mod icon_button;
 mod interface;
+pub mod menu;
 pub mod platform_window;
 pub mod window_frame;
 pub mod window_icon;

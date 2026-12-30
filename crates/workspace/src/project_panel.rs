@@ -186,6 +186,20 @@ enum TreeSelection {
     Files(Vec<PathBuf>),
 }
 
+pub(super) struct ProjectMenu {
+    pub position: Point<Pixels>,
+    pub selected: Option<usize>,
+}
+
+impl ProjectMenu {
+    pub fn new(position: Point<Pixels>) -> Self {
+        Self {
+            position,
+            selected: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Folders {
     pub(super) roots: Vec<PathBuf>,
@@ -198,7 +212,7 @@ pub(super) struct Folders {
     // Independent of focus and Ctrl selection, so navigating the tree keeps the base.
     pub(super) comparison_base: Option<PathBuf>,
     pub(super) focus: Option<FocusHandle>,
-    pub(super) menu: Option<Point<Pixels>>,
+    pub(super) menu: Option<ProjectMenu>,
     pub(super) editing: Option<super::project_actions::NameEdit>,
     pub(super) busy: bool,
     pub(super) pending_move: Option<(PathBuf, PathBuf)>,
@@ -759,7 +773,8 @@ impl Workspace {
                         })
                         .or_else(|| workspace.folders.roots.first())
                         .cloned();
-                    workspace.folders.menu = root.as_ref().map(|_| event.position);
+                    workspace.folders.menu =
+                        root.as_ref().map(|_| ProjectMenu::new(event.position));
                     workspace.folders.select_one(root);
                     window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
                     cx.stop_propagation();
@@ -922,7 +937,7 @@ impl Workspace {
                         if !workspace.folders.marked().contains(&context_target) {
                             workspace.folders.select_one(Some(context_target.clone()));
                         }
-                        workspace.folders.menu = Some(event.position);
+                        workspace.folders.menu = Some(ProjectMenu::new(event.position));
                         window.focus(workspace.folders.focus.as_ref().unwrap(), cx);
                         cx.stop_propagation();
                         cx.notify();

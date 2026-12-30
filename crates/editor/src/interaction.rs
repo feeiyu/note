@@ -5,6 +5,7 @@ use crate::insertion::Block;
 use gpui::prelude::*;
 use i18n::t;
 use language::{Alignment, TableAction, TableInfo, TableRect};
+use ui::menu::{Command as MenuCommand, Submenu};
 
 pub(crate) const TABLE_HANDLE_HEIGHT: f32 = 16.;
 const TABLE_TOOLBAR_DELAY: Duration = Duration::from_millis(200);
@@ -44,6 +45,16 @@ enum MenuAction {
     Command(Command),
     Group(MenuGroup),
     Mermaid(MermaidAction),
+}
+
+impl MenuAction {
+    fn available(self, has_image: bool) -> bool {
+        has_image
+            || !matches!(
+                self,
+                Self::Mermaid(MermaidAction::Expand | MermaidAction::CopyImage)
+            )
+    }
 }
 
 type MenuItem = (&'static str, ui::Icon, MenuAction);
@@ -753,48 +764,72 @@ impl Editor {
         self.context_menu = None;
     }
 
-    pub(crate) fn menu_key(
+    pub(super) fn navigate_submenu(
         &mut self,
-        key: &str,
+        command: &Submenu,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.menu_items();
+        let Some(menu) = self.context_menu.as_mut() else {
+            return;
+        };
+        match command {
+            Submenu::Parent => menu.submenu = None,
+            Submenu::Child if matches!(items[menu.selected].2, MenuAction::Group(_)) => {
+                menu.submenu = Some(0);
+                menu.submenu_scroll.scroll_to_item(0);
+            }
+            Submenu::Child => return,
+        }
+        cx.notify();
+    }
+
+    pub(super) fn menu_command(
+        &mut self,
+        command: &MenuCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if self.context_menu.is_none() {
-            return false;
-        }
+    ) {
         let items = self.menu_items();
-        let menu = self.context_menu.as_mut().unwrap();
+        let has_image = self
+            .menu_diagram()
+            .and_then(|preview| preview.image())
+            .is_some();
+        let Some(menu) = self.context_menu.as_mut() else {
+            return;
+        };
         let children = match items[menu.selected].2 {
             MenuAction::Group(group) => group_items(group),
             _ => Vec::new(),
         };
-        match key {
-            "escape" if menu.submenu.is_some() => menu.submenu = None,
-            "escape" => self.context_menu = None,
-            "left" => menu.submenu = None,
-            "right" if !children.is_empty() => menu.submenu = Some(0),
-            "up" | "down" => {
-                let delta = if key == "up" { -1 } else { 1 };
-                let (selected, count, scroll) = if let Some(selected) = menu.submenu.as_mut() {
-                    (selected, children.len(), &menu.submenu_scroll)
+        match *command {
+            MenuCommand::Cancel if menu.submenu.is_some() => menu.submenu = None,
+            MenuCommand::Cancel => self.context_menu = None,
+            MenuCommand::Select(selection) => {
+                let (selected, rows, scroll) = if let Some(selected) = menu.submenu.as_mut() {
+                    (selected, &children, &menu.submenu_scroll)
                 } else {
-                    (&mut menu.selected, items.len(), &menu.scroll)
+                    (&mut menu.selected, &items, &menu.scroll)
                 };
-                *selected = (*selected as isize + delta).rem_euclid(count as isize) as usize;
-                scroll.scroll_to_item(*selected);
+                if let Some(index) = selection
+                    .indices(Some(*selected), rows.len())
+                    .find(|&i| rows[i].2.available(has_image))
+                {
+                    *selected = index;
+                    scroll.scroll_to_item(index);
+                }
             }
-            "enter" => {
+            MenuCommand::Confirm => {
                 let action = menu
                     .submenu
                     .map_or(items[menu.selected].2, |i| children[i].2);
                 let index = menu.selected;
                 self.activate_menu_item(index, action, window, cx);
-                return true;
+                return;
             }
-            _ => {}
         }
         cx.notify();
-        true
     }
 
     pub(crate) fn context_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -906,13 +941,7 @@ impl Editor {
                                 }
                                 _ => false,
                             };
-                            let unavailable = !has_image
-                                && matches!(
-                                    action,
-                                    MenuAction::Mermaid(
-                                        MermaidAction::Expand | MermaidAction::CopyImage
-                                    )
-                                );
+                            let unavailable = !action.available(has_image);
                             let row = div()
                                 .id((
                                     if child {

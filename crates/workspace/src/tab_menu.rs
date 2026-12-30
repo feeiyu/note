@@ -2,6 +2,7 @@
 use super::*;
 use crate::project_actions::{PathCopy, path_clipboard_item};
 use gpui::prelude::*;
+use ui::menu::Command as MenuCommand;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(super) enum CloseScope {
@@ -200,7 +201,6 @@ impl Workspace {
 
     pub(super) fn tab_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.tab_menu.as_ref()?;
-        let count = menu.items.len();
         let theme = theme::theme(cx);
         Some(
             deferred(
@@ -211,7 +211,7 @@ impl Workspace {
                         div()
                             .id("tab-context-menu")
                             .debug_selector(|| "tab-context-menu".into())
-                            .key_context("TabMenu")
+                            .key_context("TabMenu Menu")
                             .track_focus(&menu.focus)
                             .occlude()
                             .w(ui::u(240.))
@@ -229,38 +229,26 @@ impl Workspace {
                                 workspace.focus_workspace(window, cx);
                                 cx.notify();
                             }))
-                            .on_key_down(cx.listener(
-                                move |workspace, event: &KeyDownEvent, window, cx| {
+                            .on_action(cx.listener(
+                                |workspace, command: &MenuCommand, window, cx| {
                                     let Some(menu) = workspace.tab_menu.as_mut() else {
                                         return;
                                     };
-                                    match event.keystroke.key.as_str() {
-                                        "escape" => {
+                                    match *command {
+                                        MenuCommand::Cancel => {
                                             workspace.tab_menu = None;
                                             workspace.focus_workspace(window, cx);
                                         }
-                                        "up" => {
+                                        MenuCommand::Select(selection) => {
                                             menu.selected =
-                                                Some(menu.selected.map_or(count - 1, |index| {
-                                                    (index + count - 1) % count
-                                                }));
+                                                selection.index(menu.selected, menu.items.len());
                                         }
-                                        "down" => {
-                                            menu.selected = Some(
-                                                menu.selected
-                                                    .map_or(0, |index| (index + 1) % count),
-                                            );
+                                        MenuCommand::Confirm => {
+                                            if let Some(selected) = menu.selected {
+                                                workspace.run_tab_menu_item(selected, window, cx);
+                                            }
                                         }
-                                        "enter" => {
-                                            let Some(selected) = menu.selected else {
-                                                cx.stop_propagation();
-                                                return;
-                                            };
-                                            workspace.run_tab_menu_item(selected, window, cx);
-                                        }
-                                        _ => return,
                                     }
-                                    cx.stop_propagation();
                                     cx.notify();
                                 },
                             ))
@@ -386,6 +374,13 @@ mod tests {
             ("down", Some(0)),
             ("up", Some(10)),
             ("down", Some(0)),
+            ("ctrl-p", Some(10)),
+            ("ctrl-n", Some(0)),
+            ("end", Some(10)),
+            ("home", Some(0)),
+            ("tab", Some(0)),
+            ("shift-tab", Some(0)),
+            ("ctrl-c", Some(0)),
         ] {
             visual.simulate_keystrokes(keys);
             workspace.read_with(visual, |workspace, _| {

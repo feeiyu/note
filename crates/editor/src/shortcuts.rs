@@ -24,6 +24,7 @@ pub(super) enum EditorShortcut {
 pub fn init_shortcuts(cx: &mut App) {
     use EditorShortcut::*;
     content_zoom::init_shortcuts(cx);
+    ui::menu::init_shortcuts(cx);
     let editor = Some("Editor");
     let document = Some("Editor && DocumentFocus");
     let search = Some("Editor && SearchOpen");

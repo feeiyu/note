@@ -9,6 +9,7 @@ use gpui::prelude::*;
 use i18n::t;
 use std::io;
 use ui::Icon;
+use ui::menu::Command as MenuCommand;
 
 type Job = Box<dyn FnOnce(&Store) + Send>;
 
@@ -715,6 +716,7 @@ impl Workspace {
         let popup = div()
             .id("timeline-context-menu")
             .debug_selector(|| "timeline-context-menu".into())
+            .key_context(ui::menu::CONTEXT)
             .track_focus(&menu.focus)
             .occlude()
             .w(ui::u(300.))
@@ -732,23 +734,21 @@ impl Workspace {
             .on_mouse_down_out(
                 cx.listener(|this, _, window, cx| this.close_timeline_menu(window, cx)),
             )
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            .on_action(cx.listener(move |this, command: &MenuCommand, window, cx| {
                 let Some(menu) = this.timeline.menu.as_mut() else {
                     return;
                 };
-                let index = menu.highlighted;
-                match event.keystroke.key.as_str() {
-                    "escape" => this.close_timeline_menu(window, cx),
-                    "up" => menu.highlighted = Some((index.unwrap_or(0) + count - 1) % count),
-                    "down" => menu.highlighted = Some(index.map_or(0, |i| (i + 1) % count)),
-                    "enter" => {
-                        if let Some(i) = index.filter(|i| *i < count) {
+                match *command {
+                    MenuCommand::Cancel => this.close_timeline_menu(window, cx),
+                    MenuCommand::Select(selection) => {
+                        menu.highlighted = selection.index(menu.highlighted, count);
+                    }
+                    MenuCommand::Confirm => {
+                        if let Some(i) = menu.highlighted.filter(|i| *i < count) {
                             this.run_timeline_item(items[first + i].3, window, cx);
                         }
                     }
-                    _ => return,
                 }
-                cx.stop_propagation();
                 cx.notify();
             }))
             .children(rows);

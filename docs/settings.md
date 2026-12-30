@@ -158,7 +158,10 @@ installed after defaults. A replacement takes the place of all built-in
 variants for that command, including Ctrl and Cmd variants.
 
 Only commands listed on the page are configurable here: settings commands,
-Open Folder, File Finder (`workspace.file_finder`), sidebar and panel shortcuts, Back and Forward (including their Vim bindings),
+Open Folder, File Finder (`workspace.file_finder`), [menu and picker navigation](command-palette.md#列表快捷键)
+(`menu.select_next`, `menu.select_previous`, `menu.select_first`, `menu.select_last`,
+`menu.confirm`, `menu.cancel`, `menu.select_parent`, `menu.select_child`),
+sidebar and panel shortcuts, Back and Forward (including their Vim bindings),
 tab-group close commands, the drawing
 link command, Markdown find/replace and match navigation, selected formatting and view
 commands, and Ctrl/Cmd zoom shortcuts for text documents, whiteboards and media viewers.

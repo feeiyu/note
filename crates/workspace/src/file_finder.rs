@@ -19,7 +19,7 @@ pub(super) fn init(cx: &mut App) {
         [settings::shortcuts::Shortcut::new(
             "workspace.file_finder",
             Open,
-            Some("Workspace || FileFinder"),
+            Some("Workspace"),
             if cfg!(target_os = "macos") {
                 &["cmd-p"]
             } else {
@@ -39,7 +39,6 @@ pub(super) struct FileFinder {
     _task: Task<()>,
     results: Update,
     active: Option<PathBuf>,
-    confirm_on_release: Option<Modifiers>,
     pending_action: Option<FileAction>,
 }
 
@@ -90,7 +89,6 @@ impl FileFinder {
             _task: task,
             results: Update::default(),
             active,
-            confirm_on_release: None,
             pending_action: None,
         }
     }
@@ -98,7 +96,6 @@ impl FileFinder {
     pub fn search(&mut self, query: &str) {
         // Keep the rendered snapshot (including its selection and scroll) until
         // the worker can replace it. Stale rows are never actionable.
-        self.confirm_on_release = None;
         self.pending_action = None;
         let _ = self.requests.try_send(Request::Query(query.into()));
     }
@@ -207,15 +204,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.entry_page() == Some(onboarding::Page::FirstRun) {
-            return;
-        }
-        if let Some(palette) = &mut self.palette {
-            if let List::Files(files) = &mut palette.list {
-                files.confirm_on_release = Some(window.modifiers());
-                palette.select_next(false);
-                cx.notify();
-            }
+        if self.entry_page() == Some(onboarding::Page::FirstRun) || self.palette.is_some() {
             return;
         }
 
@@ -279,23 +268,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn file_finder_modifiers_changed(
-        &mut self,
-        event: &ModifiersChangedEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(Palette {
-            list: List::Files(files),
-            ..
-        }) = &self.palette
-            && let Some(held) = files.confirm_on_release
-            && (!event.modified() || !held.is_subset_of(event))
-        {
-            self.file_action(FileAction::Open, window, cx);
-        }
-    }
-
     pub(super) fn file_action(
         &mut self,
         action: FileAction,
@@ -308,7 +280,6 @@ impl Workspace {
         let List::Files(files) = &mut palette.list else {
             return;
         };
-        files.confirm_on_release = None;
         let Some(matches) = files.current_matches(&palette.query) else {
             files.pending_action = Some(action);
             return;

@@ -3,6 +3,7 @@ use super::*;
 use gpui::prelude::*;
 use std::path::{Component, Path};
 use text_input::TextInput;
+use ui::menu::Command as MenuCommand;
 
 type ProjectMenuItem = (&'static str, ui::Icon, &'static str, Box<dyn Action>);
 
@@ -1100,20 +1101,61 @@ impl Workspace {
         (items, separators)
     }
 
+    fn run_project_menu_item(
+        &mut self,
+        action: &dyn Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.folders.menu = None;
+        window.focus(self.folders.focus.as_ref().unwrap(), cx);
+        window.dispatch_action(action.boxed_clone(), cx);
+        cx.notify();
+    }
+
     pub(super) fn project_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let position = self.folders.menu?;
+        let menu = self.folders.menu.as_ref()?;
         let path = self.folders.selected()?;
         let theme = theme::theme(cx);
         let (items, separators) = self.project_menu_items(path);
+        let count = items.len();
+        let selected = menu
+            .selected
+            .and_then(|i| items.get(i))
+            .map(|item| item.3.boxed_clone());
         Some(
             deferred(
                 anchored()
-                    .position(position)
+                    .position(menu.position)
                     .snap_to_window_with_margin(ui::scaled(8., cx))
                     .child(
                         ui::icon_menu("project-context-menu", cx)
-                            .key_context("ProjectPanel")
+                            .key_context("ProjectPanel Menu")
                             .track_focus(self.folders.focus.as_ref().unwrap())
+                            .on_action(cx.listener(
+                                move |workspace, command: &MenuCommand, window, cx| match *command {
+                                    MenuCommand::Select(selection) => {
+                                        if let Some(menu) = &mut workspace.folders.menu {
+                                            menu.selected = selection.index(menu.selected, count);
+                                            cx.notify();
+                                        }
+                                    }
+                                    MenuCommand::Confirm => {
+                                        if let Some(action) = &selected {
+                                            workspace.run_project_menu_item(
+                                                action.as_ref(),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                    MenuCommand::Cancel => workspace.cancel_project_action(
+                                        &CancelProjectAction,
+                                        window,
+                                        cx,
+                                    ),
+                                },
+                            ))
                             .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
                                 workspace.folders.menu = None;
                                 cx.notify();
@@ -1144,20 +1186,17 @@ impl Workspace {
                                                 icon,
                                                 label,
                                                 shortcut,
-                                                false,
+                                                menu.selected == Some(index),
                                                 &theme,
                                             )
                                             .on_click(
                                                 cx.listener(move |workspace, _, window, cx| {
                                                     cx.stop_propagation();
-                                                    workspace.folders.menu = None;
-                                                    window.focus(
-                                                        workspace.folders.focus.as_ref().unwrap(),
+                                                    workspace.run_project_menu_item(
+                                                        action.as_ref(),
+                                                        window,
                                                         cx,
                                                     );
-                                                    window
-                                                        .dispatch_action(action.boxed_clone(), cx);
-                                                    cx.notify();
                                                 }),
                                             ),
                                         )
@@ -1933,7 +1972,25 @@ mod tests {
                 assert!(workspace.folders.menu.is_some());
             });
             assert!(visual.debug_bounds("panel-position-menu").is_none());
+            visual.simulate_keystrokes("ctrl-n");
+            workspace.read_with(visual, |workspace, _| {
+                assert_eq!(workspace.folders.menu.as_ref().unwrap().selected, Some(0));
+                assert_eq!(workspace.folders.selected(), Some(&expected));
+            });
+            visual.simulate_keystrokes("escape");
+            workspace.read_with(visual, |workspace, _| {
+                assert!(workspace.folders.menu.is_none())
+            });
         }
+        let bounds = visual.debug_bounds("directory-entries").unwrap();
+        let blank = point(bounds.center().x, bounds.bottom() - px(10.));
+        visual.simulate_mouse_down(blank, MouseButton::Right, Default::default());
+        visual.simulate_mouse_up(blank, MouseButton::Right, Default::default());
+        visual.simulate_keystrokes("home enter");
+        workspace.read_with(visual, |w, _| {
+            assert!(w.folders.menu.is_none());
+            assert!(w.folders.editing.as_ref().unwrap().is_creation());
+        });
         visual.update(|window, _| window.remove_window());
     }
 
@@ -2089,7 +2146,10 @@ mod tests {
                 workspace
                     .folders
                     .select_one(Some(root.path().join("note.md")));
-                workspace.folders.menu = Some(point(px(40.), px(60.)));
+                workspace.folders.menu = Some(crate::project_panel::ProjectMenu::new(point(
+                    px(40.),
+                    px(60.),
+                )));
                 workspace
             }),
             hovered: hovered.clone(),
