@@ -69,13 +69,16 @@ fn list_marker_layout(
     theme: &theme::Theme,
     typography: &settings::Typography,
 ) -> TextLayout {
+    // As in a chain, the final byte is a gap with its own advance. It is
+    // outside the marker's interactive bounds, even for a multi-digit label.
+    let text = format!("{marker} ");
     TextLayout::with_typography(
         &RichLine {
-            text: format!("{marker} "),
             spans: vec![language::Span {
-                bytes: 0..marker.len(),
+                bytes: 0..text.len(),
                 style: language::Style::ListMarker,
             }],
+            text,
             ..Default::default()
         },
         0,
@@ -94,7 +97,6 @@ pub(crate) fn task_checkbox(
     layout: &TextLayout,
     origin: Point<Pixels>,
     marker_cell: Option<Bounds<Pixels>>,
-    font_size: u8,
 ) -> Option<(usize, TaskCheckbox)> {
     let (range, checked) = projection.task.as_ref()?;
     let (stop, cell) = if projection.bullet.as_deref() == Some(Projection::TASK_CELL) {
@@ -109,9 +111,7 @@ pub(crate) fn task_checkbox(
             .next()?;
         (range.start, cell)
     };
-    let side = px((f32::from(font_size) * 0.8).round())
-        .min(cell.size.width)
-        .min(cell.size.height);
+    let side = cell.size.width.min(cell.size.height);
     let origin = point(cell.left(), cell.center().y - side / 2.);
     Some((
         stop,
@@ -272,7 +272,7 @@ impl MarkerWidths {
             .unwrapped_width();
         }
         // The whole list shifts by one indentation character once the
-        // separator is typed. The marker itself adds only one space.
+        // separator is typed. The marker column already includes its gap.
         marker_column += px(f32::from(typography.buffer_font_size) / 2.);
         ((!hanging).then(|| Box::new(marker)), marker_column)
     }

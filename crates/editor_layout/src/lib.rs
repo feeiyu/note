@@ -482,7 +482,7 @@ impl TextLayout {
             })
             .collect();
         let mut displayed = rich.text.clone();
-        let mut bullets = bullets::Bullet::reserve_cells(
+        let mut markers = bullets::MarkerCells::reserve(
             rich,
             &mut displayed,
             px(f32::from(typography.buffer_font_size)),
@@ -492,9 +492,7 @@ impl TextLayout {
             .filter(|(byte, text)| !text.is_empty() && displayed.is_char_boundary(*byte))
             .map(|(byte, text)| {
                 displayed.insert_str(byte, text);
-                for bullet in bullets.iter_mut().filter(|b| b.byte >= byte) {
-                    bullet.byte += text.len();
-                }
+                markers.insert(byte, text.len());
                 let mut start = 0;
                 let index = runs
                     .iter()
@@ -546,6 +544,9 @@ impl TextLayout {
             .expect("shape valid editor text")
             .into_iter()
             .collect();
+        if let Some(first) = lines.first_mut() {
+            markers.apply(first);
+        }
         let inline_code_scale = if heading == 0 { 0.9 } else { 1. };
         if !inline_code.is_empty() {
             inline_code::reserve(&mut lines, &inline_code, inline_code_scale, width);
@@ -613,7 +614,7 @@ impl TextLayout {
             inline_code_border: rgb(theme.border_variant).into(),
             inline: pending,
             rasters: Vec::new(),
-            bullets,
+            bullets: markers.bullets,
             align,
         };
         layout.prepare_inline_code();

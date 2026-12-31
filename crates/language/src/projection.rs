@@ -490,12 +490,9 @@ impl Projection {
                     marker.range.start..marker.delimiter_end(source) + 1,
                 )
             };
-            let style = if task.is_none() && marker.number.is_none() {
-                Style::ListMarker
-            } else {
-                Style::Text
-            };
-            self.append(&format!("{text} "), range, source, style);
+            // Keep the separator mapped for motion and deletion, but let layout
+            // size it as a gap, not as a space in the user's text.
+            self.append(&format!("{text} "), range, source, Style::ListMarker);
         }
     }
 
@@ -1284,6 +1281,29 @@ impl Projection {
         self.glyph_at_or_after(byte)
             .map(|g| g.display.start)
             .unwrap_or(self.rich.text.len())
+    }
+
+    /// A chained bullet and its separator can map to the same source range.
+    /// Ending on the dash (Vim) or just after the separator (Shift+Right)
+    /// highlights the same cell. A selection into the body keeps the gap.
+    pub fn selection_display_end(&self, byte: usize) -> usize {
+        let glyph = self.glyph_at_or_after(byte);
+        let end = glyph.map_or(self.rich.text.len(), |g| g.display.start);
+        if let Some(span) = self.rich.spans.first()
+            && span.style == Style::ListMarker
+            && end <= span.bytes.end
+        {
+            if let Some(g) = glyph
+                && end < span.bytes.end
+                && g.source.start < byte
+            {
+                return g.display.end;
+            }
+            if self.rich.text[..end].ends_with(' ') {
+                return end - 1;
+            }
+        }
+        end
     }
 
     /// Normalize a known source offset, not an ambiguous pointer hit. Hidden

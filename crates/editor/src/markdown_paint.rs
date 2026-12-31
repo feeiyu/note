@@ -314,15 +314,13 @@ impl<'a> MarkdownRenderer<'a> {
         cx: &mut App,
     ) {
         let theme = self.theme;
-        let projection = &item.projection;
         if let Some(number) = &item.section_number {
             number.paint_text(item.section_number_text_origin(number), window, cx);
         }
         if let Some(bytes) = yank_bytes
             && let Some(color) = theme.vim_yank_foreground
         {
-            let range = projection.source_to_display(bytes.start.saturating_sub(item.source_byte))
-                ..projection.source_to_display(bytes.end.saturating_sub(item.source_byte));
+            let range = item.display_selection(bytes);
             item.layout
                 .paint_highlighted_text(item.origin, range, rgb(color).into(), window, cx);
         } else {
@@ -332,7 +330,7 @@ impl<'a> MarkdownRenderer<'a> {
 
     pub(crate) fn paint_checkbox(&self, item: &PaintedRow, window: &mut Window) {
         let theme = self.theme;
-        if let Some((_, checkbox)) = item.task_checkbox(self.typography.buffer_font_size) {
+        if let Some((_, checkbox)) = item.task_checkbox() {
             checkbox.paint(rgb(theme.muted), window);
         }
     }

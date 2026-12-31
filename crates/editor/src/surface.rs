@@ -91,7 +91,7 @@ impl Editor {
         }
         self.painted.iter().find_map(|item| {
             let (range, _) = item.projection.task.as_ref()?;
-            let (_, checkbox) = item.task_checkbox(self.typography.buffer_font_size)?;
+            let (_, checkbox) = item.task_checkbox()?;
             checkbox.bounds.contains(&pointer).then_some((
                 item.source_byte + range.start..item.source_byte + range.end,
                 if checkbox.checked { "[ ]" } else { "[x]" },
@@ -166,7 +166,7 @@ impl Editor {
 pub(crate) struct PaintedRow {
     pub layout: Arc<TextLayout>,
     pub projection: Arc<Projection>,
-    /// Shaped list marker plus one space; shared by paint, caret and selection.
+    /// Shaped list marker and its trailing layout gap.
     pub(crate) marker: Option<Box<TextLayout>>,
     /// A visual heading prefix, separate from the editable text layout.
     pub(crate) section_number: Option<Box<TextLayout>>,
@@ -237,6 +237,7 @@ impl PaintedRow {
         self.section_number_origin() - point(self.marker_width(), px(0.))
     }
 
+    /// Full advance from the marker origin to the following content.
     pub(crate) fn marker_width(&self) -> Pixels {
         self.marker
             .as_deref()
@@ -244,20 +245,23 @@ impl PaintedRow {
     }
 
     pub(super) fn marker_bounds(&self) -> Bounds<Pixels> {
+        let width = match (&self.marker, &self.projection.bullet) {
+            (Some(label), Some(text)) => label.position(text.len()).x,
+            _ => px(0.),
+        };
         Bounds::new(
             self.marker_origin(),
-            size(self.marker_width(), px(self.layout.line_height())),
+            size(width, px(self.layout.line_height())),
         )
     }
 
     /// The marker's caret stop and the exact square used for paint and hit testing.
-    pub(super) fn task_checkbox(&self, font_size: u8) -> Option<(usize, TaskCheckbox)> {
+    pub(super) fn task_checkbox(&self) -> Option<(usize, TaskCheckbox)> {
         markdown_layout::task_checkbox(
             &self.projection,
             &self.layout,
             self.origin,
             self.marker.as_ref().map(|_| self.marker_bounds()),
-            font_size,
         )
         .map(|(offset, checkbox)| (self.source_byte + offset, checkbox))
     }
@@ -376,6 +380,20 @@ impl PaintedRow {
                 wrap_end,
             )
     }
+
+    pub(super) fn display_selection(&self, selected: &Range<usize>) -> Range<usize> {
+        let start = self
+            .projection
+            .source_to_display(selected.start.saturating_sub(self.source_byte));
+        let end = if selected.end > self.source_end {
+            self.projection.rich.text.len()
+        } else {
+            self.projection
+                .selection_display_end(selected.end.saturating_sub(self.source_byte))
+        };
+        start..end.max(start)
+    }
+
     pub(super) fn selection_background(&self, selected: &Range<usize>) -> Vec<Bounds<Pixels>> {
         if selected.is_empty()
             || selected.end <= self.source_byte
@@ -393,20 +411,14 @@ impl PaintedRow {
         if self.is_preview() {
             return Vec::new();
         }
-        let range = self
-            .projection
-            .source_to_display(selected.start.saturating_sub(self.source_byte))
-            ..self
-                .projection
-                .source_to_display(selected.end.saturating_sub(self.source_byte));
+        let continues = self.table.is_none() && selected.end > self.source_end;
+        let range = self.display_selection(selected);
         if self.projection.rule && !range.is_empty() {
             return vec![self.rule_body_bounds()];
         }
-        let mut rects = self.layout.selection_background(
-            range,
-            self.origin,
-            self.table.is_none() && selected.end > self.source_end,
-        );
+        let mut rects = self
+            .layout
+            .selection_background(range, self.origin, continues);
         if self.marker.is_some()
             && let Some(marker) = self.projection.bullet_start
             && selected.start <= self.source_byte + marker
@@ -415,10 +427,11 @@ impl PaintedRow {
             let marker = self.marker_bounds();
             if let Some(first) = rects.first_mut()
                 && first.top() == marker.top()
-                && first.left() == marker.right()
+                && first.left() == self.section_number_origin().x
             {
+                // Only bridge the gap when the selection reaches the body.
+                first.size.width += first.left() - marker.left();
                 first.origin.x = marker.left();
-                first.size.width += marker.size.width;
             } else {
                 rects.insert(0, marker);
             }
@@ -464,7 +477,7 @@ impl PaintedRow {
         }
         if self.marker.is_some()
             && let Some(marker) = self.projection.bullet_start
-            && point.x < self.section_number_origin().x
+            && point.x < self.marker_bounds().right()
             && point.y < self.origin.y + px(self.layout.line_height())
         {
             return self.source_byte + marker;
@@ -1797,7 +1810,7 @@ impl Editor {
         let shape_block = |item: &PaintedRow, caret_byte: usize, window: &mut Window| {
             use crate::cursor::BlockContent;
             if !self.source_mode
-                && let Some((stop, checkbox)) = item.task_checkbox(self.typography.buffer_font_size)
+                && let Some((stop, checkbox)) = item.task_checkbox()
                 && stop == caret_byte
             {
                 return (
@@ -1808,12 +1821,12 @@ impl Editor {
             if let Some(marker) = &item.marker
                 && item.projection.bullet_start == caret_byte.checked_sub(item.source_byte)
             {
-                let (width, text) = marker.block_cursor(0, rgb(theme.background).into(), window);
+                let (_, text) = marker.block_cursor(0, rgb(theme.background).into(), window);
                 // The cursor paints using the body's line height, not the label's.
                 let offset = item.layout.first_baseline() - marker.first_baseline()
                     + px(marker.line_height() - item.layout.line_height()) / 2.;
                 return (
-                    width,
+                    item.marker_bounds().size.width,
                     BlockContent::Text(text.offset_baseline(offset).into()),
                 );
             }
@@ -2147,12 +2160,7 @@ impl Editor {
                                 theme,
                             ));
                         }
-                        let selected = projection.source_to_display(
-                            selected_bytes.start.saturating_sub(item.source_byte),
-                        )
-                            ..projection.source_to_display(
-                                selected_bytes.end.saturating_sub(item.source_byte),
-                            );
+                        let selected = item.display_selection(&selected_bytes);
                         renderer.paint_inline(item, selected, window);
                         for range in self.comments.highlights(item.source_byte..item.source_end) {
                             for bounds in item.selection_background(range) {
@@ -2205,10 +2213,15 @@ impl Editor {
                             rgba(theme.selection).into(),
                             window,
                         );
-                        // Markers are painted above; keep this pass to the body
-                        // to avoid blending their translucent background twice.
+                        // The marker itself was painted above. Include its gap
+                        // here when the yank extends into the body.
+                        let left = if item.marker.is_some() && !yank_rects[index].is_empty() {
+                            item.marker_bounds().right()
+                        } else {
+                            item.origin.x
+                        };
                         let body_bounds = Bounds::from_corners(
-                            point(item.origin.x.max(text_bounds.left()), text_bounds.top()),
+                            point(left.max(text_bounds.left()), text_bounds.top()),
                             text_bounds.bottom_right(),
                         );
                         paint_selection_row(
@@ -4021,7 +4034,7 @@ mod tests {
                 e.source_mode = false;
 
                 let row = e.painted.iter().find(|row| row.row == 1).unwrap();
-                let (_, checkbox) = row.task_checkbox(e.typography.buffer_font_size).unwrap();
+                let (_, checkbox) = row.task_checkbox().unwrap();
                 let target = checkbox.bounds.center();
                 assert_eq!(e.surface_cursor(target), CursorStyle::PointingHand);
                 assert!(
@@ -4469,13 +4482,22 @@ mod tests {
                 visual.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
                     editor.clone().into_any_element()
                 });
-                visual.update(|_, cx| {
+                visual.update(|window, cx| {
                     let e = editor.read(cx);
                     assert_eq!(e.cursor, marker, "{source}, vim={vim}");
                     let row = &e.painted[0];
                     let position = row.origin - point(row.marker_width(), px(0.));
                     assert_eq!(row.position(marker), position);
                     assert_eq!(row.index_at(position), marker);
+                    assert_eq!(row.index_at(row.origin - point(px(1.), px(0.))), body);
+                    if vim {
+                        let target = e.cursor_targets.focused(window).unwrap();
+                        assert_eq!(target.viewport.caret_size, row.marker_bounds().size);
+                        assert_eq!(
+                            row.selection_background(&(marker..marker + 1)),
+                            [row.marker_bounds()]
+                        );
+                    }
                 });
                 visual.simulate_keystrokes(if vim { "l" } else { "right" });
                 visual.update(|_, cx| {
@@ -4489,9 +4511,12 @@ mod tests {
                         assert_eq!(e.selection(), marker..body);
                         let row = &e.painted[0];
                         let rects = row.selection_background(&(marker..body));
-                        assert_eq!(rects.len(), 1);
-                        assert_eq!(rects[0].left(), row.origin.x - row.marker_width());
-                        assert_eq!(rects[0].right(), row.origin.x);
+                        assert_eq!(rects, [row.marker_bounds()]);
+                        assert!(rects[0].right() < row.origin.x);
+                        let extended = row.selection_background(&(marker..body + 1));
+                        assert_eq!(extended.len(), 1);
+                        assert_eq!(extended[0].left(), rects[0].left());
+                        assert_eq!(extended[0].right(), row.position(body + 1).x);
                     });
                     visual.simulate_keystrokes("delete");
                     visual.update(|_, cx| {

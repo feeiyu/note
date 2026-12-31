@@ -1201,10 +1201,18 @@ fn list_rendering_preserves_extra_separators_and_inline_marker_geometry(cx: &mut
                 let second = row.origin.x;
                 let third = row.origin.x + row.layout.position("◦ ".len()).x;
                 let body = row.origin.x + row.layout.position("◦ ▪ ".len()).x;
-                // All three levels use the same one-space separator. Check
-                // actual shaped advances, not just the projected string.
-                assert!((f32::from(second - first) - f32::from(third - second)).abs() < 0.1);
-                assert!((f32::from(third - second) - f32::from(body - third)).abs() < 0.1);
+                let em = px(f32::from(editor.typography.buffer_font_size));
+                for (offset, left, right) in
+                    [(0, first, second), (2, second, third), (4, third, body)]
+                {
+                    let at = row.source_byte + offset;
+                    let cell = row.selection_background(&(at..at + 2));
+                    assert_eq!(cell.len(), 1);
+                    assert_eq!(row.selection_background(&(at..at + 1)), cell);
+                    assert!((cell[0].left() - left).abs() < px(0.01));
+                    assert!((cell[0].size.width - em * 0.75).abs() < px(0.01));
+                    assert!((right - cell[0].right() - em * 0.35).abs() < px(0.01));
+                }
                 assert_eq!(row.index_at(row.position(row.source_end)), row.source_end);
             }
             assert_eq!(editor.buffer.rope().to_string(), source);
