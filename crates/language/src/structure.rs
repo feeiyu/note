@@ -1,6 +1,6 @@
 //! Per-version editor semantics shared by display rows and the document outline.
 use super::*;
-use block_flow::{BlockFlowIndex, is_container_blank};
+use block_flow::{BlockFlowIndex, QuoteListItem, is_container_blank};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
@@ -135,6 +135,15 @@ impl EffectiveStructure {
             let prefix = BlockPrefix::parse(text);
             let marker = prefix.list_item(text);
             let owner = item_bodies.observe(&mut items, row, text, &prefix, marker.as_ref());
+            // The grammar counts extra spaces after a marker as required
+            // indentation for child blocks. Note treats them as editable text:
+            // keep them in the buffer, but not in the structural parse.
+            let padding = marker
+                .as_ref()
+                .map(blocks::ListItemPrefix::body_padding)
+                .filter(|range| {
+                    !range.is_empty() && !block_context_raw(tree, snapshot, row).0.in_fence
+                });
             let empty_item =
                 marker.is_some_and(|item| text[item.content_start..].trim().is_empty());
             // A draft body must occupy the same column and row when empty as
@@ -144,11 +153,17 @@ impl EffectiveStructure {
                     && prefix.blank_quote_depth(text).is_some()
                     && !block_context_raw(tree, snapshot, item).0.in_fence
                     && !block_context_raw(tree, snapshot, row).0.in_fence
+                    // A blank that drops a quote marker ends the quote. Adding
+                    // text here would turn it into a lazy continuation instead.
+                    && block_context_raw(tree, snapshot, row - 1).0.quote_depth
+                        <= prefix.quote_markers.len()
             });
             let unterminated = row + 1 == snapshot.rope.len_lines()
                 && !text.is_empty()
                 && !line.ends_with(['\r', '\n']);
-            if (empty_item || empty_continuation || unterminated) && source.is_none() {
+            if (padding.is_some() || empty_item || empty_continuation || unterminated)
+                && source.is_none()
+            {
                 source = Some(
                     snapshot
                         .rope
@@ -157,7 +172,12 @@ impl EffectiveStructure {
                 );
             }
             if let Some(source) = &mut source {
-                source.push_str(text);
+                if let Some(padding) = padding {
+                    source.push_str(&text[..padding.start]);
+                    source.push_str(&text[padding.end..]);
+                } else {
+                    source.push_str(text);
+                }
                 if empty_item || empty_continuation {
                     source.push('x');
                 }
@@ -193,6 +213,7 @@ impl EffectiveStructure {
             outline_source,
             outline_tree,
             scope,
+            &item_bodies,
             &math_rows,
             &image_rows,
             cancelled,
@@ -233,6 +254,13 @@ impl EffectiveStructure {
             // outside the quote. The normalized newline keeps it inside.
             block.quote_depth = effective.quote_depth;
             block.alert = effective.alert;
+            // Body padding can push a quote and its trailing separator out
+            // of the raw list, making both look like indented code.
+            if block.indented_code && !effective.in_fence {
+                block.indented_code = false;
+                block.in_fence = false;
+                block.closed_fence = false;
+            }
             block.list_depth = effective.list_depth;
             block.heading = effective.heading;
             block.heading_underline = effective.heading_underline;
@@ -285,11 +313,13 @@ impl EffectiveStructure {
 impl BlockIndex {
     // Index geometry that depends on non-visible rows once per document version.
     // Cancellation keeps superseded documents interruptible.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         source: &Snapshot,
         flow_source: &Snapshot,
         tree: &Tree,
         scope: Scope,
+        item_bodies: &ItemBodies,
         math_rows: &[usize],
         image_rows: &[usize],
         cancelled: &mut impl FnMut() -> bool,
@@ -396,10 +426,27 @@ impl BlockIndex {
                     });
                     if let Some(depth) = depth {
                         let lines = block_lines(source, node, depth - 1);
-                        let follows_list_content = parent_kind == Some("list_item")
-                            && parent.is_some_and(|item| item.start_position().row < lines.start)
+                        let item = parent
+                            .filter(|node| node.kind() == "list_item")
+                            .map(|node| node.start_position().row)
+                            .filter(|&row| row < lines.start);
+                        let follows_list_content = item.is_some()
                             && !is_container_blank(source, lines.start - 1, depth - 1);
-                        index.flow.open_quote(depth, lines, follows_list_content);
+                        let anchor = item.filter(|_| depth == 1).and_then(|row| {
+                            let (_, depth) = item_bodies.at(row)?;
+                            Some(QuoteListItem {
+                                row,
+                                depth,
+                                ordered_list_digits: index
+                                    .ordered_list_digits
+                                    .get(&row)
+                                    .copied()
+                                    .unwrap_or(0),
+                            })
+                        });
+                        index
+                            .flow
+                            .open_quote(depth, lines, anchor, follows_list_content);
                     }
                     quotes.push((node.id(), depth));
                 }

@@ -1426,9 +1426,7 @@ fn indexed_rows(
             let (mut block, fence) = block_context_raw(tree, snapshot, row);
             structure.apply(snapshot, row, &mut block);
             resolve_table_context(&mut block, &mut table_hint, snapshot, row);
-            if let Some(fence) =
-                fence.filter(|node| node.kind() == "indented_code_block" || block.closed_fence)
-            {
+            if let Some(fence) = fence.filter(|_| block.closed_fence) {
                 let line = snapshot.rope.line(row);
                 let start = byte + line.char_to_byte(viewport.column.min(line.len_chars()));
                 let spans = highlighter.spans(fence, snapshot, start..start + text.len());

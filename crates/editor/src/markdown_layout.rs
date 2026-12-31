@@ -158,39 +158,91 @@ impl MarkerWidths {
         source_mode: bool,
         width: Pixels,
         row_typography: &mut settings::Typography,
-        source: impl FnOnce(usize) -> String,
+        source: impl Fn(usize) -> String,
         window: &mut Window,
         theme: &theme::Theme,
     ) -> RowPrefix {
         let style = row_typography.document;
-        let hanging = projection
-            .rich
-            .block
+        if source_mode {
+            return RowPrefix {
+                marker: None,
+                indent: px(0.),
+                quote_inset: px(0.),
+            };
+        }
+        let block = &projection.rich.block;
+        let anchor = block.flow.quote_list_item.filter(|_| projection.quote);
+        let hanging = block
             .list_item
-            .filter(|&item| item < row && !source_mode)
-            .map(|item| language::Projection::list_markers(&source(item), &projection.rich.block));
+            .filter(|&item| item < row && anchor.is_none_or(|outer| item > outer.row))
+            .map(|item| Projection::list_markers(&source(item), block.list_depth, true));
         let item_prefix = hanging.as_ref().unwrap_or(projection);
-        let marker_text = item_prefix
-            .bullet
-            .as_deref()
-            .filter(|_| !source_mode && column == 0);
-        row_typography.document.line_height = if source_mode || projection.heading > 0 {
+        row_typography.document.line_height = if projection.heading > 0 {
             style.line_height
-        } else if marker_text.is_some() {
+        } else if item_prefix.bullet.is_some() && column == 0 {
             style.list_line_height.unwrap_or(style.line_height)
         } else if projection.quote_depth > 0 {
             style.quote_line_height.unwrap_or(style.line_height)
         } else {
             style.line_height
         };
-        let marker = marker_text
-            .map(|text| Box::new(list_marker_layout(text, window, theme, row_typography)));
-        let mut marker_column = marker
-            .as_deref()
-            .map_or(px(0.), TextLayout::unwrapped_width);
-        let digits = projection.rich.block.ordered_list_digits;
+        let (marker, marker_width) = if column == 0 {
+            self.marker_column(
+                item_prefix,
+                block.ordered_list_digits,
+                hanging.is_some(),
+                row_typography,
+                window,
+                theme,
+            )
+        } else {
+            (None, px(0.))
+        };
+        let column_width = px(f32::from(row_typography.buffer_font_size) / 2.);
+        let quote_width = px(projection.quote_depth as f32 * style.quote_indent());
+        let outer_columns = item_prefix.outer_quote_indent;
+        // The quote follows the marker column, not editable body spaces.
+        // Indentation inside the quote still belongs to its content.
+        let outer = if let Some(item) = anchor {
+            let parent = Projection::list_markers(&source(item.row), item.depth, false);
+            let (_, advance) = self.marker_column(
+                &parent,
+                item.ordered_list_digits,
+                true,
+                row_typography,
+                window,
+                theme,
+            );
+            column_width * parent.indent as f32 + advance
+        } else {
+            column_width * outer_columns as f32
+        };
+        let inner = column_width * item_prefix.indent.saturating_sub(outer_columns) as f32;
+        let indent = (outer + quote_width + inner + marker_width).min(width / 2.);
+        RowPrefix {
+            marker,
+            indent,
+            quote_inset: outer.min((indent - quote_width).max(px(0.))),
+        }
+    }
+
+    /// A continuation or a quote uses exactly the marker column of the owning
+    /// list item, including inline marker chains, without painting another bullet.
+    fn marker_column(
+        &mut self,
+        prefix: &Projection,
+        digits: usize,
+        hanging: bool,
+        typography: &settings::Typography,
+        window: &mut Window,
+        theme: &theme::Theme,
+    ) -> (Option<Box<TextLayout>>, Pixels) {
+        let Some(text) = prefix.bullet.as_deref() else {
+            return (None, px(0.));
+        };
+        let marker = list_marker_layout(text, window, theme, typography);
+        let mut marker_column = marker.unwrapped_width();
         if digits > 0
-            && let Some(text) = marker_text
             && let Some(delimiter) = text.chars().last().filter(|c| matches!(c, '.' | ')'))
         {
             marker_column = *self.0.entry((digits, delimiter)).or_insert_with(|| {
@@ -200,14 +252,14 @@ impl MarkerWidths {
                     .map(|digit| {
                         let mut sample = digit.to_string().repeat(digits);
                         sample.push(delimiter);
-                        list_marker_layout(&sample, window, theme, row_typography).unwrapped_width()
+                        list_marker_layout(&sample, window, theme, typography).unwrapped_width()
                     })
                     .fold(px(0.), Pixels::max)
             });
         }
-        if let Some(chain) = hanging.as_ref().filter(|p| !p.rich.text.is_empty()) {
+        if hanging && !prefix.rich.text.is_empty() {
             marker_column += TextLayout::with_typography(
-                &chain.rich,
+                &prefix.rich,
                 0,
                 false,
                 false,
@@ -215,32 +267,14 @@ impl MarkerWidths {
                 Alignment::Left,
                 window,
                 theme,
-                row_typography,
+                typography,
             )
             .unwrapped_width();
         }
-        let (indent, quote_inset) = if source_mode {
-            (px(0.), px(0.))
-        } else {
-            let column_width = px(f32::from(row_typography.buffer_font_size) / 2.);
-            let quote_width = px(projection.quote_depth as f32 * style.quote_indent());
-            // Shift the whole list by one indentation character once
-            // its separator is typed. The marker adds only one space.
-            let columns = item_prefix.indent + usize::from(marker.is_some());
-            let indent =
-                (quote_width + column_width * columns as f32 + marker_column).min(width / 2.);
-            // The text already includes the outer indent. Move only the
-            // quote box, keeping room for its borders on narrow surfaces.
-            let quote_inset = (column_width * projection.outer_quote_indent as f32)
-                .min((indent - quote_width).max(px(0.)));
-            (indent, quote_inset)
-        };
-
-        RowPrefix {
-            marker: marker.filter(|_| hanging.is_none()),
-            indent,
-            quote_inset,
-        }
+        // The whole list shifts by one indentation character once the
+        // separator is typed. The marker itself adds only one space.
+        marker_column += px(f32::from(typography.buffer_font_size) / 2.);
+        ((!hanging).then(|| Box::new(marker)), marker_column)
     }
 }
 

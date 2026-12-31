@@ -429,16 +429,19 @@ impl Projection {
         result
     }
 
-    /// Only the visible markers, including an inline chain such as `- - `.
-    /// Used to measure the hanging indent even when the item is offscreen.
-    pub fn list_markers(source: &str, context: &BlockContext) -> Self {
+    /// Measure the structural prefix, including an inline chain such as `- - `.
+    /// Only a text continuation follows editable spaces in the item's body.
+    pub fn list_markers(source: &str, depth: usize, include_body_spaces: bool) -> Self {
         let mut prefix = BlockPrefix::parse(source);
         let mut result = Self {
             indent: prefix.indent,
+            outer_quote_indent: prefix.outer_quote_indent(source),
             ..Default::default()
         };
-        result.apply_list_markers(source, &mut prefix, context.list_depth);
-        result.append_list_body_spaces(source, &prefix);
+        result.apply_list_markers(source, &mut prefix, depth);
+        if include_body_spaces {
+            result.append_list_body_spaces(source, &prefix);
+        }
         result
     }
 
@@ -448,15 +451,10 @@ impl Projection {
         if prefix.heading.is_none()
             && let Some(marker) = &prefix.list
         {
-            let separator = prefix.task.as_ref().map_or_else(
-                || {
-                    marker.range.start
-                        + source[marker.range.clone()]
-                            .trim_end_matches([' ', '\t'])
-                            .len()
-                },
-                |(range, _)| range.end,
-            );
+            let separator = prefix
+                .task
+                .as_ref()
+                .map_or_else(|| marker.delimiter_end(source), |(range, _)| range.end);
             let end = prefix.content_start;
             let visible = (separator + 1).min(end);
             if visible < end {
@@ -489,12 +487,7 @@ impl Projection {
             } else {
                 (
                     list_bullet(marker, outer_depth + index + 1),
-                    marker.range.start
-                        ..marker.range.start
-                            + source[marker.range.clone()]
-                                .trim_end_matches([' ', '\t'])
-                                .len()
-                            + 1,
+                    marker.range.start..marker.delimiter_end(source) + 1,
                 )
             };
             let style = if task.is_none() && marker.number.is_none() {

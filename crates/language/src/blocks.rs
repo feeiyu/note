@@ -34,6 +34,13 @@ pub struct ListMarker {
     pub delimiter: char,
 }
 
+impl ListMarker {
+    pub(super) fn delimiter_end(&self, source: &str) -> usize {
+        let marker = source[self.range.clone()].trim_end_matches([' ', '\t']);
+        self.range.start + marker.len()
+    }
+}
+
 /// Source indentation and marker of the innermost item, including `- - item`.
 pub struct ListItemPrefix<'a> {
     source: &'a str,
@@ -47,12 +54,16 @@ impl ListItemPrefix<'_> {
     /// Nesting depends on the marker plus one separator, not body padding.
     /// `continuation` still keeps all padding for visual text alignment.
     pub(super) fn marker_columns(&self) -> usize {
-        self.source[self.outer..self.marker.range.end]
-            .trim_end_matches([' ', '\t'])
+        self.source[self.outer..self.marker.delimiter_end(self.source)]
             .bytes()
             .map(markdown_columns)
             .sum::<usize>()
             + 1
+    }
+
+    /// Only the first space or tab after the delimiter belongs to the marker.
+    pub(super) fn body_padding(&self) -> Range<usize> {
+        self.marker.delimiter_end(self.source) + 1..self.marker.range.end
     }
 
     fn indentation(&self, end: usize) -> String {
@@ -299,10 +310,13 @@ impl BlockPrefix {
         self
     }
 
-    pub(super) fn quote_depth_at(&self, column: usize) -> Option<usize> {
+    pub(super) fn quote_depth_at(&self, node_column: usize) -> Option<usize> {
+        // Tree-sitter includes optional indentation in the quote node, but
+        // our markers start at `>`. Only whitespace can precede the next
+        // marker within a parsed quote prefix.
         self.quote_markers
             .iter()
-            .position(|marker| marker.start == column)
+            .position(|marker| marker.start >= node_column)
             .map(|level| level + 1)
     }
 

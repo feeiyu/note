@@ -246,6 +246,57 @@ fn empty_quote_rows_keep_depth_and_caret_mapping() {
 }
 
 #[test]
+fn extra_indent_in_a_list_keeps_the_alert_gap_and_border() {
+    for (source, parent_depth) in [
+        ("- item \n    > [!NOTE]\n    > hello", 0),
+        ("> - item\n>     > [!NOTE]\n>     > hello\n", 1),
+    ] {
+        let rows = project_document(source);
+        assert_eq!(
+            rows[1].rich.block.flow.before,
+            RowBoundary::BlockGap {
+                left: BlockKind::List,
+                right: BlockKind::Quote,
+                quote_depth: parent_depth,
+            }
+        );
+        assert_eq!(rows[2].rich.block.flow.before, RowBoundary::None);
+        assert_eq!(rows[1].alert, Some(AlertKind::Note));
+        assert_eq!(rows[2].alert, Some(AlertKind::Note));
+    }
+}
+
+#[test]
+fn indented_blank_after_a_list_quote_separates_siblings() {
+    for (source, depth) in [
+        (
+            "- item \n    > [!NOTE]\n    > hello\n    \n- item \n  > [!NOTE]\n  > hello",
+            0,
+        ),
+        (
+            "-    item\n    > [!NOTE]\n    > hello\n    \n- item\n  > [!NOTE]\n  > hello",
+            0,
+        ),
+        (
+            "> - item\n>   > [!NOTE]\n>   > hello\n>   \n> - next\n>   > [!TIP]\n>   > body\n",
+            1,
+        ),
+    ] {
+        let rows = project_document(source);
+        let blank = &rows[3];
+        assert_eq!(blank.quote_depth, depth, "{source:?}");
+        assert_eq!(blank.alert, None);
+        assert!(blank.rich.block.block_separator());
+        assert_eq!(
+            rows[4].rich.block.flow.before,
+            RowBoundary::ListGap { quote_depth: depth }
+        );
+        assert_eq!(rows[2].alert, Some(AlertKind::Note));
+        assert_eq!(rows[6].rich.block.flow.quote_start, Some(5));
+    }
+}
+
+#[test]
 fn trailing_blank_quote_rows_keep_the_alert_border() {
     for ending in ["", "\n", "\n\n> ordinary"] {
         let source = format!("> [!NOTE]\n> \n> hello\n> \n> {ending}");

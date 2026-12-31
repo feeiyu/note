@@ -1360,6 +1360,32 @@ fn typing_parent_body_spaces_keeps_child_bullet_hollow(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn editing_list_body_spaces_moves_only_the_text_not_the_quote(cx: &mut TestAppContext) {
+    use crate::basic_shortcut_tests::focused_editor;
+    cx.update(theme::init);
+    for indent in ["  ", "    "] {
+        let source = format!("- item\n{indent}> [!NOTE]\n{indent}> hello");
+        let (editor, visual) = focused_editor(cx, &source, |e| (e.cursor, e.anchor) = (2, 2));
+        let left = editor.read_with(visual, |e, _| e.painted[0].origin.x);
+        for key in std::iter::repeat_n("space", 6).chain(std::iter::repeat_n("backspace", 6)) {
+            visual.simulate_keystrokes(key);
+            editor.read_with(visual, |e, _| {
+                let item = &e.painted[0];
+                assert_eq!(item.position(e.cursor).x > left, e.cursor > 2);
+                for quote in &e.painted[1..=2] {
+                    assert_eq!(quote.projection.alert, Some(language::AlertKind::Note));
+                    assert_eq!(quote.bounds.left(), left);
+                }
+            });
+        }
+        editor.read_with(visual, |e, _| {
+            assert_eq!(e.buffer.rope().to_string(), source);
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
 fn first_list_item_spaces_remain_visible(cx: &mut TestAppContext) {
     use crate::basic_shortcut_tests::focused_editor;
     let dir = tempfile::tempdir().unwrap();

@@ -1671,6 +1671,43 @@ fn quote_theme_geometry_aligns_and_reflows_without_editing(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn quote_borders_follow_the_rendered_list_body_not_the_source_indent(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    for source in [
+        "- item \n    > [!NOTE]\n    > hello\n    \n- item \n  > [!NOTE]\n  > hello",
+        "9.   item\n   > [!NOTE]\n   > hello\n\n10. item\n    > [!NOTE]\n    > hello",
+        "- [x] item\n  > [!NOTE]\n  > hello\n\n- [ ] item\n    > [!NOTE]\n    > hello",
+        "-   item\n    > [!NOTE]\n    > hello\n\n-    item\n    > [!NOTE]\n    > hello",
+        "-  item\n  > [!NOTE]\n  > hello\n\n-     item\n  > [!NOTE]\n  > hello",
+        "- [ ]   item\n  > [!NOTE]\n  > hello\n\n- [x] item\n  > [!NOTE]\n  > hello",
+    ] {
+        let (editor, visual) = cx.add_window_view(|_, cx| Editor::with_contents(None, source, cx));
+        visual.simulate_resize(size(px(900.), px(700.)));
+        editor.read_with(visual, |e, _| {
+            let row = |n| e.painted.iter().find(|row| row.row == n).unwrap();
+            let style = &e.typography.document;
+            assert_eq!(row(0).origin.x, row(4).origin.x);
+            for item in [0, 4] {
+                let left = row(item).origin.x;
+                for n in [item + 1, item + 2] {
+                    let quote = row(n);
+                    assert_eq!(quote.projection.alert, Some(language::AlertKind::Note));
+                    assert_eq!(
+                        quote.quote_border_bounds(0, style).left(),
+                        left,
+                        "{source:?}"
+                    );
+                    assert_eq!(quote.bounds.right(), row(item).bounds.right());
+                    assert!(quote.marker.is_none());
+                }
+                assert_eq!(row(item + 2).origin.x, left + px(style.quote_indent()));
+            }
+        });
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
 fn list_indent_moves_the_whole_quote_but_not_its_inner_padding(cx: &mut TestAppContext) {
     cx.update(theme::init);
     let source = "- item\n  - subitem\n    - list\n      > [!note]\n      > info\n      > > nested\n      >   - inside\n      >     continued";
@@ -1679,7 +1716,7 @@ fn list_indent_moves_the_whole_quote_but_not_its_inner_padding(cx: &mut TestAppC
     editor.read_with(visual, |e, _| {
         let row = |n| e.painted.iter().find(|row| row.row == n).unwrap();
         let style = &e.typography.document;
-        let left = row(0).bounds.left() + px(3. * f32::from(e.typography.buffer_font_size));
+        let left = row(2).origin.x;
         assert_eq!(row(3).projection.rich.text, "Note");
         assert_eq!(row(4).projection.rich.text, "info");
         for n in 3..=7 {

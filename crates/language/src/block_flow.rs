@@ -61,11 +61,22 @@ impl RowBoundary {
     }
 }
 
+/// The list body column that contains a quote, even if the marker is offscreen.
+/// This is a layout anchor, not a list continuation for editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuoteListItem {
+    pub row: usize,
+    pub depth: usize,
+    pub ordered_list_digits: usize,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlockFlow {
     pub before: RowBoundary,
     /// Start of the innermost quote, also for unmarked continuation lines.
     pub quote_start: Option<usize>,
+    /// The list enclosing the outermost border, independent of lists inside it.
+    pub quote_list_item: Option<QuoteListItem>,
     pub paragraph: bool,
     pub image: bool,
     /// The bottom margin of a closed fence is already owned by a boundary.
@@ -76,6 +87,9 @@ impl BlockFlow {
     pub(super) fn shift_rows(&mut self, start: usize) {
         if let Some(row) = &mut self.quote_start {
             *row += start;
+        }
+        if let Some(item) = &mut self.quote_list_item {
+            item.row += start;
         }
         if let RowBoundary::BlockGap { left, right, .. } = &mut self.before {
             left.shift_rows(start);
@@ -114,6 +128,7 @@ pub(super) struct BlockFlowIndex {
 
 struct QuoteFlow {
     lines: Range<usize>,
+    list_item: Option<QuoteListItem>,
     follows_list_content: bool,
     rows: FlowRows,
 }
@@ -137,12 +152,14 @@ impl BlockFlowIndex {
         &mut self,
         depth: usize,
         lines: Range<usize>,
+        list_item: Option<QuoteListItem>,
         follows_list_content: bool,
     ) {
         self.quotes
             .resize_with(self.quotes.len().max(depth), Vec::new);
         self.quotes[depth - 1].push(QuoteFlow {
             lines,
+            list_item,
             follows_list_content,
             rows: FlowRows::default(),
         });
@@ -166,6 +183,9 @@ impl BlockFlowIndex {
             for quote in self.quotes.iter_mut().flatten() {
                 quote.lines.start += start;
                 quote.lines.end += start;
+                if let Some(item) = &mut quote.list_item {
+                    item.row += start;
+                }
                 quote.rows.shift_rows(start);
             }
         }
@@ -187,6 +207,7 @@ impl BlockFlowIndex {
             let end = quote.lines.end.min(snapshot.rope.len_lines());
             let mut inside = quote.rows.at(snapshot, row, depth, end);
             inside.quote_start = Some(quote.lines.start);
+            inside.quote_list_item = quote.list_item.or(flow.quote_list_item);
             if row == quote.lines.start {
                 // The parent owns the opening margin. A list is indexed as
                 // one block, so its internal quote edge isn't in rows.blocks.
@@ -199,6 +220,7 @@ impl BlockFlowIndex {
                 }
                 flow.paragraph = inside.paragraph;
                 flow.quote_start = inside.quote_start;
+                flow.quote_list_item = inside.quote_list_item;
             } else {
                 flow = inside;
             }

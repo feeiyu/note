@@ -362,7 +362,7 @@ impl MarkdownRenderer<'_> {
         source: bool,
         spacing: &md::RowSpacing,
         markers: &mut md::MarkerWidths,
-        line: impl FnOnce(usize) -> String,
+        line: impl Fn(usize) -> String,
         window: &mut Window,
     ) -> ReadOnlyRow {
         let mut typography = self.typography.clone();
